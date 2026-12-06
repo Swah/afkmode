@@ -201,8 +201,16 @@ try {
     $unpushed = & $git rev-parse HEAD
     $project = Join-Path $root 'some project'
     $null = New-Item -ItemType Directory -Force -Path (Join-Path $project '.afkmode')
+    # The project is its own git checkout behind a local bare origin (the launcher compares its settings with the
+    # remote before a start); every settings change is committed and pushed, so a start finds them current.
+    $projectOrigin = Join-Path $root 'project-origin.git'
+    $pgit = { param([string[]]$A) $r = Invoke-TestNative git (@('-C', $project, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false') + $A); if ($r.ExitCode -ne 0) { throw $r.Output }; $r.Output.Trim() }
+    $null = Invoke-TestNative git @('init', '-q', '--bare', '-b', 'main', $projectOrigin)
+    $null = Invoke-TestNative git @('init', '-q', '-b', 'main', $project)
+    $null = & $pgit @('remote', 'add', 'origin', $projectOrigin)
     $setPin = { param([string]$Pin)
-        [IO.File]::WriteAllText((Join-Path $project '.afkmode\config.yml'), "queue:`n  Engine:`n    Checkout: '$engRepo'`n    Pin: `"$Pin`"`n", $utf8) }
+        [IO.File]::WriteAllText((Join-Path $project '.afkmode\config.yml'), "queue:`n  Engine:`n    Checkout: '$engRepo'`n    Pin: `"$Pin`"`n", $utf8)
+        $null = & $pgit @('add', '-A', '.afkmode'); $null = & $pgit @('commit', '-q', '--allow-empty', '-m', 'settings'); $null = & $pgit @('push', '-q', 'origin', 'main') }
     & $setPin ''
     $env:AGENT_QUEUE_SHARED_STATE = Join-Path $root 'shared'
     $launch = { param([string]$Sha, [string[]]$More = @())
@@ -243,5 +251,22 @@ try {
     Assert-That ($leftover.ExitCode -eq 0 -and $leftover.Output.Contains('RAN-one') -and ($leftover.Output -replace '\s+', ' ') -match 'does not hold a full commit sha') 'a leftover pin file that holds no sha is treated as absent: the start goes on and says so'
     $leftoverStop = & $launch $one @('/stop')
     Assert-That ($leftoverStop.ExitCode -eq 0 -and $leftoverStop.Output.Contains('RAN-one /stop')) 'a command about a running watcher also survives a garbled current pin'
+
+    # Stale project settings: a clone that is behind its origin's settings is refused at a start, never for a helper command.
+    $staleProject = Join-Path $root 'stale project'
+    $null = Invoke-TestNative git @('clone', '-q', $projectOrigin, $staleProject)
+    & $setPin $crash   # the origin moves on; the clone does not
+    $launchStale = { param([string[]]$More) Invoke-TestNative powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $eng 'Launch-AgentQueue.ps1'), '-Project', $staleProject, '-Pin', $one) + $More) -Seconds 60 }
+    $refused = & $launchStale @('/once')
+    Assert-That ($refused.ExitCode -ne 0 -and -not $refused.Output.Contains('RAN-') -and ($refused.Output -replace '\s+', ' ') -match 'differ from origin/main' -and $refused.Output -match 'config\.yml') 'a start on settings behind the remote is refused with a non-zero exit and runs nothing'
+    $helpers = @('/stop', '/status', '/dry-run', '/?') | ForEach-Object { [pscustomobject]@{ Argument = $_; Result = (& $launchStale @($_)) } }
+    Assert-That (@($helpers | Where-Object { $_.Result.ExitCode -ne 0 -or -not $_.Result.Output.Contains("RAN-one $($_.Argument)") }).Count -eq 0) 'helper commands (/stop, /status, /dry-run, /?) are not checked and run'
+    $allowed = & $launchStale @('/allow-stale-settings', '/once')
+    Assert-That ($allowed.ExitCode -eq 0 -and $allowed.Output -match '(?m)^RAN-one /once\s*$' -and ($allowed.Output -replace '\s+', ' ') -match 'differ from origin/main') '/allow-stale-settings starts with a warning and is not passed to the engine'
+    $allowedSwitch = & $launchStale @('-AllowStaleSettings', '/once')
+    Assert-That ($allowedSwitch.ExitCode -eq 0 -and $allowedSwitch.Output -match '(?m)^RAN-one /once\s*$') '-AllowStaleSettings starts too'
+    $null = Invoke-TestNative git @('-C', $staleProject, 'pull', '-q', '--ff-only')
+    $current = & $launchStale @('/once')
+    Assert-That ($current.ExitCode -eq 0 -and $current.Output -match '(?m)^RAN-one /once\s*$') 'after a fast-forward the start goes through'
 }
 finally { $env:PATH = $savedPath; $null = Set-QueueEnvironment $saved }

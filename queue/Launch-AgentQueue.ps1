@@ -129,12 +129,14 @@ $currentPath = Join-Path $copies 'current'
 $good = Read-Sha $goodPath
 $allowStale = $AllowStaleSettings.IsPresent -or @($QueueArguments | Where-Object { $_ -ieq '/allow-stale-settings' }).Count -gt 0
 $QueueArguments = @($QueueArguments | Where-Object { $_ -ine '/allow-stale-settings' })   # the engine's own launcher does not know it
-$action = @($QueueArguments | Where-Object { $_ -match '^/?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|\?|help)\b' }).Count -gt 0
+$action = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|help)\b|^[/-]\?$' }).Count -gt 0
 
 # A start (not a helper command) refuses settings that are behind the remote: the engine reads this checkout's .afkmode.
 if (-not $action) {
     $defaultBranch = if ($section.ContainsKey('DefaultBranch')) { [string]$section['DefaultBranch'] } else { '' }
-    Assert-QueueProjectSettingsCurrent -ProjectRoot $projectRoot -Branch $defaultBranch -Allow:$allowStale
+    $extraPaths = @()
+    if ($section.ContainsKey('Project') -and $section['Project'] -is [hashtable] -and $section['Project'].ContainsKey('PromptFile') -and -not [string]::IsNullOrWhiteSpace([string]$section['Project']['PromptFile'])) { $extraPaths += [string]$section['Project']['PromptFile'] }
+    Assert-QueueProjectSettingsCurrent -ProjectRoot $projectRoot -Branch $defaultBranch -ExtraPaths $extraPaths -Allow:$allowStale
 }
 
 # Commands about a running watcher use the engine that watcher runs; a start uses queue.Engine.Pin.

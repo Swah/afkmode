@@ -340,36 +340,63 @@ function Get-QueueDefaultSharedState {
     return (Join-Path $base 'AgentQueue')
 }
 
-function Assert-QueueProjectSettingsCurrent {
-    <# Before a watcher starts: the project's own settings (<root>\.afkmode) must match the remote default branch.
-       The engine reads them from this checkout, so a checkout that is behind (or carries uncommitted edits there)
-       would run on settings the project no longer has, for example without a newer gate. Fetches the branch
-       (a failed fetch, such as offline, only warns), then lists the .afkmode files that differ from
-       origin/<branch> in the working tree, plus new files not ignored. Throws naming them; with -Allow it
-       warns instead. Returns nothing. #>
-    param([Parameter(Mandatory)][string]$ProjectRoot, [string]$Branch = '', [switch]$Allow)
-    $git = { param([string[]]$A)
-        $previous = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns native stderr into an error record under 'Stop'
-        try { $lines = @(& git -C $ProjectRoot @A 2>&1 | ForEach-Object { [string]$_ }); return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = $lines } }
-        catch { return [pscustomobject]@{ Code = 128; Lines = @([string]$_.Exception.Message) } }
-        finally { $ErrorActionPreference = $previous }
+function Invoke-QueueSettingsGit {
+    <# One git command with its stdout and stderr kept apart (a warning on stderr is never a file name) and a deadline.
+       Returns Code (-1 when it timed out or did not start), Out and Err as line arrays. #>
+    param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string[]]$Arguments, [int]$Seconds = 60, [hashtable]$Environment = @{})
+    $psi = New-Object Diagnostics.ProcessStartInfo 'git', ((@('-C', $ProjectRoot) + @($Arguments) | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    foreach ($name in $Environment.Keys) { $psi.EnvironmentVariables[$name] = [string]$Environment[$name] }
+    try { $process = [Diagnostics.Process]::Start($psi) }
+    catch { return [pscustomobject]@{ Code = -1; Out = @(); Err = @([string]$_.Exception.Message) } }
+    $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit($Seconds * 1000)) {
+        try { $process.Kill() } catch { }
+        return [pscustomobject]@{ Code = -1; Out = @(); Err = @("timed out after $Seconds s") }
     }
+    $process.WaitForExit()
+    $split = { param([string]$Text) @($Text -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) }
+    return [pscustomobject]@{ Code = $process.ExitCode; Out = @(& $split $out.Result); Err = @(& $split $err.Result) }
+}
+
+function Assert-QueueProjectSettingsCurrent {
+    <# Before a watcher starts: the project's own settings (<root>\.afkmode, its host hooks file and Project.PromptFile
+       when set) must match the remote default branch. The engine reads them from this checkout, so a checkout that is
+       behind (or carries uncommitted edits there) would run on settings the project no longer has, for example without
+       a newer gate. Fetches the branch (bounded, never prompting; a failed fetch, such as offline, only warns), then
+       lists the files that differ from origin/<branch> in the working tree, plus new files not ignored. Throws naming
+       them; with -Allow it warns instead. A folder that is not itself the top of a git checkout is skipped with a
+       warning. Returns nothing. #>
+    param([Parameter(Mandatory)][string]$ProjectRoot, [string]$Branch = '', [string[]]$ExtraPaths = @(), [switch]$Allow)
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Warning 'git is not on PATH: the project settings were not compared with the remote.'; return }
-    if ((& $git @('rev-parse', '--is-inside-work-tree')).Code -ne 0) { Write-Warning "$ProjectRoot is not a git checkout: its settings were not compared with the remote."; return }
+    $run = { param([string[]]$A, [int]$Seconds = 60, [hashtable]$Environment = @{}) Invoke-QueueSettingsGit -ProjectRoot $ProjectRoot -Arguments $A -Seconds $Seconds -Environment $Environment }
+    $top = & $run @('rev-parse', '--show-toplevel')
+    $same = $false
+    if ($top.Code -eq 0 -and $top.Out.Count -gt 0) {
+        try { $same = ([IO.Path]::GetFullPath(($top.Out[0] -replace '/', '\')).TrimEnd('\') -ieq [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')) } catch { $same = $false }
+    }
+    if (-not $same) { Write-Warning "$ProjectRoot is not the top of a git checkout: its settings were not compared with a remote."; return }
     if ([string]::IsNullOrWhiteSpace($Branch)) {
-        $current = & $git @('symbolic-ref', '--short', '-q', 'HEAD')
-        if ($current.Code -eq 0 -and $current.Lines.Count -gt 0) { $Branch = $current.Lines[0].Trim() }
+        $current = & $run @('symbolic-ref', '--short', '-q', 'HEAD')
+        if ($current.Code -eq 0 -and $current.Out.Count -gt 0) { $Branch = $current.Out[0].Trim() }
     }
     if ([string]::IsNullOrWhiteSpace($Branch)) { Write-Warning 'No default branch is known: the project settings were not compared with the remote.'; return }
     $remoteRef = "refs/remotes/origin/$Branch"
-    $fetch = & $git @('fetch', '-q', '--no-tags', 'origin', "+refs/heads/${Branch}:$remoteRef")
-    if ($fetch.Code -ne 0) { Write-Warning "Could not fetch origin/${Branch} ($(($fetch.Lines -join ' ').Trim())); comparing the project settings with the last known copy." }
-    if ((& $git @('rev-parse', '--verify', '-q', "$remoteRef^{commit}")).Code -ne 0) { Write-Warning "origin/${Branch} is not known here: the project settings were not compared with the remote."; return }
-    $changed = & $git @('diff', '--name-only', $remoteRef, '--', '.afkmode')
-    if ($changed.Code -ne 0) { Write-Warning "Could not compare .afkmode with origin/${Branch}: $(($changed.Lines -join ' ').Trim())"; return }
-    $added = & $git @('ls-files', '--others', '--exclude-standard', '--', '.afkmode')
-    $files = @(@($changed.Lines) + @(if ($added.Code -eq 0) { $added.Lines } else { @() }) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
+    # The fetch never waits for a credential prompt or a dead network.
+    $fetchEnvironment = @{ GIT_TERMINAL_PROMPT = '0'; GCM_INTERACTIVE = 'never' }
+    if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable('GIT_SSH_COMMAND'))) { $fetchEnvironment['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=15' }
+    $fetch = & $run @('-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=20', 'fetch', '-q', '--no-tags', 'origin', "+refs/heads/${Branch}:$remoteRef") 40 $fetchEnvironment
+    if ($fetch.Code -ne 0) { Write-Warning "Could not fetch origin/${Branch} ($(($fetch.Err -join ' ').Trim())); comparing the project settings with the last fetched copy, which may itself be stale." }
+    if ((& $run @('rev-parse', '--verify', '-q', "$remoteRef^{commit}")).Code -ne 0) { Write-Warning "origin/${Branch} is not known here: the project settings were not compared with the remote."; return }
+    $paths = @('.afkmode', 'tools/queue/queue.hooks.ps1')
+    foreach ($extra in @($ExtraPaths)) {
+        $path = ([string]$extra).Trim() -replace '\\', '/'
+        if ($path -and -not [IO.Path]::IsPathRooted($path) -and $path -notmatch '(^|/)\.\.(/|$)') { $paths += $path }
+    }
+    $changed = & $run (@('diff', '--name-only', $remoteRef, '--') + $paths)
+    if ($changed.Code -ne 0) { Write-Warning "Could not compare the project settings with origin/${Branch}: $(($changed.Err -join ' ').Trim())"; return }
+    $added = & $run (@('ls-files', '--others', '--exclude-standard', '--') + $paths)
+    $files = @(@($changed.Out) + @(if ($added.Code -eq 0) { $added.Out } else { @() }) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
     if ($files.Count -eq 0) { return }
     $list = ($files | ForEach-Object { "  $_" }) -join [Environment]::NewLine
     if ($Allow) {

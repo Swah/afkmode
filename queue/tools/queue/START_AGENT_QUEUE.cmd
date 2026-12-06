@@ -108,6 +108,8 @@ if /i "%ARG%"=="--help" goto :usage
 if /i "%ARG%"=="/once" (set "QUEUE_ONCE=1" & shift & goto :parse)
 if /i "%ARG%"=="/dry-run" (set "QUEUE_DRYRUN=1" & shift & goto :parse)
 if /i "%ARG%"=="/no-publish" (set "QUEUE_NO_PUBLISH=1" & shift & goto :parse)
+rem /allow-stale-settings is acted on by Launch-AgentQueue.ps1 (it removes it); accepted here as a no-op if this file is run directly
+if /i "%ARG%"=="/allow-stale-settings" (shift & goto :parse)
 if /i "%ARG%"=="/drain" (set "QUEUE_DRAIN=1" & shift & goto :parse)
 if /i "%ARG%"=="/test" (set "QUEUE_ACTION=test" & shift & goto :parse)
 if /i "%ARG%"=="test" (set "QUEUE_ACTION=test" & shift & goto :parse)
