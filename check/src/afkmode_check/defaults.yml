@@ -1,7 +1,7 @@
 check:
   # Files the checks can see. fnmatch globs against project-relative paths; "*" also matches "/".
   inputs: ["**"]
-  exclude: [".git/**", ".agent-scratch/**", ".afkmode/local.yml"]
+  exclude: [".git/**", ".agent-scratch/**", ".afkmode/local.yml", ".env", ".env.*", "**/*.pem", "**/*.key", "**/*credentials*", "**/*secret*"]
   # Files whose text is captured in snapshots (needed for changed lines, renames and debt).
   # Other input files are tracked by hash or Git identity only.
   content: ["*.py", "*.js", "*.ts", "*.tsx", "*.jsx", "*.json", "*.yml", "*.yaml", "*.toml", "*.ini", "*.cfg",
