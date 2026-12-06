@@ -148,10 +148,19 @@ def scan_text(name: str, text: str, denylist=()) -> list[Finding]:
     return findings
 
 
+def name_label(path: str) -> str:
+    return "<filename:%s>" % hashlib.sha1(path.encode("utf-8", errors="replace")).hexdigest()[:8]
+
+
 def scan_name(path: str, denylist=()) -> list[Finding]:
     """Check a tracked file name (path) the same way as content; the name itself is never printed."""
-    label = "<filename:%s>" % hashlib.sha1(path.encode("utf-8", errors="replace")).hexdigest()[:8]
-    return scan_text(label, path.replace("\\", "/"), denylist)
+    return scan_text(name_label(path), path.replace("\\", "/"), denylist)
+
+
+def labelled(path: str, denylist=()) -> tuple[str, list[Finding]]:
+    """Return (label for content findings, name findings): a flagged name is shown only as a hash."""
+    nf = scan_name(path, denylist)
+    return (name_label(path) if nf else path), nf
 
 
 def decode_text(data: bytes) -> str | None:
@@ -184,7 +193,7 @@ def scan_bytes(name: str, data: bytes, denylist=(), stats: dict | None = None) -
 def git(*args: str, cwd: str | None = None) -> bytes:
     r = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
     if r.returncode != 0:
-        raise RuntimeError("git %s failed: %s" % (" ".join(args), r.stderr.decode(errors="replace").strip()))
+        raise RuntimeError("git %s failed" % (args[0] if args else ""))
     return r.stdout
 
 
@@ -195,10 +204,11 @@ def split_z(raw: bytes) -> list[str]:
 def scan_files(root: Path, names: list[str], denylist, stats: dict | None = None) -> list[Finding]:
     out: list[Finding] = []
     for n in names:
-        out.extend(scan_name(n, denylist))
+        label, nf = labelled(n, denylist)
+        out.extend(nf)
         p = root / n
         if p.is_file():
-            out.extend(scan_bytes(n, p.read_bytes(), denylist, stats))
+            out.extend(scan_bytes(label, p.read_bytes(), denylist, stats))
     return out
 
 
@@ -206,8 +216,9 @@ def scan_staged(root: Path, denylist, stats: dict | None = None) -> list[Finding
     names = split_z(git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z", cwd=str(root)))
     out: list[Finding] = []
     for n in names:
-        out.extend(scan_name(n, denylist))
-        out.extend(scan_bytes(n, git("show", ":" + n, cwd=str(root)), denylist, stats))
+        label, nf = labelled(n, denylist)
+        out.extend(nf)
+        out.extend(scan_bytes(label, git("show", ":" + n, cwd=str(root)), denylist, stats))
     return out
 
 
@@ -276,12 +287,27 @@ def scan_tags(root: Path, args: list[str], denylist, logins: set[str]) -> list[F
     return out
 
 
+def comment_char() -> str:
+    r = subprocess.run(["git", "config", "--get", "core.commentChar"], capture_output=True)
+    v = r.stdout.decode("utf-8", errors="replace").strip() if r.returncode == 0 else ""
+    return v if v and v != "auto" else "#"
+
+
+def message_lines(text: str, cc: str) -> list[str]:
+    """Lines git would keep: cut at the scissors line; drop comment lines only for an editor template."""
+    lines = text.splitlines()
+    scissors = cc + " ------------------------ >8 ------------------------"
+    if scissors in lines:
+        lines = lines[: lines.index(scissors)]
+    if any(ln.startswith(cc + " Please enter the commit message") for ln in lines):
+        lines = [ln for ln in lines if not ln.startswith(cc)]
+    return lines
+
+
 def scan_message_file(path: str, denylist) -> list[Finding]:
-    """Scan a commit message file; lines starting with '#' are git comments and are ignored."""
-    data = Path(path).read_bytes()
-    text = decode_text(data) or ""
-    kept = [ln for ln in text.splitlines() if not ln.startswith("#")]
-    return scan_text("commit-message", "\n".join(kept), denylist)
+    """Scan a commit message file, honouring core.commentChar and the scissors line."""
+    text = decode_text(Path(path).read_bytes()) or ""
+    return scan_text("commit-message", "\n".join(message_lines(text, comment_char())), denylist)
 
 
 def read_denylist_file(path: str) -> list[str]:
@@ -351,6 +377,19 @@ def repo_root() -> Path:
         return Path.cwd()
 
 
+def scan_path_file(f: Path, denylist, stats) -> list[Finding]:
+    try:
+        rel = os.path.relpath(str(f))
+    except ValueError:  # different drive
+        rel = f.name
+    label, nf = labelled(rel, denylist)
+    try:
+        data = f.read_bytes()
+    except OSError:
+        raise RuntimeError("cannot read an input file")
+    return nf + scan_bytes(label, data, denylist, stats)
+
+
 def _binary_note(stats: dict) -> str:
     n = stats.get("binary", 0)
     return " (%d binary file(s) skipped)" % n if n else ""
@@ -376,8 +415,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.denylist:
         try:
             terms += read_denylist_file(args.denylist)
-        except OSError as e:
-            print("error: cannot read denylist: %s" % e, file=sys.stderr)
+        except OSError:
+            print("error: cannot read denylist file", file=sys.stderr)
             return 2
     if args.profile_denylist:
         prof = read_profile_denylist()
@@ -400,18 +439,21 @@ def main(argv: list[str] | None = None) -> int:
             findings += scan_staged(root, denylist, stats)
         if args.commits:
             findings += scan_commits(root, args.commits, denylist, logins)
-    except (RuntimeError, OSError) as e:
-        print("error: %s" % e, file=sys.stderr)
+    except RuntimeError as e:
+        print("error: %s" % e, file=sys.stderr)  # messages are generic by construction
+        return 2
+    except OSError:
+        print("error: cannot read an input file", file=sys.stderr)
         return 2
     for p in args.paths:
         pp = Path(p)
         if pp.is_dir():
             for f in sorted(x for x in pp.rglob("*") if x.is_file() and ".git" not in x.parts):
-                findings += scan_bytes(str(f), f.read_bytes(), denylist, stats)
+                findings += scan_path_file(f, denylist, stats)
         elif pp.is_file():
-            findings += scan_bytes(str(pp), pp.read_bytes(), denylist, stats)
+            findings += scan_path_file(pp, denylist, stats)
         else:
-            print("error: no such path: %s" % p, file=sys.stderr)
+            print("error: no such path", file=sys.stderr)
             return 2
 
     for f in findings:
