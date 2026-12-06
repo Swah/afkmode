@@ -209,7 +209,7 @@ try {
         Invoke-TestNative powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $eng 'Launch-AgentQueue.ps1'), '-Project', $project, '-Pin', $Sha) + $More) }
     $copies = Join-Path $project '.agent-run\engine'
     $alone = & $launch $broken
-    Assert-That ($alone.ExitCode -ne 0 -and -not $alone.Output.Contains('RAN-') -and ($alone.Output -replace '\s+', ' ').Contains('no earlier engine')) 'with no earlier engine a failed check runs nothing and says so'
+    Assert-That ($alone.ExitCode -ne 0 -and -not $alone.Output.Contains('RAN-') -and ($alone.Output -replace '\s+', ' ').Contains('no earlier engine')) ('with no earlier engine a failed check runs nothing and says so{0}' -f $(if ($alone.ExitCode -eq 0 -or -not (($alone.Output -replace '\s+', ' ').Contains('no earlier engine'))) { ' (exit ' + $alone.ExitCode + '; output: ' + (($alone.Output -replace '\s+', ' ').Trim()) + ')' } else { '' }))
     $ok = & $launch $one @('/once', '/poll:60')
     $record = [IO.File]::ReadAllText((Join-Path $copies "$one\engine-snapshot.json")) | ConvertFrom-Json
     Assert-That ($ok.ExitCode -eq 0 -and $ok.Output.Contains('RAN-one /once /poll:60') -and $record.commit -eq $one -and $record.hash -and $record.source -eq 'afkmode/queue' -and
