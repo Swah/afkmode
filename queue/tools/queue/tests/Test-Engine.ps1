@@ -209,7 +209,7 @@ try {
         Invoke-TestNative powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $eng 'Launch-AgentQueue.ps1'), '-Project', $project, '-Pin', $Sha) + $More) }
     $copies = Join-Path $project '.agent-run\engine'
     $alone = & $launch $broken
-    Assert-That ($alone.ExitCode -ne 0 -and -not $alone.Output.Contains('RAN-') -and $alone.Output.Contains('no earlier engine')) 'with no earlier engine a failed check runs nothing and says so'
+    Assert-That ($alone.ExitCode -ne 0 -and -not $alone.Output.Contains('RAN-') -and ($alone.Output -replace '\s+', ' ').Contains('no earlier engine')) 'with no earlier engine a failed check runs nothing and says so'
     $ok = & $launch $one @('/once', '/poll:60')
     $record = [IO.File]::ReadAllText((Join-Path $copies "$one\engine-snapshot.json")) | ConvertFrom-Json
     Assert-That ($ok.ExitCode -eq 0 -and $ok.Output.Contains('RAN-one /once /poll:60') -and $record.commit -eq $one -and $record.hash -and $record.source -eq 'afkmode/queue' -and
@@ -240,7 +240,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $copies 'last-good'), "not a sha`n")
     [IO.File]::WriteAllText((Join-Path $copies 'current'), "stale leftover`n")
     $leftover = & $launch $one @('/once', '/poll:60')
-    Assert-That ($leftover.ExitCode -eq 0 -and $leftover.Output.Contains('RAN-one') -and $leftover.Output -match 'does not hold a full commit sha') 'a leftover pin file that holds no sha is treated as absent: the start goes on and says so'
+    Assert-That ($leftover.ExitCode -eq 0 -and $leftover.Output.Contains('RAN-one') -and ($leftover.Output -replace '\s+', ' ') -match 'does not hold a full commit sha') 'a leftover pin file that holds no sha is treated as absent: the start goes on and says so'
     $leftoverStop = & $launch $one @('/stop')
     Assert-That ($leftoverStop.ExitCode -eq 0 -and $leftoverStop.Output.Contains('RAN-one /stop')) 'a command about a running watcher also survives a garbled current pin'
 }
