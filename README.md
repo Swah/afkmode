@@ -11,22 +11,17 @@
 - 🔀 **Juggling several accounts.** The queue tracks each account's usage and picks the one with capacity to spare.
 - 🎙️ **Feedback is slow to write up.** With Point and Talk, you point at the screen and talk. afkmode turns the recording into separate findings, each with its own frames.
 
-## Components
+## Features
 
-Each component installs on its own and depends only on `core`. All are in development.
+Use any of them on their own. All are in development.
 
-| Component | What it does |
-|---|---|
-| `core/` | Config, project registry, plugins, the `afkmode` command |
-| `check/` | Changed-code checks with debt tracking and a cache |
-| `hooks/` | One hook dispatcher for Claude Code and Codex |
-| `point-and-talk/` | Screen recording with narration, turned into findings |
-| `queue/` | The GitHub-issue task queue (Windows PowerShell 5.1+) |
-| `packs/godot/` | Godot checks and launcher helpers |
-| `skills/` | Generic agent procedures |
-| `examples/` | Sample profile, project config and plugin |
+- **[Task queue](queue/README.md):** turns `[agent-task]` issues into checked commits on your branch, one worktree per task, with account selection, fix rounds and crash recovery.
+- **[Project checks](check/README.md):** runs your project's rules on what an agent changed. Problems that were already there are reported as debt and don't block.
+- **[Session hooks](hooks/README.md):** runs those checks when an agent stops, and steers it past permission prompts. Works in Claude Code and Codex.
+- **[Point and Talk](point-and-talk/README.md):** record your screen while you point and talk, then review the session as findings and turn the ones you approve into tasks.
+- **[Godot support](packs/godot/README.md):** ready-made checks for Godot projects, such as missing resources and script parse errors.
 
-## Install (sketch)
+## Install
 
 ```
 uv tool install "afkmode-core @ git+https://github.com/Swah/afkmode#subdirectory=core"
@@ -34,6 +29,23 @@ afkmode install hooks check
 ```
 
 Windows first: Python 3.10+ for the tools; the queue and recording are Windows only.
+
+## What to configure
+
+Settings come in layers, and later layers win: the tools' defaults, then your profile, then the project, then this machine. Run `afkmode config --explain` to see which files were read.
+
+| File | Where | What goes in it |
+|---|---|---|
+| Profile (`profile.yml`) | `%APPDATA%\afkmode\`, or the path in `AFKMODE_PROFILE` (a private repo works well) | Your personal settings: `projects:` (name to folder), the queue's accounts, `GitHubUser` and `Engine.Pin`, and Point and Talk hotkeys and default project. |
+| Machine (`machine.yml`) | `%APPDATA%\afkmode\` | This computer only: `queue.Engine.Checkout` (your clone of this repository), and Point and Talk's microphone, monitor and folders. |
+| Project (`.afkmode/config.yml`) | Committed in each project | Shared by everyone on the project: `check:` rules, `hooks:`, the `queue:` section (`Repository`, `DefaultBranch`, `Project`, `Gates`, `TrustedAuthors`), `talk.review.adapter` and `plugins:`. See [`examples/`](examples/). |
+| Project-local (`.afkmode/local.yml`) | In the project, git-ignored | This machine's overrides for one project, such as a local engine path. |
+
+Some files are generated or copied rather than written by hand:
+
+- **Hooks:** `afkmode hooks install --project <path>` adds afkmode's entries to the project's `.claude/settings.json` and `.codex/hooks.json`, and leaves your other hooks alone.
+- **Queue launchers:** copy `START_AGENT_QUEUE.cmd`, `STOP_AGENT_QUEUE.cmd` and `Use-QueueEngine.ps1` from [`queue/templates/`](queue/templates/) into the project's `tools/queue/`. Optionally add `tools/queue/queue.hooks.ps1` (project hooks) and a task prompt file named by `Project.PromptFile`.
+- **Point and Talk:** `afkmode talk setup` creates the hotkey listener and Start-menu entries, and `afkmode talk doctor` checks your setup.
 
 ## Learn more
 
