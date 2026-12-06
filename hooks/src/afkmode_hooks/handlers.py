@@ -96,7 +96,8 @@ def handle_session_start(payload, client, root, settings) -> dict[str, Any]:
         return {}
     outcomes = runner.run_commands(commands, _values(payload, client, root), str(root), _timeout(section, 45),
                                    {"AFKMODE_CLIENT": client, "AFKMODE_HOOK_EVENT": "SessionStart",
-                                    "AFKMODE_SESSION_ID": str(payload.get("session_id") or "")})
+                                    "AFKMODE_SESSION_ID": str(payload.get("session_id") or "")},
+                                   expect_findings=False)
     return _message(runner.format_errors(outcomes))
 
 
