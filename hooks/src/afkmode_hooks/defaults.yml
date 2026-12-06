@@ -1,0 +1,18 @@
+hooks:
+  # If any listed environment variable is set to a non-empty value other than "0",
+  # every handler does nothing (use this for unattended workers).
+  opt_out_env: []
+  session_start:
+    # Commands run when a session starts, e.g. [["afkmode", "check", "snapshot", "--session", "{session_id}"]].
+    # Placeholders: {session_id} {project_root} {client} {transcript_path}
+    commands: []
+    timeout_seconds: 45
+  stop:
+    # Each command follows the afkmode finding contract: JSON findings on stdout, exit 0/1/2.
+    commands: []
+    timeout_seconds: 300
+    block_once: true
+  permission_recovery:
+    enabled: false
+    declines: 2
+    tools: [Bash, PowerShell]
