@@ -128,7 +128,9 @@ function Publish-QueueBranch {
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Branch,
         [int]$Attempts = 3, [string]$RecoveryBranch = '', [Parameter(Mandatory)][scriptblock]$Verify,
         [int]$WaitSeconds = 120, [int]$LeaseSeconds = 2700, [string]$VerifiedSha = '',
-        [scriptblock]$Prepare = $null, [string[]]$GeneratedPaths = @())
+        [scriptblock]$Prepare = $null, [string[]]$GeneratedPaths = @(), [switch]$AlwaysVerify)
+    # AlwaysVerify runs the verifier even on the commit that is already VerifiedSha (a plain fast-forward of the
+    # task's commits): the project's checks judge every publishable commit, whatever run_tests said.
     # Prepare (optional) runs on every integrated candidate before it is verified, given the upstream
     # and the generated paths whose merge conflict was settled with upstream's copy. It may regenerate
     # an artifact and must COMMIT what it changes (the map proof), so the candidate is preserved
@@ -151,6 +153,18 @@ function Publish-QueueBranch {
             if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw (Get-QueueDirtyTreeMessage $RepoRoot 'Publication preparation left uncommitted changes.') }
             $recovery = Save-QueuePublicationCandidate $RepoRoot $RecoveryBranch $Branch
         }
+        # A plain fast-forward of an already gated commit is verified (its project checks) BEFORE the lease, against the
+        # fetched upstream: the slow check does not hold other slots from publishing, and under the lease the same
+        # verification normally hits the gate pass cache (the same upstream and tree). If upstream moved meanwhile, the
+        # in-lease verification below runs for real.
+        if ($AlwaysVerify) {
+            $null = Invoke-QueueGitChecked $RepoRoot @('fetch', 'origin', $Branch)
+            $preUpstream = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
+            if ((Invoke-QueueGit $RepoRoot @('merge-base', '--is-ancestor', $preUpstream, 'HEAD')).ExitCode -eq 0) {
+                & $Verify $preUpstream (Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD'))
+                if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw (Get-QueueDirtyTreeMessage $RepoRoot 'Publication verification changed the committed tree.') }
+            }
+        }
         $token = Enter-QueuePublicationLease $RepoRoot $leaseRef $owner $WaitSeconds $LeaseSeconds
         for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
             $null = Invoke-QueueGitChecked $RepoRoot @('fetch', 'origin', $Branch)
@@ -166,7 +180,7 @@ function Publish-QueueBranch {
             $sha = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD')
             $recovery = Save-QueuePublicationCandidate $RepoRoot $RecoveryBranch $Branch
             if ($sha -ne $before -and $null -eq $Verify) { throw 'Integrated tree needs host verification; no verifier supplied.' }
-            if ($sha -ne $VerifiedSha) {
+            if ($sha -ne $VerifiedSha -or $AlwaysVerify) {
                 & $Verify $upstream $sha
                 # The verifier's leftovers stay in place for inspection; they are named, never discarded.
                 if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw (Get-QueueDirtyTreeMessage $RepoRoot 'Publication verification changed the committed tree.') }

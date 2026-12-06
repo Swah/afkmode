@@ -28,10 +28,24 @@ queue:
       Command: python
       Arguments: [-m, pytest, -q]
       TimeoutMinutes: 10
+    # An ordinary gate a project check cannot run without (for a Godot project: the asset import that fills the
+    # import cache the checks read). It runs under run_tests: false too, because the check Requires it.
+    - Name: Asset import
+      Scope: game
+      Command: tools/engine.ps1
+      Arguments: [--headless, --import]
+      TimeoutMinutes: 20
+    # A project check (README.md, "Project checks"): the engine runs `afkmode check` for the task against a
+    # snapshot taken before the worker starts, on every publishable completion (a fast-forward and run_tests:
+    # false included). It takes no Command, Arguments or Scope: the engine builds the command. A task that
+    # changes .afkmode/, a path in ProtectedPaths or a folder holding a program the check
+    # configuration runs is parked for the owner (list files a check only reads, such as rule tables).
     - Name: Project checks
-      Command: afkmode
-      Arguments: [check, run]
-      TimeoutMinutes: 5
+      Kind: check
+      Requires: [Asset import]
+      ProtectedPaths: []
+      TimeoutMinutes: 15
+      MaxAttempts: 2
 
   # What the engine recognises in the project's own tooling (README.md, "Patterns"). All optional; each adds to
   # what the engine always recognises. Regular expressions in single quotes: a double-quoted YAML string

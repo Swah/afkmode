@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
+from pathlib import Path
 
 from afkmode_core.config import ConfigError, load
 from afkmode_core.registry import find_project
@@ -55,6 +57,21 @@ def _cmd_snapshot(args) -> int:
     return _guard(args, go)
 
 
+def _cmd_forget(args) -> int:
+    """Delete one session's snapshot and latest report (a host that is done with the session)."""
+    def go():
+        # No settings and no checkout needed: the folder a task is done with may already be gone.
+        if not args.project:
+            raise CheckError("setup", "forget needs --project")
+        folder = state.session_dir(Path(args.project).expanduser().resolve(), args.session)
+        existed = folder.is_dir()
+        if existed:
+            shutil.rmtree(folder, ignore_errors=True)
+        return {"schema": "afkmode.findings/1", "status": "forgotten", "check": "all", "findings": [], "existed": existed}
+    args.json = True
+    return _guard(args, go)
+
+
 def _cmd_run(args) -> int:
     def go():
         if sum(bool(x) for x in (args.session, args.base, args.full)) != 1:
@@ -90,6 +107,11 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     p.add_argument("--project", help="project name or path")
     p.add_argument("--refresh", action="store_true", help="replace an existing snapshot of this session")
     p.set_defaults(func=_cmd_snapshot)
+
+    p = sub.add_parser("forget", help="delete a session's snapshot (prints JSON)")
+    p.add_argument("--session", required=True, help="session identifier")
+    p.add_argument("--project", help="project name or path")
+    p.set_defaults(func=_cmd_forget)
 
     p = sub.add_parser("run", help="run the declared checks and report findings (exit 0 passed, 1 blocked, 2 error)")
     p.add_argument("--session", help="compare with this session's snapshot")

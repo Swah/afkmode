@@ -117,8 +117,10 @@ function Invoke-AgyValidationVerb {
     $detail = ''
     foreach ($gate in @($plan.Gates)) {
         $log = Join-Path $LogDir (([string]$gate.Name) -replace '[^A-Za-z0-9._-]', '-')
-        $res = if ($GateRunner) { & $GateRunner $Worktree $gate $log $RunId }
-            else { Invoke-QueueGate -RepoRoot $Worktree -Gate $gate -LogPath $log -RunId $RunId }
+        # A project check (Kind: check) compares with the base commit.
+        $runnable = @(Set-QueueCheckBaseline -Gates @($gate) -Baseline (New-QueueCheckBaseline -Mode base -Base $BaseSha))[0]
+        $res = if ($GateRunner) { & $GateRunner $Worktree $runnable $log $RunId }
+            else { Invoke-QueueGate -RepoRoot $Worktree -Gate $runnable -LogPath $log -RunId $RunId }
         $ok = [bool]$res.Passed
         $text = [string]$res.Detail
         $snippet = if ($ok) { '' } elseif ($text.Length -gt 600) { $text.Substring(0, 600) } else { $text }

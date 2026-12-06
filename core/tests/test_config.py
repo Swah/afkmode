@@ -93,3 +93,16 @@ def test_paths_overrides(tmp_path, monkeypatch):
     assert paths.cache_dir() == tmp_path / "ca"
     monkeypatch.delenv("AFKMODE_CONFIG_DIR")
     assert paths.config_dir().name == "afkmode"
+
+
+def test_ignore_project_local_switch(tmp_path, cfgdir, monkeypatch):
+    root = tmp_path / "proj"
+    write(root / ".afkmode" / "config.yml", {"v": "project"})
+    write(cfgdir / "machine.yml", {"m": "machine"})
+    write(root / ".afkmode" / "local.yml", {"v": "local"})
+    monkeypatch.setenv("AFKMODE_IGNORE_PROJECT_LOCAL", "1")
+    cfg = config.load(root)
+    assert cfg.data["v"] == "project" and cfg.data["m"] == "machine"
+    assert "project-local" not in [s.layer for s in cfg.sources]
+    monkeypatch.delenv("AFKMODE_IGNORE_PROJECT_LOCAL")
+    assert config.load(root).data["v"] == "local"

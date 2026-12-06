@@ -152,6 +152,14 @@ function New-QueueTaskWorktree {
     return [pscustomobject]@{ Path = $path; Branch = $branch; BaseSha = (Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD')); Links = $links }
 }
 
+function Remove-QueueTaskCheckBaselines {
+    <# The project-check baselines of a task whose worktree is being removed. Never an error: leftovers are swept hourly. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [string]$Work = '')
+    if (-not (Get-Command Remove-QueueCheckBaselines -ErrorAction SilentlyContinue)) { return @() }
+    try { return @(Remove-QueueCheckBaselines -StateRoot (Get-QueueRunRoot -RepoRoot $RepoRoot) -IssueNumber $IssueNumber -Work $Work) }
+    catch { Write-Warning "Could not remove the check baseline of #${IssueNumber}: $($_.Exception.Message)"; return @() }
+}
+
 function Remove-QueueTaskWorktree {
     <# Unlinks, then `git worktree remove` (never forced: a dirty worktree is kept and reported).
        The task branch is deleted with -d only, i.e. when it holds nothing the target lacks. #>
@@ -162,6 +170,7 @@ function Remove-QueueTaskWorktree {
     if (-not (Test-Path -LiteralPath $path)) {
         $result.removed = $true
         $null = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('worktree', 'prune')
+        $null = Remove-QueueTaskCheckBaselines -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Work $path
     }
     else {
         $status = Invoke-QueueGit -RepoRoot $path -Arguments @('status', '--porcelain')
@@ -174,6 +183,8 @@ function Remove-QueueTaskWorktree {
             $result.detail = 'a link is still inside the worktree; refusing to remove it'
             return [pscustomobject]$result
         }
+        # The task ends without a kept worktree: its project-check session goes too (AgentQueue.Checks.ps1).
+        $null = Remove-QueueTaskCheckBaselines -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Work $path
         $remove = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'remove', $path)
         $result.removed = ($remove.ExitCode -eq 0)
         $result.detail = [string]$remove.Output

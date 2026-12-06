@@ -478,6 +478,10 @@ function Select-QueueGates {
     $selected = @()
     $skipped = @()
     foreach ($gate in @($Config.Gates)) {
+        # A project check (Kind: check) judges the task's own change on every publishable completion: it has
+        # no scope to skip by and does not depend on run_tests (AgentQueue.Checks.ps1). The gates it Requires
+        # (the engine's asset import, say) are added below, ahead of it.
+        if (Test-QueueCheckGate $gate) { $selected += $gate; continue }
         switch (Get-QueueGateScope $gate) {
             'game' {
                 if ($gameChange) { $selected += $gate }
@@ -490,6 +494,12 @@ function Select-QueueGates {
             default { $selected += $gate }
         }
     }
+    $required = @(Expand-QueueCheckRequirements -Config $Config -Selected $selected)
+    if ($required.Count -gt 0) {
+        $names = @($required | ForEach-Object { [string]$_.Name })
+        $skipped = @($skipped | Where-Object { $line = [string]$_; -not (@($names | Where-Object { $line.StartsWith("${_}: skipped") }).Count -gt 0) })
+        $selected = $required
+    }
     return [pscustomobject]@{ Gates = @($selected); Skipped = @($skipped); GameChange = $gameChange }
 }
 
@@ -499,7 +509,15 @@ function Invoke-QueueGate {
        so when it ends, passes, fails or times out, whatever it started is stopped too: windows
        are asked to close, then what is left is ended. ProcessLogPath records each one. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)]$Gate, [Parameter(Mandatory)][string]$LogPath,
-        [string]$RunId = '', [string]$ProcessLogPath = '', [int]$CloseGraceSeconds = 5, [string]$Label = '', [switch]$NoGateSlot)
+        [string]$RunId = '', [string]$ProcessLogPath = '', [int]$CloseGraceSeconds = 5, [string]$Label = '', [switch]$NoGateSlot, [switch]$CheckFallback)
+    # A project check is built here, not read from configuration: the program, the arguments and the baseline
+    # (AgentQueue.Checks.ps1). Its launch is approved by shape below instead of by the game-launch patterns.
+    $isCheck = Test-QueueCheckGate $Gate
+    if ($isCheck) {
+        $resolvedCheck = Resolve-QueueCheckGate -Gate $Gate -RepoRoot $RepoRoot
+        if ($resolvedCheck.ContainsKey('Outcome')) { return $resolvedCheck.Outcome }
+        $Gate = $resolvedCheck.Gate
+    }
     $command = [string]$Gate.Command
     if (-not [IO.Path]::IsPathRooted($command)) {
         $candidate = Join-Path $RepoRoot $command
@@ -510,9 +528,21 @@ function Invoke-QueueGate {
     }
     $stdout = "$LogPath.out"
     $stderr = "$LogPath.err"
-    try { Assert-QueueGateCommandAllowed -Command $command -Arguments @($Gate.Arguments); Assert-QueueGodotLaunch -Command $command -Arguments @($Gate.Arguments) }
+    try {
+        Assert-QueueGateCommandAllowed -Command $command -Arguments @($Gate.Arguments)
+        if ($isCheck) { Assert-QueueApprovedCheckLaunch -Gate $Gate -Command $command -Arguments @($Gate.Arguments) -RepoRoot $RepoRoot }
+        else { Assert-QueueGodotLaunch -Command $command -Arguments @($Gate.Arguments) }
+    }
     catch { return (New-QueueGateOutcome -Name ([string]$Gate.Name) -Kind 'refused' -Detail $_.Exception.Message) }
     $gateName = [string]$Gate.Name
+    # Before any afkmode process starts: a task that changed the check's own configuration or what its commands run is not
+    # judged by them (it is parked for the owner). Computed from git objects, never by running the worktree's code.
+    if ($isCheck -and -not $CheckFallback) {
+        $policyPaths = @()
+        try { $policyPaths = @(Get-QueueCheckPolicyChanges -RepoRoot $RepoRoot -Base ([string]$Gate['CheckBaseline']['Base']) -Gate $Gate -Program $command) }
+        catch { return (New-QueueCheckGateResult -Outcome (New-QueueGateOutcome -Name $gateName -Kind 'check-error' -Signature 'check-error:policy' -Detail "Project check not run: the protected paths could not be determined ($($_.Exception.Message))") -ErrorKind 'policy') }
+        if ($policyPaths.Count -gt 0) { return (New-QueueCheckPolicyOutcome -Gate $Gate -Paths $policyPaths) }
+    }
     $psi = New-Object Diagnostics.ProcessStartInfo
     $gateArguments = @($Gate.Arguments)
     if ([string]$Gate.Command -match '(?i)\.ps1$') {
@@ -524,6 +554,11 @@ function Invoke-QueueGate {
     $psi.FileName = $command
     $psi.Arguments = ($gateArguments | ForEach-Object { ConvertTo-NativeArgument ([string]$_) }) -join ' '
     $psi.WorkingDirectory = $RepoRoot
+    if ($isCheck) {
+        # The check names its project with --project, so it needs no working folder in the worktree.
+        $psi.WorkingDirectory = Get-QueueCheckHostDirectory -RepoRoot $RepoRoot
+        Set-QueueCheckEnvironment -StartInfo $psi
+    }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardOutput = $true
@@ -597,6 +632,19 @@ function Invoke-QueueGate {
         return (New-QueueGateOutcome -Name $gateName -Kind 'gate-timeout' -Seconds $seconds -Signature 'gate-timeout' `
                 -Detail ("Timed out after $($Gate.TimeoutMinutes) minutes (host gate limit), so the gate was stopped. Log: $stdout`n$tail" +
                     $(if ($errTail) { "`nstderr ($stderr):`n$errTail" } else { '' })))
+    }
+    if ($isCheck) {
+        $checkOutcome = New-QueueCheckOutcome -Gate $Gate -ExitCode $exitCode -Seconds $seconds -StdoutPath $stdout -StderrPath $stderr
+        # A snapshot that is gone (cleaned state) is not the task's fault: compare with the base commit once.
+        $baseline = $Gate['CheckBaseline']
+        if (-not $CheckFallback -and $checkOutcome.Kind -eq 'check-error' -and $checkOutcome.CheckErrorKind -eq 'baseline' -and [string]$baseline['Mode'] -eq 'session') {
+            $second = @{}
+            foreach ($key in @($Gate.Keys)) { $second[$key] = $Gate[$key] }
+            $second['CheckBaseline'] = New-QueueCheckBaseline -Mode base -Base ([string]$baseline['Base']) -Note 'the session snapshot was unavailable'
+            return (Invoke-QueueGate -RepoRoot $RepoRoot -Gate $second -LogPath ($LogPath + '-base') -RunId $RunId -ProcessLogPath $ProcessLogPath `
+                    -CloseGraceSeconds $CloseGraceSeconds -Label $Label -NoGateSlot:$NoGateSlot -CheckFallback)
+        }
+        return $checkOutcome
     }
     # A gate that stops itself early (for example, "SUITE ABORTED (<kind>): ...") names why:
     # a compile or startup error, a scene timeout, its own budget, an engine it could not launch.
@@ -675,6 +723,7 @@ function Get-QueueGateFailureClass {
        is reused, not a second observation) or with the same signature as the previous gate failure
        of this task. Nothing shows whether the code or the machine stalls, and another identical
        run would only repeat it, so it is never called a machine problem and never rerun blindly.
+       policy (the project check's own configuration changed, agent:blocked for the owner) is decided above.
        source: everything else, including a first stall (a script error before quit() is the usual
        way a scene hangs): a fix round whose brief says to run that scene once and read its log. #>
     param([Parameter(Mandatory)]$Outcome, [string]$PreviousSignature = '', [switch]$Unchanged)
@@ -682,7 +731,9 @@ function Get-QueueGateFailureClass {
     # verdict for the owner and never a fix round or a blind rerun (AgentQueue.HostArtifact.ps1).
     if ($null -ne $Outcome.PSObject.Properties['ProofKind']) { return (Get-QueueHostArtifactClass -Outcome $Outcome) }
     $kind = Get-QueueGateKind -Outcome $Outcome
-    if ($kind -in @('missing', 'refused', 'gate-timeout', 'launch', 'isolation')) { return 'infra' }
+    # policy-changed: the task changed the check's own policy: a design question for the owner, never a fix round.
+    if ($kind -eq 'policy-changed') { return 'policy' }
+    if ($kind -in @('missing', 'refused', 'gate-timeout', 'launch', 'isolation', 'check-error')) { return 'infra' }
     if ($kind -in @('timeout', 'budget')) {
         if ($Unchanged) { return 'stall' }
         $signature = ''
@@ -711,6 +762,15 @@ function Format-QueueGateDiagnosis {
         'gate-timeout' { $lines += 'The gate hit the host limit without reporting: the machine stalled. Not a source failure.' }
         'missing' { $lines += 'The gate command is missing on this machine.' }
         'refused' { $lines += 'The queue refused to launch the gate as configured.' }
+        'check-error' { $lines += 'The project check could not run (a setup or checker failure, not a finding): a machine or configuration problem, not a source failure.' }
+        'policy-changed' { $lines += 'The task changed the project check''s own policy (its configuration or a file it names), so a pass is not accepted. Parked for the owner: review that change on its own, then return the task.' }
+    }
+    if ($kind -eq 'timeout' -and $null -ne $Outcome.PSObject.Properties['IsCheck']) {
+        $lines = @($lines | Where-Object { $_ -notmatch '^One scene used up' })
+        $lines += 'The project check ran out of its own time (afkmode reported a timeout): if the change makes a checked file or tool slower, fix that; if it finishes well inside the limit when run alone, the machine was slow (raise the check''s timeout_seconds in its configuration, as its own task).'
+    }
+    if ($kind -eq 'failed' -and $null -ne $Outcome.PSObject.Properties['IsCheck']) {
+        $lines += 'The project check blocks this change: every FAIL line below is a finding in what this task changed (findings that already existed before the task are not listed). Fix the cause named on each line; do not edit the check or its configuration to make it pass (a change under .afkmode/ is not accepted).'
     }
     if ($Unchanged) { $lines += 'Not rerun: no file changed since this failure, so the same run would only repeat it. This is the same single observation, not a second one.' }
     if ($AtPublication -and $Class -eq 'stall') { $lines += 'On the integrated publication candidate: no worker round produced this tree, so a stall here is not sent back to a worker. Parked as agent:infra-blocked; a targeted run of that scene (`--only <scene>`) on a quiet machine, then a publication retry of the candidate, settles it.' }
@@ -749,7 +809,7 @@ function New-QueuePublicationGateError {
     $detail = $diagnosis + "`n`n" + [string]$Outcome.Detail
     $failure = [pscustomobject]@{
         Gate = $Gate; Kind = $kind; Class = $class; Upstream = $Upstream; Candidate = $Candidate; Tree = $Tree
-        Outcome = $Outcome; Detail = $detail; Unchanged = [bool]$Unchanged
+        Outcome = $Outcome; Detail = $detail; Unchanged = [bool]$Unchanged; Check = ($null -ne $Outcome.PSObject.Properties['IsCheck'])
         Excerpt = $(if ($null -ne $Outcome.PSObject.Properties['Lines'] -and @($Outcome.Lines).Count -gt 0) { (Format-QueueHostArtifactDiagnosis -Outcome $Outcome) + "`n" + (@($Outcome.Lines) -join "`n") } else { Get-QueueGateFailureExcerpt -Detail ([string]$Outcome.Detail) })
     }
     $message = "Integrated publication gate '$Gate' failed ($kind, $class) against upstream $Upstream. $([string]$Outcome.Detail)"
@@ -761,13 +821,14 @@ function Get-QueuePublicationFailureRoute {
     <# What a failed Publish-QueueBranch result asks for (README.md, "Gate classes at
        publication"): 'source-gate' (a fix round, then a bounded agent:ready retry), 'infra-gate' (a
        gate that failed for the machine or stalled: agent:infra-blocked), 'proof-gate' (the map proof
-       found no proof or missing Live answers: agent:blocked for the owner), 'conflict', or 'transport'
+       found no proof or missing Live answers: agent:blocked for the owner), 'policy-gate' (the task
+       changed the project check's own policy: agent:blocked for the owner), 'conflict', or 'transport'
        (lease, network or push: agent:infra-blocked). #>
     param([Parameter(Mandatory)]$Published)
     $gate = $null
     if ($Published -is [System.Collections.IDictionary]) { if ($Published.Contains('GateFailure')) { $gate = $Published['GateFailure'] } }
     elseif ($null -ne $Published.PSObject.Properties['GateFailure']) { $gate = $Published.GateFailure }
-    if ($null -ne $gate) { return $(switch ([string]$gate.Class) { 'source' { 'source-gate' } 'proof' { 'proof-gate' } default { 'infra-gate' } }) }
+    if ($null -ne $gate) { return $(switch ([string]$gate.Class) { 'source' { 'source-gate' } 'proof' { 'proof-gate' } 'policy' { 'policy-gate' } default { 'infra-gate' } }) }
     if ([bool]$Published.Conflict) { return 'conflict' }
     return 'transport'
 }
@@ -862,7 +923,10 @@ function Get-QueueGateDefinitionKey {
         if (Test-Path -LiteralPath $path -PathType Leaf) { $item = Get-Item -LiteralPath $path; $binary = '{0}@{1}' -f $item.Length, $item.LastWriteTimeUtc.Ticks }
     }
     catch { }
-    return (@([string](& $get 'Name'), [string](& $get 'Scope'), $command, $binary, (@(& $get 'Arguments') -join [string][char]0x1f), [string](& $get 'TimeoutMinutes'), [string](& $get 'AbortPattern')) -join "`n")
+    $parts = @([string](& $get 'Name'), [string](& $get 'Scope'), $command, $binary, (@(& $get 'Arguments') -join [string][char]0x1f), [string](& $get 'TimeoutMinutes'), [string](& $get 'AbortPattern'))
+    # A project check also depends on the baseline it compares with and on the check configuration.
+    if (Test-QueueCheckGate $Gate) { $parts += @(Get-QueueCheckKeyParts -Gate $Gate -RepoRoot $RepoRoot) }
+    return ($parts -join "`n")
 }
 
 function Get-QueueGateInputKey {
@@ -1018,3 +1082,6 @@ function Get-QueueTreeFingerprint {
     }
     finally { $sha.Dispose() }
 }
+
+# Project checks as gates (Kind: check).
+. (Join-Path $PSScriptRoot 'AgentQueue.Checks.ps1')
