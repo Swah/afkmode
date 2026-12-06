@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,8 @@ WINPATH2 = "D" + ":/" + "Users" + "/" + "bobsmith"
 LINPATH = "/" + "home" + "/" + "bobsmith" + "/code"
 MACPATH = "/" + "Users" + "/" + "bobsmith" + "/code"
 EMAIL = "bob" + "@" + "corp.test"
+BS = chr(92)
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def kinds(text, denylist=()):
@@ -67,6 +70,55 @@ class TextChecks(unittest.TestCase):
 
     def test_binary_skipped(self):
         self.assertEqual(ps.scan_bytes("b", b"\0" + GH.encode()), [])
+
+
+class PathHardening(unittest.TestCase):
+    def test_case_insensitive_windows(self):
+        for p in ("c" + ":" + BS + "users" + BS + "bob", "C" + ":" + BS + "USERS" + BS + "bob",
+                  "d" + ":/uSeRs/bob"):
+            self.assertIn("personal-path", kinds(p), p)
+
+    def test_gitbash_wsl_and_eol(self):
+        for p in ("/c/" + "Users/bob/x", "/mnt/c/" + "Users/bob/x", "/mnt/D/" + "users/bob",
+                  "cd /home" + "/bob", "'/Users" + "/bob'", "/home" + "/bob"):
+            self.assertIn("personal-path", kinds(p), p)
+        self.assertEqual(kinds("/c/Users/you/x"), [])
+        self.assertEqual(kinds("see https://example.com/home/foo/bar"), [])
+
+    def test_any_drive_path(self):
+        self.assertIn("absolute-path", kinds("E" + ":" + BS + "Games" + BS + "stuff"))
+        self.assertIn("absolute-path", kinds("open F" + ":/work" + "stuff/x"))
+        for ok in ("C" + ":" + BS + "Windows" + BS + "System32", "C" + ":" + BS + "path" + BS + "to" + BS + "x",
+                   "X" + ":" + BS + "example", "%APPDATA%" + BS + "thing", "C" + ":" + BS + "Program Files" + BS + "x",
+                   "re.compile(r'[a-z]:" + BS + BS + "d+')", "key: " + BS + "d", "a:" + BS + "d",
+                   "https://example.com/a", "Z" + ":" + BS + "e"):
+            self.assertEqual(kinds(ok), [], ok)
+
+    def test_unc(self):
+        self.assertIn("unc-path", kinds(BS * 2 + "fileserver" + BS + "docs" + BS + "a"))
+        self.assertEqual(kinds(BS * 2 + "server" + BS + "share"), [])
+        self.assertEqual(kinds(BS * 2 + "?" + BS + "pipe"), [])
+
+    def test_redaction_heavy(self):
+        f = ps.scan_text("x", "mail " + EMAIL)[0]
+        self.assertEqual(f.match, "b***[len=%d]" % len(EMAIL))
+        f = ps.scan_text("x", "a Zebra here", ps.compile_denylist(["zebra"]))[0]
+        self.assertEqual(f.match, "Z***[len=5]")
+
+    def test_utf16_decoded_and_binary_counted(self):
+        self.assertIn("secret:github-token", [f.kind for f in ps.scan_bytes("u", ("x " + GH).encode("utf-16"))])
+        self.assertIn("secret:github-token", [f.kind for f in ps.scan_bytes("u", b"\xef\xbb\xbf" + GH.encode())])
+        stats = {}
+        self.assertEqual(ps.scan_bytes("b", b"\0\1\2", (), stats), [])
+        self.assertEqual(stats["binary"], 1)
+
+    def test_filename_scan(self):
+        dl = ps.compile_denylist(["zebra"])
+        fs = ps.scan_name("docs/zebra notes.md", dl)
+        self.assertEqual([f.kind for f in fs], ["denylist"])
+        self.assertNotIn("zebra", fs[0].path)
+        self.assertEqual(ps.scan_name("docs/ok.md", dl), [])
+        self.assertIn("personal-path", [f.kind for f in ps.scan_name("/home" + "/bob/x.txt")])
 
 
 class Cli(unittest.TestCase):
@@ -205,6 +257,149 @@ class GitModes(unittest.TestCase):
     def test_bad_range(self):
         self.commit("base")
         self.assertEqual(self.main("--commits", "nope..HEAD")[0], 2)
+
+    def test_names_in_commits(self):
+        self.commit("base")
+        run_git(self.root, "tag", "base")
+        run_git(self.root, "config", "user.name", "Zed Zebra")
+        self.commit("change one")
+        dl = Path(self.root, "..", "dl2-%d.txt" % os.getpid())
+        dl.write_text("zebra\n")
+        try:
+            code, out, _ = self.main("--denylist", str(dl), "--commits", "base..HEAD")
+            self.assertEqual(code, 1)
+            self.assertIn("commit-author-name-denylist", out)
+            self.assertNotIn("Zebra", out)
+        finally:
+            dl.unlink()
+        code, out, _ = self.main("--require-login", "someone,else", "--commits", "base..HEAD")
+        self.assertIn("commit-author-name", out)
+        self.assertEqual(self.main("--require-login", "zed zebra", "--commits", "base..HEAD")[0], 0)
+
+    def test_require_login_allows_bots_claude_github(self):
+        self.commit("base")
+        run_git(self.root, "tag", "base")
+        for nm, em in (("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com"),
+                       ("Claude", "noreply@anthropic.com"), ("GitHub", "noreply@github.com")):
+            Path(self.root, "f.txt").write_text(nm + "\n")
+            run_git(self.root, "add", "f.txt")
+            run_git(self.root, "commit", "-q", "-m", "c " + nm,
+                    env={"GIT_AUTHOR_NAME": nm, "GIT_AUTHOR_EMAIL": em, "GIT_COMMITTER_NAME": "GitHub",
+                         "GIT_COMMITTER_EMAIL": "noreply@github.com"})
+        self.assertEqual(self.main("--require-login", "tester", "--commits", "base..HEAD")[0], 0)
+
+    def test_annotated_tag_tagger(self):
+        self.commit("base")
+        run_git(self.root, "tag", "base")
+        self.commit("next")
+        run_git(self.root, "tag", "-a", "v1", "-m", "release " + WINPATH,
+                env={"GIT_COMMITTER_EMAIL": EMAIL})
+        code, out, _ = self.main("--commits", "base..HEAD")
+        self.assertEqual(code, 1)
+        self.assertIn("commit-tagger-email", out)
+        self.assertIn("tag:", out)
+
+    def test_new_branch_range(self):
+        self.commit("base")
+        code, out, _ = self.main("--commits", "HEAD --not --remotes")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.main("--commits", "HEAD --output=x")[0], 2)
+
+    def test_filenames_in_all_and_staged(self):
+        Path(self.root, "zebra-plans.txt").write_text("fine\n")
+        run_git(self.root, "add", "zebra-plans.txt")
+        dl = Path(self.root, "..", "dl3-%d.txt" % os.getpid())
+        dl.write_text("zebra\n")
+        try:
+            for mode in ("--staged", "--all"):
+                code, out, _ = self.main("--denylist", str(dl), mode)
+                self.assertEqual(code, 1, mode)
+                self.assertNotIn("zebra", out)
+        finally:
+            dl.unlink()
+
+    def test_message_file(self):
+        m = Path(self.root, "msg.txt")
+        m.write_text("# comment " + WINPATH + "\nfine subject\n")
+        self.assertEqual(self.main("--message-file", str(m))[0], 0)
+        m.write_text("subject " + WINPATH + "\n")
+        code, out, _ = self.main("--message-file", str(m))
+        self.assertEqual(code, 1)
+        self.assertIn("personal-path", out)
+        self.assertEqual(self.main("--message-file", str(Path(self.root, "nope")))[0], 2)
+
+    def test_binary_count_in_summary(self):
+        Path(self.root, "b.bin").write_bytes(b"\0\1\2")
+        run_git(self.root, "add", "b.bin")
+        code, out, _ = self.main("--all")
+        self.assertEqual(code, 0)
+        self.assertIn("1 binary file(s) skipped", out)
+
+
+def sh_available():
+    return subprocess.run(["git", "--exec-path"], capture_output=True).returncode == 0
+
+
+class Hooks(unittest.TestCase):
+    """Simulate the real hooks in throwaway repos (hooksPath points at this repo's tools/hooks)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.remote = base / "remote.git"
+        self.work = base / "work"
+        subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True)
+        self.work.mkdir()
+        # The hooks run <repo>/tools/privacy_scan.py, so give the temp repo a copy of the tools.
+        tools = self.work / "tools"
+        (tools / "hooks").mkdir(parents=True)
+        shutil.copy(os.path.join(HERE, "privacy_scan.py"), tools / "privacy_scan.py")
+        for h in ("pre-commit", "commit-msg", "pre-push"):
+            data = Path(HERE, "hooks", h).read_bytes()
+            self.assertNotIn(b"\r", data, h + " must be LF")
+            (tools / "hooks" / h).write_bytes(data)
+            os.chmod(tools / "hooks" / h, 0o755)
+        for a in (["init", "-q"], ["config", "user.name", "tester"],
+                  ["config", "user.email", "1+tester@users.noreply.github.com"],
+                  ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", "tools/hooks"],
+                  ["remote", "add", "origin", str(self.remote)]):
+            run_git(str(self.work), *a)
+        self.env = dict(os.environ, AFKMODE_PROFILE=str(base / "profile.yml"))
+        (base / "profile.yml").write_text("privacy:\n  denylist:\n    - zebra\n")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.work, capture_output=True, text=True, env=self.env)
+
+    def commit(self, msg, content="x"):
+        Path(self.work, "f.txt").write_text(content + "\n")
+        self.git("add", "f.txt")
+        return self.git("commit", "-q", "-m", msg)
+
+    def test_commit_msg_hook(self):
+        r = self.commit("about a zebra")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("denylist", r.stdout + r.stderr)
+        self.assertEqual(self.commit("fine message").returncode, 0)
+
+    def test_pre_push_hook(self):
+        self.assertEqual(self.commit("first").returncode, 0)
+        r = self.git("push", "origin", "HEAD:refs/heads/main")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # a bad commit that slipped past commit-msg (hook bypass)
+        Path(self.work, "f.txt").write_text("y\n")
+        self.git("add", "f.txt")
+        self.git("commit", "-q", "--no-verify", "-m", "zebra work")
+        r = self.git("push", "origin", "HEAD:refs/heads/main")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("denylist", r.stdout + r.stderr)
+        # new branch containing the bad commit is checked via --not --remotes
+        r = self.git("push", "origin", "HEAD:refs/heads/other")
+        self.assertNotEqual(r.returncode, 0)
+        # deleting a remote ref is fine
+        self.assertEqual(self.git("push", "origin", ":refs/heads/main").returncode, 0)
 
 
 if __name__ == "__main__":

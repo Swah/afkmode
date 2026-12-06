@@ -1,0 +1,22 @@
+#!/bin/sh
+# afkmode pre-push hook: privacy scan of every commit about to be pushed (includes the private profile denylist).
+# Reads the standard pre-push stdin: <local ref> <local sha> <remote ref> <remote sha>
+root="$(git rev-parse --show-toplevel)" || exit 1
+cd "$root" || exit 1
+if command -v python >/dev/null 2>&1; then PY=python
+elif command -v python3 >/dev/null 2>&1; then PY=python3
+elif command -v py >/dev/null 2>&1; then PY=py
+else echo "pre-push: python not found" >&2; exit 1; fi
+zero=0000000000000000000000000000000000000000
+status=0
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "$local_sha" ] || continue
+  [ "$local_sha" = "$zero" ] && continue
+  if [ "$remote_sha" = "$zero" ] || ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    range="$local_sha --not --remotes"   # new branch: commits not on any remote ref
+  else
+    range="$remote_sha..$local_sha"
+  fi
+  "$PY" tools/privacy_scan.py --commits "$range" --profile-denylist || status=1
+done
+exit $status
