@@ -3,7 +3,7 @@
 Point and Talk: record your screen while you point at things and talk about what you see. You get a transcript with timestamps, frames at the moments you point (the cursor is logged next to the video), and an agent review that turns the session into separate findings, each with its own images. Press a hotkey, point and talk, press it again.
 
 - **Recording.** FFmpeg captures the screen (Desktop Duplication with NVENC when available, GDI otherwise) and your microphone on its own track. Nothing records unless you start it. Windows only for now.
-- **Transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper), run locally (CUDA when it works, CPU otherwise), with word timestamps, voice-activity detection and mixed-language speech. Nothing is sent to a cloud service.
+- **Transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper), run locally (CUDA when it works, CPU otherwise), with word timestamps, voice-activity detection and mixed-language speech. Transcription never leaves your machine. The optional review step (`afkmode talk review`, or `auto_review: true`) runs your agent CLI on the transcript and the frames it extracts, so that content goes to your agent's model provider.
 - **Evidence.** Exact frames, ranges, contact sheets, short clips, one-frame glitch scans and cursor lookups on demand. No screenshots are produced in bulk.
 - **Review.** The `point-and-talk-review` skill (in `skills/`) reads the transcript, pulls only the frames it needs, checks the code and your issues, and reports findings. It files issues only when you ask.
 

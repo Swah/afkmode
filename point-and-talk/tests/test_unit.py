@@ -47,7 +47,7 @@ def test_suspect_flags():
 
 
 def test_json_accepts_numpy_scalars(tmp_path):
-    # A 40-minute session once failed at save time: a numpy.bool reached json.dumps.
+    # A numpy.bool reaching json.dumps must not fail a long session at save time.
     np = pytest.importorskip("numpy")
     path = tmp_path / "numpy.json"
     sessions.write_json(path, {"flag": np.bool_(True), "p": np.float32(0.25), "n": np.int64(3)})

@@ -29,11 +29,11 @@ PHRASES = [
     # (file-timeline onset, voice, culture, text, first word to look for)
     (2.0, "Microsoft Zira Desktop", "en-US", "Okay, starting the first level now.", "okay"),
     (9.0, "Microsoft David Desktop", "en-US",
-     "Bug here. The score counter did not update when I dropped the item.", "bug"),
-    (17.0, "Microsoft Caroline", "fr-CA",
-     "Attends, l'animation de tantôt, il y a quelques secondes, était vraiment saccadée.", "attends"),
+     "Bug here. The score counter did not update when I pressed the button.", "bug"),
+    (17.0, "Microsoft Hortense Desktop", "fr-FR",
+     "Attends, l'animation d'avant, il y a quelques secondes, était vraiment saccadée.", "attends"),
     (26.0, "Microsoft Zira Desktop", "en-US",
-     "Ignore that last comment. Design idea: make the conveyor belt a little faster.", "ignore"),
+     "Ignore that last comment. Design idea: make the menu open a little faster.", "ignore"),
 ]
 MARKERS = {"red_flash": [13.0, 13.6], "blue_transition": [20.0, 21.0]}
 

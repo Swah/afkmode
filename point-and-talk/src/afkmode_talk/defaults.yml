@@ -34,7 +34,7 @@ talk:
   auto_process: true          # transcribe as soon as a recording stops
   sounds: true                # tick on hotkey press; beeps when live, stopped, done and on error
   # When a hotkey recording's transcript is ready, open an interactive agent review of it in a new console.
-  auto_review: true
+  auto_review: false   # true: open an agent review after each project recording (sends transcript and frames to its provider)
   review:
     # argv list. Placeholders: {session_id} {session_dir} {project_root} {model} {adapter} {prompt}.
     # The default runs the Claude Code CLI with the point-and-talk-review skill (see `afkmode talk skill-path`).
