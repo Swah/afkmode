@@ -117,6 +117,7 @@ if ($Part -eq 'fast') {
         $meta = { param([int]$Priority, [string]$Extra = '') "``````yaml`nqueue_schema: 1`npriority: $Priority`ndifficulty: low`n$Extra``````n" }
         if ($only.engine) { . (Join-Path $PSScriptRoot 'tests\Test-Engine.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
         if ($only.engine) { . (Join-Path $PSScriptRoot 'tests\Test-QueueSettings.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
+        if ($only.engine) { . (Join-Path $PSScriptRoot 'tests\Test-StaleSettings.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
         if ($only.auth) { . (Join-Path $PSScriptRoot 'tests\Test-GitHubAuth.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
         # Human-validation experiments: metadata, admission, evidence, completion, one stub run.
         # In the 'auth' part's process (the shortest), so the fast checks keep four parts side by side.

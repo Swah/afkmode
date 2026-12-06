@@ -38,6 +38,8 @@ rem                       agent, e.g. "START_AGENT_QUEUE.cmd codex /drain"
 rem   /poll:<seconds>     poll interval, default 60
 rem   /parallel:<n>       tasks at once, each in its own worktree (default: Parallel in
 rem                       the queue settings, 5); /parallel:1 is the single-slot queue
+rem   /allow-stale-settings  start even when the checkout's .afkmode differs from origin's default
+rem                       branch (the launcher refuses by default; it never applies to helper actions)
 rem   /repo:<owner/name>  repository, default: the checkout's own
 rem   /github-user:<name> GitHub account the queue acts as, default: GitHubUser in the queue settings or
 rem                       the queue settings. Its GitHub CLI login is used for this queue's processes
@@ -299,6 +301,7 @@ echo   /parallel:^<n^>        tasks at once in worktrees (default 5; 1 = single 
 echo   /repo:^<owner/name^>   repository (default: this checkout's)
 echo   /github-user:^<name^>  GitHub account to act as (default: GitHubUser in the queue
 echo                        config); this queue only, never gh auth switch
+echo   /allow-stale-settings  start although .afkmode differs from origin's branch
 echo.
 echo   /test (or test)      fast offline queue checks (seconds)
 echo   /smoke (or smoke)    opt-in queue integration smoke (180 s cap)

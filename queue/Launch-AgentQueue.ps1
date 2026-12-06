@@ -4,6 +4,8 @@ param(
     [Parameter(Mandatory)][string]$Project,
     # Run this engine commit instead of queue.Engine.Pin (or, for a command about a running watcher, the engine it runs).
     [string]$Pin = '',
+    # Start even when the checkout's .afkmode differs from origin's default branch (also /allow-stale-settings).
+    [switch]$AllowStaleSettings,
     # Arguments for START_AGENT_QUEUE.cmd.
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$QueueArguments = @()
 )
@@ -125,7 +127,15 @@ if (-not $env:AGENT_QUEUE_SHARED_STATE) { $env:AGENT_QUEUE_SHARED_STATE = Get-Qu
 $goodPath = Join-Path $copies 'last-good'
 $currentPath = Join-Path $copies 'current'
 $good = Read-Sha $goodPath
+$allowStale = $AllowStaleSettings.IsPresent -or @($QueueArguments | Where-Object { $_ -ieq '/allow-stale-settings' }).Count -gt 0
+$QueueArguments = @($QueueArguments | Where-Object { $_ -ine '/allow-stale-settings' })   # the engine's own launcher does not know it
 $action = @($QueueArguments | Where-Object { $_ -match '^/?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|\?|help)\b' }).Count -gt 0
+
+# A start (not a helper command) refuses settings that are behind the remote: the engine reads this checkout's .afkmode.
+if (-not $action) {
+    $defaultBranch = if ($section.ContainsKey('DefaultBranch')) { [string]$section['DefaultBranch'] } else { '' }
+    Assert-QueueProjectSettingsCurrent -ProjectRoot $projectRoot -Branch $defaultBranch -Allow:$allowStale
+}
 
 # Commands about a running watcher use the engine that watcher runs; a start uses queue.Engine.Pin.
 $wanted = if ($Pin) { $Pin } elseif ($action -and (Read-Sha $currentPath)) { Read-Sha $currentPath } else { $pinSetting }
