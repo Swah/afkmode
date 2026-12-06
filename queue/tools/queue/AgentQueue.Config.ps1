@@ -339,3 +339,43 @@ function Get-QueueDefaultSharedState {
     if ([string]::IsNullOrWhiteSpace($base)) { $base = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'AppData\Local' }
     return (Join-Path $base 'AgentQueue')
 }
+
+function Assert-QueueProjectSettingsCurrent {
+    <# Before a watcher starts: the project's own settings (<root>\.afkmode) must match the remote default branch.
+       The engine reads them from this checkout, so a checkout that is behind (or carries uncommitted edits there)
+       would run on settings the project no longer has, for example without a newer gate. Fetches the branch
+       (a failed fetch, such as offline, only warns), then lists the .afkmode files that differ from
+       origin/<branch> in the working tree, plus new files not ignored. Throws naming them; with -Allow it
+       warns instead. Returns nothing. #>
+    param([Parameter(Mandatory)][string]$ProjectRoot, [string]$Branch = '', [switch]$Allow)
+    $git = { param([string[]]$A)
+        $previous = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'   # Windows PowerShell 5.1 turns native stderr into an error record under 'Stop'
+        try { $lines = @(& git -C $ProjectRoot @A 2>&1 | ForEach-Object { [string]$_ }); return [pscustomobject]@{ Code = $LASTEXITCODE; Lines = $lines } }
+        catch { return [pscustomobject]@{ Code = 128; Lines = @([string]$_.Exception.Message) } }
+        finally { $ErrorActionPreference = $previous }
+    }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Warning 'git is not on PATH: the project settings were not compared with the remote.'; return }
+    if ((& $git @('rev-parse', '--is-inside-work-tree')).Code -ne 0) { Write-Warning "$ProjectRoot is not a git checkout: its settings were not compared with the remote."; return }
+    if ([string]::IsNullOrWhiteSpace($Branch)) {
+        $current = & $git @('symbolic-ref', '--short', '-q', 'HEAD')
+        if ($current.Code -eq 0 -and $current.Lines.Count -gt 0) { $Branch = $current.Lines[0].Trim() }
+    }
+    if ([string]::IsNullOrWhiteSpace($Branch)) { Write-Warning 'No default branch is known: the project settings were not compared with the remote.'; return }
+    $remoteRef = "refs/remotes/origin/$Branch"
+    $fetch = & $git @('fetch', '-q', '--no-tags', 'origin', "+refs/heads/${Branch}:$remoteRef")
+    if ($fetch.Code -ne 0) { Write-Warning "Could not fetch origin/${Branch} ($(($fetch.Lines -join ' ').Trim())); comparing the project settings with the last known copy." }
+    if ((& $git @('rev-parse', '--verify', '-q', "$remoteRef^{commit}")).Code -ne 0) { Write-Warning "origin/${Branch} is not known here: the project settings were not compared with the remote."; return }
+    $changed = & $git @('diff', '--name-only', $remoteRef, '--', '.afkmode')
+    if ($changed.Code -ne 0) { Write-Warning "Could not compare .afkmode with origin/${Branch}: $(($changed.Lines -join ' ').Trim())"; return }
+    $added = & $git @('ls-files', '--others', '--exclude-standard', '--', '.afkmode')
+    $files = @(@($changed.Lines) + @(if ($added.Code -eq 0) { $added.Lines } else { @() }) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique)
+    if ($files.Count -eq 0) { return }
+    $list = ($files | ForEach-Object { "  $_" }) -join [Environment]::NewLine
+    if ($Allow) {
+        Write-Warning ("Starting with project settings that differ from origin/${Branch} (-AllowStaleSettings):{0}{1}" -f [Environment]::NewLine, $list)
+        return
+    }
+    throw ("The project settings in this checkout differ from origin/${Branch}; a watcher started now would not run on the project's current settings. Differing files:{0}{1}{0}" -f [Environment]::NewLine, $list) +
+        "Fast-forward this checkout (git pull --ff-only) or commit and push the settings change, then start again. To start anyway, add /allow-stale-settings."
+}
