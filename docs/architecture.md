@@ -1,6 +1,6 @@
 # afkmode architecture
 
-afkmode is a set of separately installable tools that let coding agents keep working while you are away from the keyboard: a GitHub-issue agent queue, session hooks for Claude Code and Codex, a changed-code check runner, narrated QA recording and review, and engine packs. This page is the contract every component follows.
+afkmode is a set of separately installable tools that let coding agents keep working while you are away from the keyboard: a GitHub-issue agent queue, session hooks for Claude Code and Codex, a changed-code check runner, Point and Talk recording and review, and engine packs. This page is the contract every component follows.
 
 ## Components
 
@@ -9,7 +9,7 @@ afkmode is a set of separately installable tools that let coding agents keep wor
 | `core/` | `afkmode-core` | `afkmode_core` | Config resolver, project registry, plugin loading, platform helpers, the `afkmode` command and its subcommand discovery. Depends only on PyYAML. |
 | `check/` | `afkmode-check` | `afkmode_check` | Check runner: session snapshot and diff, finding schema, debt, cache. `afkmode check ...` |
 | `hooks/` | `afkmode-hooks` | `afkmode_hooks` | One dispatcher for Claude Code and Codex hook events, session state, block-once loop control, permission recovery, `afkmode hooks install`. |
-| `qa/` | `afkmode-qa` | `afkmode_qa` | Narrated QA: recorder, transcriber, evidence, review procedure. |
+| `point-and-talk/` | `afkmode-point-and-talk` | `afkmode_talk` | Point and Talk: record the screen while you point and talk, transcribe, extract frames, turn the session into findings. Command `afkmode talk`. |
 | `queue/` | PowerShell module folder | — | The agent queue engine (PowerShell 7). Reads its settings as JSON from `afkmode config --json`. |
 | `packs/godot/` | `afkmode-godot` | `afkmode_godot` | Godot checks (resource paths, parser warnings, engine version, import cache), launcher helpers. |
 | `skills/` | — | — | Generic agent procedures that projects adopt through thin adapters. |
@@ -31,7 +31,7 @@ YAML for every file a person edits. Layers, later wins (mappings merge recursive
 3. **Project config**: `.afkmode/config.yml`, committed in the project.
 4. **Machine overrides**, never committed: `machine.yml` in the per-user config folder, then `.afkmode/local.yml` in the project (gitignored).
 
-`afkmode config [--project NAME|PATH] [--section NAME] [--json]` prints the merged result. Each tool reads only its own top-level section (`check`, `hooks`, `qa`, `queue`, `godot`, ...); a missing section is not an error. Relative paths in project config resolve against the project root. `~` and `${ENV}` expand.
+`afkmode config [--project NAME|PATH] [--section NAME] [--json]` prints the merged result. Each tool reads only its own top-level section (`check`, `hooks`, `talk`, `queue`, `godot`, ...); a missing section is not an error. Relative paths in project config resolve against the project root. `~` and `${ENV}` expand.
 
 ### Project registry
 
