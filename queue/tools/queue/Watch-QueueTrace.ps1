@@ -40,6 +40,14 @@ if (-not $RepoRoot) { $RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScri
 $stateRoot = Join-Path $RepoRoot '.agent-run'
 $slotsRoot = Join-Path $stateRoot 'slots'
 
+# Which project this trace belongs to, shown first so traces from several queues can't be confused:
+# owner/name from the origin remote, or the checkout's folder name.
+$repoLabel = Split-Path -Leaf $RepoRoot
+try {
+    $origin = [string](& git -C $RepoRoot remote get-url origin 2>$null)
+    if ($origin -match '[:/]([^/:]+/[^/]+?)(\.git)?/*$') { $repoLabel = $Matches[1] }
+} catch { }
+
 function Get-Prop($Object, [string]$Name) {
     if ($null -eq $Object) { return $null }
     $p = $Object.PSObject.Properties[$Name]
@@ -83,8 +91,10 @@ if ($All) {
             if ($wt -and -not $Windows) {
                 # One Windows Terminal window named for the repo; each slot is a tab in it. wt reads ';' as
                 # a command separator, so the title must not hold one.
-                $tabTitle = ('#{0} {1}' -f $record.issue, (Get-Prop $record 'title')) -replace '[;"]', ' '
+                $tabTitle = ('{0} #{1} {2}' -f ($repoLabel -replace '^.*/', ''), $record.issue, (Get-Prop $record 'title')) -replace '[;"]', ' '
+                # A trailing backslash would escape the closing quote wt receives.
                 if ($tabTitle.Length -gt 40) { $tabTitle = $tabTitle.Substring(0, 40) }
+                $tabTitle = $tabTitle.TrimEnd('\')
                 # Inside Windows Terminal (WT_SESSION set), '-w 0' is the window this command runs in.
                 $target = if ($env:WT_SESSION) { '0' } else { 'agent-queue-trace' }
                 $wtArgs = @('-w', $target, 'new-tab', '--title', ('"' + $tabTitle + '"'), '--suppressApplicationTitle', ('"' + $ps + '"')) + $arguments
@@ -159,15 +169,15 @@ if ($null -eq $record -or [string](Get-Prop $record 'phase') -eq 'finished') {
     $log = Get-ChildItem -LiteralPath $slotsRoot -Filter "$Issue-*.log" -File -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime | Select-Object -Last 1
     if (-not $log) { throw "No slot or past run log found for #$Issue." }
-    Write-Host "#$($Issue): last run" -ForegroundColor White
+    Write-Host "$repoLabel #$($Issue): last run" -ForegroundColor White
     Show-SlotLines (@(Read-NewLines (New-Tail $log.FullName))) $Tail
     return
 }
 
 $runId = [string](Get-Prop $record 'run_id')
 $title = [string](Get-Prop $record 'title')
-try { $Host.UI.RawUI.WindowTitle = ('#{0} {1}' -f $Issue, $title) } catch { }
-Write-Host ('#{0} {1}' -f $Issue, $title) -ForegroundColor White
+try { $Host.UI.RawUI.WindowTitle = ('{0} #{1} {2}' -f ($repoLabel -replace '^.*/', ''), $Issue, $title) } catch { }
+Write-Host ('{0} #{1} {2}' -f $repoLabel, $Issue, $title) -ForegroundColor White
 
 $logTail = New-Tail ([string](Get-Prop $record 'log'))
 Show-SlotLines (@(Read-NewLines $logTail)) $Tail
