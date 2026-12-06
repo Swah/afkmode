@@ -52,6 +52,17 @@ def _context(session: Path, name: str | None, path: Path | None, cfg: dict, **ex
             "config": extensions.public_config(cfg), **extra}
 
 
+def _with_project_layers(cfg: dict, name: str | None, path: Path | None) -> dict:
+    """The settings including the recorded project's own config (its plugins, its events file).
+
+    The main hotkey and a bare `afkmode talk start` load the settings before they know which project
+    `default_project` names, so those settings carry no project layer: reload them for that project."""
+    resolved = cfg.get("_resolved")
+    if path is None or resolved is None or getattr(resolved, "project_root", None) is not None:
+        return cfg
+    return cfgmod.load(name)
+
+
 def start(cfg: dict, project: str | None = None, build: str | None = None, note: str | None = None,
           wait: float = 10.0) -> Path:
     root = Path(cfg["sessions_dir"])
@@ -64,6 +75,7 @@ def start(cfg: dict, project: str | None = None, build: str | None = None, note:
     _claim(root)
     try:
         name, path = cfgmod.resolve_project(cfg, project or cfg.get("default_project"))
+        cfg = _with_project_layers(cfg, name, path)
         session = sessions.new_session_dir(root, name)
         _write_claim(root, session, os.getpid())
         sessions.set_status(session, "starting")
