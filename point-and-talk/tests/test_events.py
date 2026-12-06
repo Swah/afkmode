@@ -181,6 +181,26 @@ def test_session_start_hook_adds_metadata_and_a_failing_plugin_is_contained(conf
     assert sessions.status(session)["state"] == "starting"
 
 
+def test_the_default_project_gets_its_own_plugins_at_start(configured, profile, tmp_path, monkeypatch, fake_backend):
+    # The main hotkey loads the settings with no project, then records talk.default_project.
+    profile({"projects": {"my-game": str(configured)}, "talk": {"default_project": "my-game", "overlay": False}})
+    from afkmode_talk import media
+
+    class Proc:
+        pid = 1
+
+    monkeypatch.setattr(media, "tool", lambda name: name)
+    monkeypatch.setattr(recorder, "_spawn", lambda cmd, session: Proc())
+    cfg = cfgmod.load(None)
+    assert cfg["_resolved"].project_root is None
+
+    session = recorder.start(cfg, wait=0.1)
+
+    meta = sessions.read_json(session / "session.json")
+    assert meta["project"]["name"] == "my-game"
+    assert meta["extra"] == {"build": "1.4.2", "scene": "level_3", "seed": 1234}
+
+
 def test_plugin_entries_may_return_plain_dicts_of_hooks():
     ext = extensions.Extensions({}, plugins=[{"session_start": lambda ctx: {"a": ctx["session_id"]}}, object()])
     assert ext.session_start({"session_id": "s1"}) == {"a": "s1"}
