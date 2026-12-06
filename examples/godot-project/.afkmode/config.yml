@@ -1,0 +1,30 @@
+# Sample project config for a Godot project: `afkmode check run` with the Godot pack.
+# Install: afkmode install check godot   (or uv tool install afkmode-core --with afkmode-check --with afkmode-godot)
+
+check:
+  # What the checks can see, and which files have their text captured in snapshots
+  # (changed lines, renames and debt need text). fnmatch globs; "*" also matches "/".
+  inputs: ["*.gd", "*.uid", "*.gdshader", "*.gdshaderinc", "*.tscn", "*.scn", "*.tres", "*.res", "*.gdextension",
+           "*.import", "*.png", "*.svg", "*.ogg", "*.wav", "*.glb", "project.godot", "export_presets.cfg",
+           "assets/**", "data/**", "addons/**"]
+  exclude: ["docs/**", "*.md", ".agent-scratch/**", "build/**"]
+  content: ["*.gd", "*.uid", "*.tscn", "*.tres", "*.import"]
+  timeout_seconds: 300
+  fail_fast: true          # run the parser only when the cheap resource check passed
+  checks:
+    - name: godot-resources
+      command: [afkmode-godot, review, --rules, resources]
+      paths: ["*.gd", "*.tscn", "*.tres", "*.uid", "*.import"]
+      cache: true
+    - name: godot-parser
+      command: [afkmode-godot, review, --rules, "engine,parser"]
+      paths: ["*.gd"]
+      debt: false          # warnings are filtered to changed lines instead
+      timeout_seconds: 600
+
+godot:
+  engine: tools/bin/godot/Godot_v4.x-stable_win64_console.exe
+  engine_version: "4.x.stable.official.0123456789abcdef"   # exact `--version` output
+  import_marker: .godot/global_script_class_cache.cfg
+  script_dirs: ["scripts/", "tests/"]
+  resource_calls: [preload]

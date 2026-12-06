@@ -1,0 +1,22 @@
+# The `godot:` section of .afkmode/config.yml. Every key is optional; these are the defaults
+# except `engine` and `engine_version`, which a project must set to use the parser and engine rules.
+godot:
+  # Console build of the engine, or a command prefix list such as [wrapper, path/to/engine].
+  # Relative paths resolve against the project root. Machine-specific paths belong in .afkmode/local.yml.
+  engine: tools/bin/godot/Godot_v4.x-stable_win64_console.exe
+  # Exact output of `engine --version`. Leave unset to skip the comparison.
+  engine_version: "4.x.stable.official.0123456789abcdef"
+  # Created by the editor import. The parser rule needs it (class_name lookups, autoloads).
+  import_marker: .godot/global_script_class_cache.cfg
+  # Files the rules analyze (fnmatch; "*" also matches "/"). Existence checks still see every project file.
+  inputs: ["*.gd", "*.uid", "*.gdshader", "*.gdshaderinc", "*.tscn", "*.scn", "*.tres", "*.res",
+           "*.gdextension", "*.import", "project.godot", "export_presets.cfg"]
+  exclude: ["docs/**", "*.md", ".agent-scratch/**", ".agent-run/**", "build/**"]
+  # Text files the resource rule reads. Put the same globs in `check.content`.
+  source_extensions: [".gd", ".tscn", ".tres", ".uid", ".import"]
+  # Only scripts under these prefixes are loaded by the parser rule. Empty: all of them.
+  script_dirs: []
+  # Calls whose literal argument must resolve. Add `load` if a literal load() is always required.
+  resource_calls: [preload]
+  parser_timeout_seconds: 60   # per script
+  parser_jobs: 1               # scripts parsed in parallel

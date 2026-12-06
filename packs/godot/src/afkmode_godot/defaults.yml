@@ -1,0 +1,20 @@
+godot:
+  # Executable (string) or command prefix (list) for the headless engine. Relative paths resolve
+  # against the project root. Unset: the parser and engine rules fail with a setup error.
+  engine: null
+  # Exact `--version` output the project expects. Unset: the version is not compared.
+  engine_version: null
+  # A file the editor import creates; the parser rule needs an imported project.
+  import_marker: .godot/global_script_class_cache.cfg
+  # Project files the rules look at (fnmatch; "*" also matches "/").
+  inputs: ["*.gd", "*.uid", "*.gdshader", "*.gdshaderinc", "*.tscn", "*.scn", "*.tres", "*.res", "*.gdextension",
+           "*.import", "project.godot", "export_presets.cfg"]
+  exclude: ["docs/**", "*.md", ".agent-scratch/**", ".agent-run/**", "build/**"]
+  # Extensions whose text the resource rule reads. The runner's check.content globs must cover them.
+  source_extensions: [".gd", ".tscn", ".tres", ".uid", ".import"]
+  # Folders whose scripts the parser rule loads (prefixes). Empty: every script.
+  script_dirs: []
+  # Calls with a literal res:// or uid:// argument that must resolve.
+  resource_calls: [preload]
+  parser_timeout_seconds: 60
+  parser_jobs: 1
