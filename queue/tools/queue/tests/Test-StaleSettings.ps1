@@ -44,6 +44,13 @@ Assert-That ($message -eq 'ok' -and @($script:staleWarnings | Where-Object { $_ 
 $null = & $git $hostCheckout @('pull', '-q', '--ff-only')
 Assert-That ((& $outcome $hostCheckout) -eq 'ok') 'after a fast-forward the same checkout starts'
 
+# A project reached through a junction is still the top of its checkout.
+$junction = Join-Path $root 'junction'
+$null = New-Item -ItemType Junction -Path $junction -Target $hostCheckout
+$message = & $outcome $junction
+Assert-That ($message -eq 'ok' -and @($script:staleWarnings | Where-Object { $_ -match 'not the top' }).Count -eq 0) 'a project reached through a junction is compared, not skipped'
+[IO.Directory]::Delete($junction)
+
 # An uncommitted edit under .afkmode is a difference too; a change elsewhere is not; a new file counts; an ignored one does not.
 [IO.File]::AppendAllText((Join-Path $hostCheckout 'unrelated.txt'), "x`n")
 Assert-That ((& $outcome $hostCheckout) -eq 'ok') 'an untracked file outside .afkmode is not a settings difference'
@@ -58,6 +65,16 @@ $extra = Join-Path $hostCheckout '.afkmode\extra.yml'
 $message = & $outcome $hostCheckout
 Assert-That ($message -match '\.afkmode/extra\.yml') 'a new unignored file under .afkmode is refused'
 [IO.File]::Delete($extra)
+
+# The fetch keeps the user's own ssh command (core.sshCommand): the marker script must run.
+$sshCheckout = & $clone 'ssh'
+$marker = Join-Path $root 'ssh-marker.txt'
+$markerScript = (Join-Path $root 'ssh-marker.sh').Replace([string][char]92, '/')
+[IO.File]::WriteAllText($markerScript, "echo ran > '" + $marker.Replace([string][char]92, '/') + "'`nexit 1`n", $utf8)
+$null = & $git $sshCheckout @('config', 'core.sshCommand', "sh $markerScript")
+$null = & $git $sshCheckout @('remote', 'set-url', 'origin', 'ssh://example.invalid/none.git')
+$null = & $outcome $sshCheckout
+Assert-That (Test-Path -LiteralPath $marker) 'the fetch uses the configured core.sshCommand instead of an injected one'
 
 # Offline: the fetch fails, the check warns and continues (still comparing with the last known remote state).
 $null = & $git $hostCheckout @('remote', 'set-url', 'origin', (Join-Path $root 'missing.git'))
@@ -84,11 +101,17 @@ $pathsCheckout = & $clone 'paths'
 $null = New-Item -ItemType Directory -Force -Path (Join-Path $pathsCheckout 'tools\queue')
 [IO.File]::WriteAllText((Join-Path $pathsCheckout 'tools\queue\queue.hooks.ps1'), "# hooks`n", $utf8)
 [IO.File]::WriteAllText((Join-Path $pathsCheckout 'prompt.md'), "prompt`n", $utf8)
+$null = New-Item -ItemType Directory -Force -Path (Join-Path $pathsCheckout 'docs')
+[IO.File]::WriteAllText((Join-Path $pathsCheckout 'docs\x.md'), "x`n", $utf8)
 foreach ($a in @(@('add', '-A'), @('commit', '-q', '-m', 'hooks and prompt'), @('push', '-q', 'origin', 'main'))) { $null = & $git $pathsCheckout $a }
 $withPrompt = { param([string]$Dir) try { Assert-QueueProjectSettingsCurrent -ProjectRoot $Dir -Branch 'main' -ExtraPaths @('prompt.md') 3>$null; 'ok' } catch { $_.Exception.Message } }
 [IO.File]::AppendAllText((Join-Path $pathsCheckout 'tools\queue\queue.hooks.ps1'), "# edited`n")
 Assert-That ((& $withPrompt $pathsCheckout) -match 'queue\.hooks\.ps1') 'an edited hooks file is a settings difference'
 $null = & $git $pathsCheckout @('checkout', '-q', '--', 'tools')
+[IO.File]::AppendAllText((Join-Path $pathsCheckout 'docs\x.md'), "edited`n")
+$literal = try { Assert-QueueProjectSettingsCurrent -ProjectRoot $pathsCheckout -Branch 'main' -ExtraPaths @('docs/[x].md') 3>$null; 'ok' } catch { $_.Exception.Message }
+Assert-That ($literal -eq 'ok') 'a prompt file named with pattern characters is a literal name: docs/x.md changing is not a difference for docs/[x].md'
+$null = & $git $pathsCheckout @('checkout', '-q', '--', 'docs')
 [IO.File]::AppendAllText((Join-Path $pathsCheckout 'prompt.md'), "edited`n")
 Assert-That ((& $withPrompt $pathsCheckout) -match 'prompt\.md' -and (& $outcome $pathsCheckout) -eq 'ok') 'Project.PromptFile is compared when named, and ignored otherwise'
 $inner = Join-Path $pathsCheckout 'inner'

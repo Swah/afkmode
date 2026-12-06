@@ -346,17 +346,24 @@ function Invoke-QueueSettingsGit {
     param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string[]]$Arguments, [int]$Seconds = 60, [hashtable]$Environment = @{})
     $psi = New-Object Diagnostics.ProcessStartInfo 'git', ((@('-C', $ProjectRoot) + @($Arguments) | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
+    $psi.EnvironmentVariables['GIT_LITERAL_PATHSPECS'] = '1'   # a file name such as docs/[x].md is a name, never a pattern
     foreach ($name in $Environment.Keys) { $psi.EnvironmentVariables[$name] = [string]$Environment[$name] }
     try { $process = [Diagnostics.Process]::Start($psi) }
     catch { return [pscustomobject]@{ Code = -1; Out = @(); Err = @([string]$_.Exception.Message) } }
     $out = $process.StandardOutput.ReadToEndAsync(); $err = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit($Seconds * 1000)) {
+        # Kill() ends only the git.exe launcher; the real git and its transport (ssh, git-remote-https) are its children.
+        try { $null = & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $process.Id /T /F 2>&1 } catch { }
         try { $process.Kill() } catch { }
+        try { $null = $process.WaitForExit(5000) } catch { }
+        $process.Dispose()
         return [pscustomobject]@{ Code = -1; Out = @(); Err = @("timed out after $Seconds s") }
     }
     $process.WaitForExit()
     $split = { param([string]$Text) @($Text -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) }
-    return [pscustomobject]@{ Code = $process.ExitCode; Out = @(& $split $out.Result); Err = @(& $split $err.Result) }
+    $result = [pscustomobject]@{ Code = $process.ExitCode; Out = @(& $split $out.Result); Err = @(& $split $err.Result) }
+    $process.Dispose()
+    return $result
 }
 
 function Assert-QueueProjectSettingsCurrent {
@@ -370,11 +377,9 @@ function Assert-QueueProjectSettingsCurrent {
     param([Parameter(Mandatory)][string]$ProjectRoot, [string]$Branch = '', [string[]]$ExtraPaths = @(), [switch]$Allow)
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Warning 'git is not on PATH: the project settings were not compared with the remote.'; return }
     $run = { param([string[]]$A, [int]$Seconds = 60, [hashtable]$Environment = @{}) Invoke-QueueSettingsGit -ProjectRoot $ProjectRoot -Arguments $A -Seconds $Seconds -Environment $Environment }
-    $top = & $run @('rev-parse', '--show-toplevel')
-    $same = $false
-    if ($top.Code -eq 0 -and $top.Out.Count -gt 0) {
-        try { $same = ([IO.Path]::GetFullPath(($top.Out[0] -replace '/', '\')).TrimEnd('\') -ieq [IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')) } catch { $same = $false }
-    }
+    # The top of a checkout, however the path is spelled (a junction included): git prints no prefix there.
+    $prefix = & $run @('rev-parse', '--show-prefix')
+    $same = ($prefix.Code -eq 0 -and @($prefix.Out | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -eq 0)
     if (-not $same) { Write-Warning "$ProjectRoot is not the top of a git checkout: its settings were not compared with a remote."; return }
     if ([string]::IsNullOrWhiteSpace($Branch)) {
         $current = & $run @('symbolic-ref', '--short', '-q', 'HEAD')
@@ -384,7 +389,11 @@ function Assert-QueueProjectSettingsCurrent {
     $remoteRef = "refs/remotes/origin/$Branch"
     # The fetch never waits for a credential prompt or a dead network.
     $fetchEnvironment = @{ GIT_TERMINAL_PROMPT = '0'; GCM_INTERACTIVE = 'never' }
-    if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable('GIT_SSH_COMMAND'))) { $fetchEnvironment['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=15' }
+    # Only where the user chose no ssh command of their own (GIT_SSH_COMMAND, GIT_SSH, core.sshCommand).
+    $sshConfigured = $false
+    foreach ($variable in 'GIT_SSH_COMMAND', 'GIT_SSH') { if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($variable))) { $sshConfigured = $true } }
+    if (-not $sshConfigured -and (& $run @('config', '--get', 'core.sshCommand')).Out.Count -gt 0) { $sshConfigured = $true }
+    if (-not $sshConfigured) { $fetchEnvironment['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=15' }
     $fetch = & $run @('-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=20', 'fetch', '-q', '--no-tags', 'origin', "+refs/heads/${Branch}:$remoteRef") 40 $fetchEnvironment
     if ($fetch.Code -ne 0) { Write-Warning "Could not fetch origin/${Branch} ($(($fetch.Err -join ' ').Trim())); comparing the project settings with the last fetched copy, which may itself be stale." }
     if ((& $run @('rev-parse', '--verify', '-q', "$remoteRef^{commit}")).Code -ne 0) { Write-Warning "origin/${Branch} is not known here: the project settings were not compared with the remote."; return }
