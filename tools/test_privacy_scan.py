@@ -320,13 +320,50 @@ class GitModes(unittest.TestCase):
 
     def test_message_file(self):
         m = Path(self.root, "msg.txt")
-        m.write_text("# comment " + WINPATH + "\nfine subject\n")
+        # -m style message: '#' lines are real content and are scanned
+        m.write_text("# heading " + WINPATH + "\n")
+        self.assertEqual(self.main("--message-file", str(m))[0], 1)
+        # editor template: comment lines dropped, scissors cut
+        m.write_text("fine subject\n# Please enter the commit message for your changes.\n# " + WINPATH + "\n")
+        self.assertEqual(self.main("--message-file", str(m))[0], 0)
+        m.write_text("fine subject\n# ------------------------ >8 ------------------------\ndiff " + WINPATH + "\n")
         self.assertEqual(self.main("--message-file", str(m))[0], 0)
         m.write_text("subject " + WINPATH + "\n")
         code, out, _ = self.main("--message-file", str(m))
         self.assertEqual(code, 1)
         self.assertIn("personal-path", out)
         self.assertEqual(self.main("--message-file", str(Path(self.root, "nope")))[0], 2)
+
+    def test_message_file_custom_comment_char(self):
+        run_git(self.root, "config", "core.commentChar", ";")
+        m = Path(self.root, "msg.txt")
+        m.write_text("fine subject\n; Please enter the commit message for your changes.\n; " + WINPATH + "\n")
+        self.assertEqual(self.main("--message-file", str(m))[0], 0)
+        m.write_text("fine subject\n# Please enter the commit message for your changes.\n# " + WINPATH + "\n")
+        self.assertEqual(self.main("--message-file", str(m))[0], 1)
+
+    def test_flagged_filename_never_printed(self):
+        d = Path(self.root, "zebra-dir")
+        d.mkdir()
+        f = d / "n.txt"
+        f.write_text(GH + "\n")
+        dl = Path(self.root, "dl4.txt")
+        dl.write_text("zebra\n")
+        run_git(self.root, "add", "zebra-dir/n.txt")
+        for argv in (("--all",), ("--staged",), (str(d),)):
+            code, out, err = self.main("--denylist", str(dl), *argv)
+            self.assertEqual(code, 1, argv)
+            self.assertNotIn("zebra", out + err, argv)
+            self.assertIn("<filename:", out)
+            self.assertIn("secret:github-token", out)
+
+    def test_errors_are_generic(self):
+        code, out, err = self.main("--commits", "nope-zebra..HEAD")
+        self.assertEqual(code, 2)
+        self.assertNotIn("zebra", out + err)
+        code, out, err = self.main(str(Path(self.root, "missing-zebra")))
+        self.assertEqual(code, 2)
+        self.assertNotIn("zebra", out + err)
 
     def test_binary_count_in_summary(self):
         Path(self.root, "b.bin").write_bytes(b"\0\1\2")
@@ -400,6 +437,30 @@ class Hooks(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         # deleting a remote ref is fine
         self.assertEqual(self.git("push", "origin", ":refs/heads/main").returncode, 0)
+
+    def test_pre_push_author_name_check(self):
+        self.assertEqual(self.commit("first").returncode, 0)
+        # no login configured: skipped with a note
+        r = self.git("push", "origin", "HEAD:refs/heads/a")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("skipping the author name check", r.stderr)
+        # configured login that does not match the commit author name
+        self.git("config", "afkmode.login", "someone-else")
+        self.assertEqual(self.commit("second", "z").returncode, 0)
+        r = self.git("push", "origin", "HEAD:refs/heads/b")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("commit-author-name", r.stdout + r.stderr)
+        # matching login, via github.user fallback
+        self.git("config", "--unset", "afkmode.login")
+        self.git("config", "github.user", "tester")
+        self.assertEqual(self.git("push", "origin", "HEAD:refs/heads/main").returncode, 0)
+
+    def test_install_hooks_login(self):
+        shutil.copy(os.path.join(HERE, "install_hooks.py"), self.work / "tools" / "install_hooks.py")
+        r = subprocess.run([sys.executable, str(self.work / "tools" / "install_hooks.py"), "--login", "octo"],
+                           cwd=self.work, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.git("config", "--get", "afkmode.login").stdout.strip(), "octo")
 
 
 if __name__ == "__main__":
