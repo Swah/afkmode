@@ -78,8 +78,11 @@ def _first_line(text: str) -> str:
 
 
 def run_commands(commands: list[list[str]], values: dict[str, str], cwd: str, timeout_seconds: float,
-                 extra_env: dict[str, str] | None = None) -> list[Outcome]:
-    """Run each command in order inside one shared time budget."""
+                 extra_env: dict[str, str] | None = None, expect_findings: bool = True) -> list[Outcome]:
+    """Run each command in order inside one shared time budget.
+
+    With ``expect_findings`` false (session-start commands), exit 0 passes whatever the output.
+    """
     env = dict(os.environ)
     env.update(extra_env or {})
     deadline = time.monotonic() + timeout_seconds
@@ -101,7 +104,9 @@ def run_commands(commands: list[list[str]], values: dict[str, str], cwd: str, ti
             continue
         if code is None:
             outcomes.append(Outcome(label, "error", detail=f"timed out after {timeout_seconds:g}s"))
-        elif code in (0, 1):
+        elif code == 0 and not expect_findings:
+            outcomes.append(Outcome(label, "passed", []))
+        elif code in (0, 1) and expect_findings:
             findings = parse_findings(out)
             if findings is None:
                 outcomes.append(Outcome(label, "error", detail=f"exit {code} with unparsable output"))
