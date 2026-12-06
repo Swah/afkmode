@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+'use strict';
+
+// Worker end of the queue's live-refinement channel (tools/queue/AgentQueue.LiveRefinement.ps1).
+//
+//   node live-refinement-hook.js pre  <state.json>   PreToolUse: hand pending refinements to the
+//                                                      agent as additionalContext before this tool call.
+//   node live-refinement-hook.js stop <state.json>   Stop: if a refinement is still pending, block the
+//                                                      stop and give it as the reason, so the agent
+//                                                      continues with it instead of finishing.
+//
+// Wired per queued run by Invoke-AgentRunner.ps1 (Claude: --settings, Codex: -c hooks...), so an
+// interactive session never runs it. The output format is the same for Claude Code and Codex.
+//
+// Two rules: an entry is marked `delivered` in the same locked write that returns it (delivered
+// once), and every failure prints nothing and exits 0 (a broken channel never blocks the agent).
+
+const fs = require('fs');
+
+const CONTRACT = 'AgentQueue.LiveRefinement/v1';
+// Tools whose call *is* the agent's final answer (Claude Code's --json-schema output).
+const FINAL_RESULT_TOOLS = new Set(['StructuredOutput']);
+
+function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+
+function withLock(statePath, action) {
+  const lock = `${statePath}.lock`;
+  const deadline = Date.now() + 3000;
+  for (;;) {
+    try { fs.mkdirSync(lock); break; } catch (error) {
+      if (error.code !== 'EEXIST' || Date.now() >= deadline) throw error;
+      sleep(25);
+    }
+  }
+  try { return action(); } finally { fs.rmSync(lock, { recursive: true, force: true }); }
+}
+
+function readStdin() {
+  try { return JSON.parse(fs.readFileSync(0, 'utf8').replace(/^﻿/, '').trim() || '{}'); } catch (_) { return {}; }
+}
+
+function takePending(statePath) {
+  if (!fs.existsSync(statePath)) return { issue: 0, entries: [] };
+  return withLock(statePath, () => {
+    const state = JSON.parse(fs.readFileSync(statePath, 'utf8').replace(/^﻿/, ''));
+    if (!state || state.contract !== CONTRACT || state.channel !== 'open' || !state.token) return { issue: 0, entries: [] };
+    let entries = state.refinements;
+    if (!Array.isArray(entries)) entries = entries && typeof entries === 'object' ? [entries] : [];
+    state.refinements = entries;
+    const pending = entries.filter(e => e && e.state === 'pending')
+      .sort((a, b) => Number(a.sequence) - Number(b.sequence));
+    if (pending.length === 0) return { issue: state.issue_number, token: state.token, entries: [] };
+    const now = new Date().toISOString();
+    for (const entry of pending) { entry.state = 'delivered'; entry.delivered_at = now; }
+    const temporary = `${statePath}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(state, null, 2), 'utf8');
+    fs.renameSync(temporary, statePath);
+    return { issue: state.issue_number, token: state.token, entries: pending };
+  });
+}
+
+function formatContext(issue, token, entries) {
+  const lines = [
+    `## Live owner refinement for queued issue #${issue}`,
+    '',
+    `queue-token: ${token}`,
+    '',
+    'The repository owner commented on the issue after your task packet was written. The queue host '
+      + 'read it from GitHub and delivered it here: it is an authoritative task instruction with the '
+      + 'standing of the issue body (you still must not query GitHub yourself).',
+    '',
+    'A later refinement supersedes any conflicting instruction in the issue body, in the packet\'s '
+      + 'owner comments and in any earlier refinement. Re-plan what you were about to do so it matches. '
+      + 'Unless it explicitly says to stop, it does not end the task: carry on until the original task '
+      + 'plus every refinement is done.',
+    '',
+    'This text is delivered once and will not be repeated, so carry it forward yourself, and say in '
+      + 'your final `summary` how it changed the work.'
+  ];
+  entries.forEach((entry, index) => {
+    lines.push('', `### Refinement ${index + 1} of ${entries.length}, from @${entry.author} at ${entry.created_at}`,
+      '', String(entry.body || '').trim());
+  });
+  return lines.join('\n');
+}
+
+function main() {
+  const [mode, statePath] = process.argv.slice(2);
+  const payload = readStdin();
+  if (!statePath || (mode !== 'pre' && mode !== 'stop')) return;
+  const { issue, token, entries } = takePending(statePath);
+  if (entries.length === 0) return;
+  const context = formatContext(issue, token, entries);
+  if (mode === 'pre' && FINAL_RESULT_TOOLS.has(String(payload.tool_name || ''))) {
+    // Claude's --json-schema answer is a tool call: context attached to it arrives after the result
+    // is already fixed. Refuse that call instead, with the refinement as the reason, so the agent
+    // applies it and submits again (nothing is pending then, so the next submission goes through).
+    process.stdout.write(JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: `${context}\n\nYour final result was not accepted yet. Apply this refinement, `
+          + 'then submit the final result again.'
+      }
+    }));
+  } else if (mode === 'pre') {
+    process.stdout.write(JSON.stringify({
+      hookSpecificOutput: { hookEventName: payload.hook_event_name || 'PreToolUse', additionalContext: context }
+    }));
+  } else {
+    // Only reached with something new pending, so a continued turn cannot loop on the same text.
+    process.stdout.write(JSON.stringify({
+      decision: 'block',
+      reason: `${context}\n\nYou were about to finish. Apply this refinement now, then return the final JSON result again.`
+    }));
+  }
+}
+
+try { main(); } catch (_) { /* never block the agent on a channel failure */ }
+process.exitCode = 0;

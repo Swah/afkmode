@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "verdict": { "type": "string", "enum": ["accept", "fix_needed", "reject"] },
+    "summary": { "type": "string", "maxLength": 2000 },
+    "requirements_missed": { "type": "array", "items": { "type": "string", "maxLength": 600 } },
+    "bugs": { "type": "array", "items": { "type": "string", "maxLength": 600 } },
+    "rule_violations": { "type": "array", "items": { "type": "string", "maxLength": 600 } },
+    "evidence_gaps": { "type": "array", "items": { "type": "string", "maxLength": 600 } },
+    "fix_instructions": { "type": "string", "maxLength": 5000 }
+  },
+  "required": ["verdict", "summary", "requirements_missed", "bugs", "rule_violations", "evidence_gaps", "fix_instructions"]
+}

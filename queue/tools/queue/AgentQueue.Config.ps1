@@ -1,0 +1,293 @@
+Set-StrictMode -Version Latest
+
+# Where the queue's settings come from. The engine does not read per-project settings files: it asks
+# `afkmode config --json --section queue --project <root>`, which merges the profile, project, machine and
+# local layers. Everything here runs in Windows PowerShell 5.1 and PowerShell 7.
+#
+# Order of precedence, first match wins:
+#   1. AGENT_QUEUE_CONFIG            a .psd1 that replaces everything (the self-tests' disposable configs).
+#   2. AGENT_QUEUE_CONFIG_JSON       a JSON file holding the resolved `queue` section of ONE project root,
+#      + AGENT_QUEUE_CONFIG_JSON_ROOT  named by the second variable. Only a launcher (Launch-AgentQueue.ps1)
+#                                    writes it, one file per watcher run, so every process of that watcher
+#                                    sees the settings the watcher started with. It is honoured only for
+#                                    that root and deleted when the launcher exits.
+#   3. afkmode config                run once per process and root, answered from memory afterwards. Nothing
+#                                    is persisted, so a process the launcher did not start (a shim, the
+#                                    supervisor, a script run by hand) always sees the current settings.
+
+. (Join-Path $PSScriptRoot 'AgentQueue.NativeArguments.ps1')
+
+$script:QueueConfigDir = $PSScriptRoot
+$script:QueueResolvedSections = @{}
+$script:QueueResolvedJson = ''
+
+function ConvertTo-QueueHashtable {
+    <# A parsed JSON value as the engine's own types: objects become hashtables (the callers test
+       -is [hashtable] and -is [IDictionary]; Import-PowerShellDataFile gave the same), arrays stay arrays
+       (one-element and empty ones too), decimals become doubles and whole numbers Int32 when they fit. #>
+    param([AllowNull()]$Value)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [string] -or $Value -is [bool]) { return $Value }
+    # PowerShell 7 turns an ISO-looking JSON string into a DateTime; the engine compares and writes these as text.
+    if ($Value -is [DateTime]) { return $Value.ToString('o') }
+    if ($Value -is [DateTimeOffset]) { return $Value.ToString('o') }
+    if ($Value -is [System.Management.Automation.PSCustomObject] -or $Value -is [System.Collections.IDictionary]) {
+        $table = @{}
+        if ($Value -is [System.Collections.IDictionary]) {
+            foreach ($key in @($Value.Keys)) { $table[[string]$key] = ConvertTo-QueueHashtable -Value $Value[$key] }
+        }
+        else {
+            foreach ($property in $Value.PSObject.Properties) { $table[[string]$property.Name] = ConvertTo-QueueHashtable -Value $property.Value }
+        }
+        return $table
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $items = New-Object System.Collections.Generic.List[object]
+        foreach ($item in $Value) { $items.Add((ConvertTo-QueueHashtable -Value $item)) }
+        return , $items.ToArray()
+    }
+    if ($Value -is [decimal]) { return [double]$Value }
+    if ($Value -is [long] -and $Value -ge [int]::MinValue -and $Value -le [int]::MaxValue) { return [int]$Value }
+    return $Value
+}
+
+function ConvertFrom-QueueConfigJson {
+    <# A resolved `queue` section from JSON text, as hashtables. A `{ "queue": { ... } }` wrapper is accepted. #>
+    param([Parameter(Mandatory)][string]$Text, [string]$Source = 'the queue settings')
+    try { $parsed = ConvertFrom-Json -InputObject $Text } catch { throw "$Source is not valid JSON: $($_.Exception.Message)" }
+    $section = ConvertTo-QueueHashtable -Value $parsed
+    if ($section -isnot [hashtable]) { throw "$Source must hold a JSON object." }
+    if ($section.Count -eq 1 -and $section.ContainsKey('queue') -and $section['queue'] -is [hashtable]) { $section = $section['queue'] }
+    return $section
+}
+
+function Get-QueueRootKey {
+    <# One spelling of a project root for comparing and caching: full path, no trailing separator, lower case. #>
+    param([Parameter(Mandatory)][string]$Root)
+    $full = $Root
+    try { $full = [IO.Path]::GetFullPath($Root) } catch { }
+    return $full.TrimEnd('\', '/').ToLowerInvariant()
+}
+
+function Get-QueueSha256Text {
+    param([Parameter(Mandatory)][string]$Text)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return (-join ($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text)) | ForEach-Object { $_.ToString('x2') })) }
+    finally { $sha.Dispose() }
+}
+
+function Read-QueueConfigJson {
+    <# A resolved `queue` section from a launcher's settings file. When the launcher also exported the content
+       hash (AGENT_QUEUE_CONFIG_JSON_SHA256) a file that no longer matches is refused. #>
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "The queue settings file $Path (AGENT_QUEUE_CONFIG_JSON) does not exist." }
+    $text = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+    $expected = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_CONFIG_JSON_SHA256')
+    if (-not [string]::IsNullOrWhiteSpace($expected) -and (Get-QueueSha256Text -Text $text) -ne $expected) {
+        throw "The queue settings file $Path changed after the launcher wrote it."
+    }
+    return (ConvertFrom-QueueConfigJson -Text $text -Source "The queue settings file $Path")
+}
+
+function Get-QueueSettingsFileDir {
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+    return (Join-Path $ProjectRoot '.agent-run\engine')
+}
+
+function Remove-QueueDeadSettingsFiles {
+    <# Deletes the settings files of launchers that are gone. A file belongs to the process id in its name; a
+       file whose process still runs is never touched. #>
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+    $dir = Get-QueueSettingsFileDir -ProjectRoot $ProjectRoot
+    foreach ($candidate in @(Get-ChildItem -LiteralPath $dir -Filter 'settings-*.json' -File -ErrorAction SilentlyContinue)) {
+        if ($candidate.Name -cnotmatch '^settings-(\d+)-\d+\.json$') { continue }
+        if ($null -ne (Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue)) { continue }
+        Remove-Item -LiteralPath $candidate.FullName -ErrorAction SilentlyContinue
+    }
+}
+
+function Publish-QueueSettingsFile {
+    <# For a launcher only. Writes the resolved settings of this watcher run to
+       <root>\.agent-run\engine\settings-<launcher pid>-<ticks>.json (written beside it, then moved, so a reader
+       never sees half of it) and exports it with the root it is for. Remove-QueueSettingsFile deletes it when
+       the launcher ends. Returns the path. #>
+    param([Parameter(Mandatory)][string]$ProjectRoot, [Parameter(Mandatory)][string]$Json,
+        # Where to write it, and the root to export it for, when they are not the project's own (the self-tests'
+        # supervisor stands in for a launcher this way).
+        [string]$Directory = '', [string]$ForRoot = '')
+    $dir = if ($Directory) { $Directory } else { Get-QueueSettingsFileDir -ProjectRoot $ProjectRoot }
+    if (-not $ForRoot) { $ForRoot = $ProjectRoot }
+    $null = New-Item -ItemType Directory -Force -Path $dir
+    if (-not $Directory) { Remove-QueueDeadSettingsFiles -ProjectRoot $ProjectRoot }
+    $path = Join-Path $dir ('settings-{0}-{1}.json' -f $PID, [DateTime]::UtcNow.Ticks)
+    $temp = "$path.tmp"
+    [IO.File]::WriteAllText($temp, $Json, [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath $temp -Destination $path -ErrorAction Stop
+    [Environment]::SetEnvironmentVariable('AGENT_QUEUE_CONFIG_JSON', $path)
+    [Environment]::SetEnvironmentVariable('AGENT_QUEUE_CONFIG_JSON_ROOT', $ForRoot)
+    [Environment]::SetEnvironmentVariable('AGENT_QUEUE_CONFIG_JSON_SHA256', (Get-QueueSha256Text -Text $Json))
+    return $path
+}
+
+function Remove-QueueSettingsFile {
+    <# Deletes the settings file this process published and clears the variables that name it. #>
+    $path = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_CONFIG_JSON')
+    foreach ($name in 'AGENT_QUEUE_CONFIG_JSON', 'AGENT_QUEUE_CONFIG_JSON_ROOT', 'AGENT_QUEUE_CONFIG_JSON_SHA256') { [Environment]::SetEnvironmentVariable($name, $null) }
+    if ($path -and (Split-Path -Leaf $path) -cmatch '^settings-(\d+)-\d+\.json$' -and [int]$Matches[1] -eq $PID) {
+        Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue
+    }
+}
+
+function Invoke-QueueAfkmodeConfig {
+    <# Runs `afkmode config --json --section queue --project <root>` and returns its stdout. Fails closed:
+       without the command, or when it reports an error, the queue does not start on guessed settings. #>
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+    $command = Get-Command -Name 'afkmode' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $command) {
+        throw "The 'afkmode' command was not found on PATH. The queue reads its settings from 'afkmode config --json --section queue --project <root>'; install afkmode-core (uv tool install afkmode-core, or pip install) and try again."
+    }
+    $arguments = @('config', '--json', '--section', 'queue', '--project', $ProjectRoot)
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $command.Source
+    $info.Arguments = ($arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
+    # Python writes its stdout in the console's code page unless told otherwise.
+    $info.EnvironmentVariables['PYTHONUTF8'] = '1'
+    $info.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $out = $process.StandardOutput.ReadToEndAsync()
+        $err = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(60000)) { try { $process.Kill() } catch { }; throw "'afkmode config' did not finish within 60 seconds." }
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "'afkmode config' failed with exit code $($process.ExitCode) for project ${ProjectRoot}: $($err.Result.Trim())" }
+        return $out.Result
+    }
+    finally { $process.Dispose() }
+}
+
+# ---- Merging and checking the settings ----------------------------------------------------------
+
+function Merge-QueueSettings {
+    <# One merge rule for every layer, the one afkmode itself uses: mappings merge key by key, lists and
+       scalars replace, and a null value (an empty YAML key) never overrides anything. Returns Base. #>
+    param([Parameter(Mandatory)][hashtable]$Base, [Parameter(Mandatory)][hashtable]$Over)
+    foreach ($key in @($Over.Keys)) {
+        $value = $Over[$key]
+        if ($null -eq $value) { continue }
+        if ($value -is [hashtable] -and $Base.ContainsKey($key) -and $Base[$key] -is [hashtable]) { $Base[$key] = Merge-QueueSettings -Base $Base[$key] -Over $value }
+        else { $Base[$key] = $value }
+    }
+    return $Base
+}
+
+function Get-QueueSettingStrings {
+    <# Every string leaf of a settings value with its dotted path and the name of the key it sits under. #>
+    param([AllowNull()]$Value, [string]$Path, [string]$Leaf = '')
+    if ($null -eq $Value) { return }
+    if ($Value -is [string]) { [pscustomobject]@{ Path = $Path; Leaf = $Leaf; Text = $Value }; return }
+    if ($Value -is [System.Collections.IDictionary]) {
+        foreach ($key in @($Value.Keys)) { Get-QueueSettingStrings -Value $Value[$key] -Path "$Path.$key" -Leaf ([string]$key) }
+        return
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $index = 0
+        foreach ($item in $Value) { Get-QueueSettingStrings -Value $item -Path "$Path[$index]" -Leaf $Leaf; $index++ }
+    }
+}
+
+function Test-QueueSettings {
+    <# What the engine refuses before anything is claimed, however the layers got there:
+       - a control character in a string (a double-quoted YAML string turns "\f", "\t", "\n", "\r", "\b" of a
+         Windows path or a regular expression into one; only the free-text keys may hold line breaks and tabs),
+       - an absolute path under the project root where a path relative to the checkout is meant: a gate or a
+         tooling path must resolve in each task's own worktree, not in the main checkout,
+       - an unknown key under a mapping whose keys are all known (a warning). #>
+    param([Parameter(Mandatory)][hashtable]$Section, [Parameter(Mandatory)][string]$ProjectRoot)
+    $freeText = @('RepairScope', 'PreflightHint', 'Notes')
+    foreach ($item in @(Get-QueueSettingStrings -Value $Section -Path 'queue')) {
+        $pattern = if ($freeText -contains $item.Leaf) { '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' } else { '[\x00-\x1f\x7f]' }
+        if ($item.Text -match $pattern) {
+            throw ("{0} contains a control character. A double-quoted YAML string turns \f, \t, \n, \r and \b into one: write Windows paths and regular expressions in single quotes (or use forward slashes)." -f $item.Path)
+        }
+    }
+    $root = (Get-QueueRootKey -Root $ProjectRoot) + '\'
+    $pathValues = New-Object System.Collections.Generic.List[object]
+    foreach ($gate in @($(if ($Section.ContainsKey('Gates')) { $Section['Gates'] }))) {
+        if ($gate -isnot [hashtable]) { continue }
+        foreach ($field in 'Command', 'Arguments') {
+            if ($gate.ContainsKey($field)) { foreach ($v in @($gate[$field])) { $pathValues.Add(@("Gates.$($gate['Name']).$field", $v)) } }
+        }
+    }
+    if ($Section.ContainsKey('AgyVerbs') -and $Section['AgyVerbs'] -is [hashtable]) {
+        foreach ($verb in @($Section['AgyVerbs'].Keys)) {
+            $entry = $Section['AgyVerbs'][$verb]
+            if ($entry -is [hashtable] -and $entry.ContainsKey('Tooling')) { foreach ($v in @($entry['Tooling'])) { $pathValues.Add(@("AgyVerbs.$verb.Tooling", $v)) } }
+        }
+    }
+    if ($Section.ContainsKey('Project') -and $Section['Project'] -is [hashtable] -and $Section['Project'].ContainsKey('PromptFile')) { $pathValues.Add(@('Project.PromptFile', $Section['Project']['PromptFile'])) }
+    foreach ($pair in $pathValues) {
+        $text = $pair[1]
+        if ($text -isnot [string] -or [string]::IsNullOrWhiteSpace($text) -or -not [IO.Path]::IsPathRooted($text)) { continue }
+        if (($text.Replace('/', '\').ToLowerInvariant() + '\').StartsWith($root)) {
+            throw ("queue.{0} is the absolute path {1}, inside the project. Write it relative to the project root without a leading ./ (for example tools/check.py): a task runs it from its own worktree, not from the main checkout." -f $pair[0], $text)
+        }
+    }
+    if ($Section.ContainsKey('Repair') -and $Section['Repair'] -is [hashtable] -and $Section['Repair'].ContainsKey('EngineIssueDetail') -and @('structured', 'full') -cnotcontains [string]$Section['Repair']['EngineIssueDetail']) {
+        throw "queue.Repair.EngineIssueDetail must be 'structured' (the default) or 'full', not '$($Section['Repair']['EngineIssueDetail'])'."
+    }
+    $defaults = Import-PowerShellDataFile -LiteralPath (Join-Path $script:QueueConfigDir 'queue.defaults.psd1')
+    foreach ($name in 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {
+        if ($Section.ContainsKey($name) -and $Section[$name] -is [hashtable] -and $defaults[$name] -is [hashtable]) {
+            foreach ($key in @($Section[$name].Keys)) {
+                if (-not $defaults[$name].ContainsKey($key)) { Write-Warning "Unknown queue setting $name.$key (the engine ignores it; check the spelling against queue.defaults.psd1)." }
+            }
+        }
+    }
+}
+
+function Get-QueueResolvedSection {
+    <# The resolved `queue` section for one project root (hashtable; empty when nothing configures it).
+       A launcher's settings file wins, but only for the root it was written for; otherwise afkmode is asked
+       once per process and root, validated, and kept in memory. Nothing is written to disk. #>
+    param([Parameter(Mandatory)][string]$ProjectRoot, [switch]$Refresh)
+    $key = Get-QueueRootKey -Root $ProjectRoot
+    if (-not $Refresh) {
+        $file = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_CONFIG_JSON')
+        $fileRoot = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_CONFIG_JSON_ROOT')
+        if (-not [string]::IsNullOrWhiteSpace($file) -and -not [string]::IsNullOrWhiteSpace($fileRoot) -and (Get-QueueRootKey -Root $fileRoot) -eq $key) { return (Read-QueueConfigJson -Path $file) }
+        if ($script:QueueResolvedSections.ContainsKey($key)) { return $script:QueueResolvedSections[$key] }
+    }
+    $json = Invoke-QueueAfkmodeConfig -ProjectRoot $ProjectRoot
+    $section = ConvertFrom-QueueConfigJson -Text $json -Source "The output of 'afkmode config' for $ProjectRoot"
+    Test-QueueSettings -Section $section -ProjectRoot $ProjectRoot
+    $script:QueueResolvedSections[$key] = $section
+    $script:QueueResolvedJson = $json
+    return $section
+}
+
+function Start-QueueSettingsSession {
+    <# For a launcher (and the self-tests' supervisor): resolves the settings afresh, validates them, writes this
+       run's settings file and exports it. Returns the section. #>
+    param([Parameter(Mandatory)][string]$ProjectRoot)
+    $section = Get-QueueResolvedSection -ProjectRoot $ProjectRoot -Refresh
+    $null = Publish-QueueSettingsFile -ProjectRoot $ProjectRoot -Json $script:QueueResolvedJson
+    return $section
+}
+
+function Get-QueueDefaultSharedState {
+    <# The machine-wide account state folder: queue.SharedState when set, else %LOCALAPPDATA%\AgentQueue.
+       (The folder keeps its name so state written by earlier engines carries over.) #>
+    param([AllowNull()]$Section = $null)
+    if ($Section -is [System.Collections.IDictionary] -and $Section.Contains('SharedState') -and -not [string]::IsNullOrWhiteSpace([string]$Section['SharedState'])) {
+        return [Environment]::ExpandEnvironmentVariables([string]$Section['SharedState'])
+    }
+    $base = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
+    if ([string]::IsNullOrWhiteSpace($base)) { $base = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'AppData\Local' }
+    return (Join-Path $base 'AgentQueue')
+}
