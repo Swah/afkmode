@@ -1,0 +1,9 @@
+#!/bin/sh
+# afkmode pre-commit hook: privacy scan of staged files (includes the private profile denylist).
+root="$(git rev-parse --show-toplevel)" || exit 1
+cd "$root" || exit 1
+if command -v python >/dev/null 2>&1; then PY=python
+elif command -v python3 >/dev/null 2>&1; then PY=python3
+elif command -v py >/dev/null 2>&1; then PY=py
+else echo "pre-commit: python not found" >&2; exit 1; fi
+exec "$PY" tools/privacy_scan.py --staged --profile-denylist
