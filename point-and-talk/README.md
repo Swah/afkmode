@@ -6,6 +6,7 @@ Point and Talk: record your screen while you point at things and talk about what
 - **Transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper), run locally (CUDA when it works, CPU otherwise), with word timestamps, voice-activity detection and mixed-language speech. Transcription never leaves your machine. The optional review step (`afkmode talk review`, or `auto_review: true`) runs your agent CLI on the transcript and the frames it extracts, so that content goes to your agent's model provider.
 - **Evidence.** Exact frames, ranges, contact sheets, short clips, one-frame glitch scans and cursor lookups on demand. No screenshots are produced in bulk.
 - **Review.** The `point-and-talk-review` skill (in `skills/`) reads the transcript, pulls only the frames it needs, checks the code and your issues, and reports findings. It files issues only when you ask.
+- **Triage.** The `point-and-talk-triage` skill (in `skills/`) reuses the review's findings (or runs the review first), walks you through them one decision at a time, and files only the ones you approve as queue tasks, with screenshots, in the project's own repository. It never files without your explicit yes.
 
 Depends only on `afkmode-core`.
 
@@ -38,6 +39,8 @@ afkmode talk setup --remove      # delete what setup created and stop the listen
 Setup creates Start-menu entries (`Point and Talk - ...`) that toggle a recording by clicking, and a Startup-folder entry that runs `afkmode-talk-hotkeys`, the resident listener (no console window), at every sign-in. The hotkeys belong to the listener. `--remove` deletes only shortcuts whose name starts with `Point and Talk`; other shortcuts are never touched. Rerun setup after changing hotkeys or projects.
 
 Link the review skill into your agent's skills folder once: `afkmode talk skill-path` prints where it is, for example `~/.claude/skills/point-and-talk-review`.
+
+The triage skill installs the same way. Link or copy the `point-and-talk/skills/point-and-talk-triage` folder of the afkmode repository into your agent's skills folder, for example `~/.claude/skills/point-and-talk-triage`. It needs the review skill installed as well. To file tasks it reads `Repository` from the project's `queue:` settings (see `queue/README.md`); without one it only reports.
 
 ## Use
 
