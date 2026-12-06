@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "afkmode-hooks"
+version = "0.1.0"
+description = "Hook dispatcher for Claude Code and Codex: session snapshot, block-once Stop, permission recovery, installer."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["afkmode-core>=0.1.0"]
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+afkmode-hook = "afkmode_hooks.cli:hook_main"
+
+[project.entry-points."afkmode.commands"]
+hooks = "afkmode_hooks.cli:register"
+
+[project.entry-points."afkmode.defaults"]
+hooks = "afkmode_hooks:DEFAULTS_FILE"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/afkmode_hooks"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/afkmode_hooks", "tests", "README.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
