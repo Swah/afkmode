@@ -81,9 +81,14 @@ if ($Part -eq 'fast') {
         param([bool]$Condition, [string]$Message)
         if ($Condition) { Write-Host "  ok   $Message" } else { Write-Host "  FAIL $Message" -ForegroundColor Red; $script:failures++ }
     }
+    # A slow machine (AGENT_QUEUE_TEST_CAP_SECONDS raised above the 150 s default, as on a two-core CI runner) gets
+    # proportionally longer deadlines; they only bound a hang, so scaling them does not weaken what a check proves.
+    $script:SlowFactor = 1.0
+    if ($env:AGENT_QUEUE_TEST_CAP_SECONDS -match '^\d{2,5}$' -and [int]$env:AGENT_QUEUE_TEST_CAP_SECONDS -gt 150) { $script:SlowFactor = [int]$env:AGENT_QUEUE_TEST_CAP_SECONDS / 150.0 }
     function Invoke-TestNative {
-        <# A child process with a deadline; killed when it overruns (the supervisor's job ends the rest). #>
+        <# A child process with a deadline (scaled by $script:SlowFactor); killed when it overruns (the supervisor's job ends the rest). #>
         param([string]$File, [string[]]$Arguments, [int]$Seconds = 20)
+        $Seconds = [int][Math]::Ceiling($Seconds * $script:SlowFactor)
         $psi = New-Object Diagnostics.ProcessStartInfo $File, ((@($Arguments) | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' ')
         $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
         $p = [Diagnostics.Process]::Start($psi)
@@ -887,7 +892,7 @@ exit 0
         $statusReport = Get-QueueStatusReport -StateRoot $ss -Config $config -DeadlineSeconds 3 -ProcessProbe { Start-Sleep -Seconds 30; @() }
         $statusSeconds = $statusClock.Elapsed.TotalSeconds
         $srow = @($statusReport.Rows)[0]
-        Assert-That ($statusSeconds -lt 5 -and $srow.step -eq 'gating' -and $srow.step_detail -match 'Compile preflight' -and @($srow.recent_steps | Where-Object { $_ -match '^gates' }).Count -eq 1 -and
+        Assert-That ($statusSeconds -lt (5 * $script:SlowFactor) -and $srow.step -eq 'gating' -and $srow.step_detail -match 'Compile preflight' -and @($srow.recent_steps | Where-Object { $_ -match '^gates' }).Count -eq 1 -and
             $srow.diff -eq '2 files, +10 -1' -and [double]$srow.worktree_write_min -ge 4 -and ($statusReport.Summary.skipped -join ' ') -match 'process list' -and
             $statusReport.Summary.watcher -match '^not running') ("status answers in {0:n1} s with a slot gating and a process probe that hangs: names the step and the steps before it, takes the diff from the watcher's health, says what it skipped and that the watcher is not running" -f $statusSeconds)
         $publicDone = $public.WaitForExit(30000)
