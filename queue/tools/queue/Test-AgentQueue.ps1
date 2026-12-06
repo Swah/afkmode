@@ -895,13 +895,13 @@ exit 0
         Assert-That ($statusSeconds -lt (5 * $script:SlowFactor) -and $srow.step -eq 'gating' -and $srow.step_detail -match 'Compile preflight' -and @($srow.recent_steps | Where-Object { $_ -match '^gates' }).Count -eq 1 -and
             $srow.diff -eq '2 files, +10 -1' -and [double]$srow.worktree_write_min -ge 4 -and ($statusReport.Summary.skipped -join ' ') -match 'process list' -and
             $statusReport.Summary.watcher -match '^not running') ("status answers in {0:n1} s with a slot gating and a process probe that hangs: names the step and the steps before it, takes the diff from the watcher's health, says what it skipped and that the watcher is not running" -f $statusSeconds)
-        $publicDone = $public.WaitForExit(30000)
+        $publicDone = $public.WaitForExit([int](30000 * $script:SlowFactor))
         $publicSeconds = $publicClock.Elapsed.TotalSeconds
         if (-not $publicDone) { try { $public.Kill() } catch { } }
         $publicLines = @(([string]$publicOut.Result) -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { try { $_ | ConvertFrom-Json } catch { $null } } | Where-Object { $null -ne $_ })
         $publicRow = @($publicLines | Where-Object { $_.PSObject.Properties.Name -contains 'issue' }) | Select-Object -First 1
         $publicSummary = @($publicLines | Where-Object { $_.PSObject.Properties.Name -contains 'watcher' }) | Select-Object -First 1
-        Assert-That ($publicDone -and $publicSeconds -lt 10 -and $null -ne $publicRow -and $publicRow.step -eq 'gating' -and $null -ne $publicSummary -and ($publicSummary.skipped -join ' ') -match 'process list') ("the public 'Supervise-AgentQueue.ps1 status' exits in {0:n1} s (limit 10) with a slot gating, a worktree whose git hangs and a process probe that never answers{1}" -f $publicSeconds, $(if (-not $publicDone -or $null -eq $publicRow) { "; stderr: $(([string]$publicErr.Result).Trim())" } else { '' }))
+        Assert-That ($publicDone -and $publicSeconds -lt (10 * $script:SlowFactor) -and $null -ne $publicRow -and $publicRow.step -eq 'gating' -and $null -ne $publicSummary -and ($publicSummary.skipped -join ' ') -match 'process list') ("the public 'Supervise-AgentQueue.ps1 status' exits in {0:n1} s (limit {1:n0}) with a slot gating, a worktree whose git hangs and a process probe that never answers{2}" -f $publicSeconds, (10 * $script:SlowFactor), $(if (-not $publicDone -or $null -eq $publicRow) { "; stderr: $(([string]$publicErr.Result).Trim())" } else { '' }))
 
         }   # ---- end of group 'resume' ----
 
