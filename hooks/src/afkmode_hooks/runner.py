@@ -132,6 +132,13 @@ def split_findings(outcomes: list[Outcome]) -> tuple[list[dict], list[dict]]:
     return blocking, advisory
 
 
+def findings_key(findings: list[dict[str, Any]]) -> str:
+    """Stable identity of a finding set (path, rule, subject; lines move)."""
+    import hashlib
+    items = sorted((str(f.get("path", "")), str(f.get("rule", "")), str(f.get("subject", ""))) for f in findings)
+    return hashlib.sha256(json.dumps(items).encode("utf-8")).hexdigest()[:16]
+
+
 def format_finding(finding: dict[str, Any]) -> str:
     place = str(finding.get("path", "")) or "(no file)"
     if finding.get("line") not in (None, ""):

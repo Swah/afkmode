@@ -36,7 +36,7 @@ def test_stop_blocks_once_then_reports(client, project, configure, checker):
     second = run("Stop", client, project)
     assert "decision" not in second
     assert "still unresolved" in second["systemMessage"] and "src/a.py:12" in second["systemMessage"]
-    # other sessions and the other client are tracked separately
+    # other sessions are tracked separately
     assert run("Stop", client, project, session="s2")["decision"] == "block"
 
 
@@ -184,3 +184,41 @@ def test_registered_under_afkmode_command(project, configure, checker, monkeypat
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload("claude", "Stop", project).encode())))
     assert cli.main(["hook", "Stop", "--client", "claude"]) == 0
     assert json.loads(capsys.readouterr().out)["decision"] == "block"
+
+
+OTHER = dict(FINDING, rule="other-thing", path="src/c.py")
+
+
+def test_later_turn_with_changed_findings_blocks_again(project, configure, checker):
+    configure({"stop": {"commands": [checker("c", 1, [FINDING])]}})
+    assert run("Stop", "codex", project, turn_id="t1")["decision"] == "block"
+    assert "decision" not in run("Stop", "codex", project, turn_id="t1")  # same turn: continuation
+    configure({"stop": {"commands": [checker("d", 1, [OTHER])]}})
+    assert run("Stop", "codex", project, turn_id="t2")["decision"] == "block"  # changed set, later turn
+
+
+def test_identical_set_never_blocks_twice_in_a_row_but_clean_resets(project, configure, checker):
+    configure({"stop": {"commands": [checker("c", 1, [FINDING])]}})
+    assert run("Stop", "codex", project, turn_id="t1")["decision"] == "block"
+    assert "decision" not in run("Stop", "codex", project, turn_id="t2")  # no turn change in the set
+    configure({"stop": {"commands": [checker("ok", 0)]}})
+    assert run("Stop", "codex", project, turn_id="t3") == {}
+    configure({"stop": {"commands": [checker("c", 1, [FINDING])]}})
+    assert run("Stop", "codex", project, turn_id="t4")["decision"] == "block"
+
+
+def test_claude_continuation_uses_stop_hook_active_each_turn(project, configure, checker):
+    configure({"stop": {"commands": [checker("c", 1, [FINDING])]}})
+    assert run("Stop", "claude", project)["decision"] == "block"
+    assert "decision" not in run("Stop", "claude", project, stop_hook_active=True)
+    configure({"stop": {"commands": [checker("d", 1, [OTHER])]}})
+    assert run("Stop", "claude", project)["decision"] == "block"  # next turn, new findings
+
+
+def test_listing_caps(project, configure, checker):
+    many = [dict(FINDING, path=f"f{i}.py") for i in range(12)]
+    warns = [dict(WARNING, path=f"w{i}.py") for i in range(6)]
+    configure({"stop": {"commands": [checker("c", 1, many + warns)]}})
+    reason = run("Stop", "claude", project)["reason"]
+    assert "f7.py" in reason and "f8.py" not in reason and "and 4 more" in reason
+    assert "w3.py" in reason and "w4.py" not in reason
