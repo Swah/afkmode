@@ -129,6 +129,12 @@ def load_profile(profile: str | os.PathLike | None = None) -> dict[str, Any]:
     return _walk(data, None) if data else {}
 
 
+def load_machine() -> dict[str, Any]:
+    """The expanded per-user machine.yml alone ({} if absent)."""
+    data = read_yaml(paths.config_dir() / "machine.yml")
+    return _walk(data, None) if data else {}
+
+
 def load(project_root: str | os.PathLike | None = None, *, profile: str | os.PathLike | None = None) -> ResolvedConfig:
     root = Path(project_root).resolve() if project_root else None
     data: dict[str, Any] = {}
