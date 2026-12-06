@@ -1,0 +1,56 @@
+{
+  "general": {
+    "enableAutoUpdate": false
+  },
+  "privacy": {
+    "usageStatisticsEnabled": false
+  },
+  "telemetry": {
+    "enabled": false,
+    "logPrompts": false,
+    "includeSensitiveSpanAttributes": false
+  },
+  "model": {
+    "generationConfig": {
+      "contextWindowSize": 131072,
+      "timeout": 600000,
+      "maxRetries": 1,
+      "extra_body": {}
+    }
+  },
+  "context": {
+    "autoCompactThreshold": 0.85
+  },
+  "tools": {
+    "disabled": [
+      "web_fetch",
+      "web_search",
+      "agent"
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Bash(git add)", "Bash(git add *)",
+      "Bash(git commit)", "Bash(git commit *)",
+      "Bash(git push)", "Bash(git push *)",
+      "Bash(git pull)", "Bash(git pull *)",
+      "Bash(git reset)", "Bash(git reset *)",
+      "Bash(git rebase)", "Bash(git rebase *)",
+      "Bash(git merge)", "Bash(git merge *)",
+      "Bash(git checkout)", "Bash(git checkout *)",
+      "Bash(git switch)", "Bash(git switch *)",
+      "Bash(git restore)", "Bash(git restore *)",
+      "Bash(git stash)", "Bash(git stash *)",
+      "Bash(git cherry-pick)", "Bash(git cherry-pick *)",
+      "Bash(git clean)", "Bash(git clean *)",
+      "Bash(gh issue)", "Bash(gh issue *)",
+      "Bash(gh pr)", "Bash(gh pr *)",
+      "WebFetch",
+      "WebSearch"
+    ]
+  },
+  "mcp": {
+    "allowed": [],
+    "excluded": ["*"]
+  }
+}

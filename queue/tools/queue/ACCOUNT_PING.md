@@ -1,0 +1,124 @@
+# Ping every subscription account
+
+Double-click `tools\queue\PING_ALL_ACCOUNTS.cmd` from a Windows checkout, or run:
+
+```powershell
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1
+```
+
+The launcher requires PowerShell 7 (`pwsh.exe`). Running the `.ps1` directly from
+Windows PowerShell 5.1 automatically relaunches it under `pwsh.exe` when available.
+
+This starts untouched Codex quota windows only when needed and makes one inexpensive
+model request per saved Claude subscription and each requested Antigravity model pool.
+It reports ping results, quota usage and reset dates, and a separate banked reset summary
+with the available count and next expiry. This is not the agent queue: no task is claimed,
+no issue is changed, no game tests run, and Antigravity is never added to `AutoOrder`.
+It needs no game project.
+
+The account list is the `Accounts` of the queue settings (read through `afkmode config`), **plus**
+`PingAccounts` (logins worth keeping warm that the queue never uses, with the same entry shape) and
+Antigravity's two current quota groups (backed by one official `agy` CLI installation):
+
+- Codex and Claude: every `Accounts` and `PingAccounts` entry of those providers, as `codex:<name>` and `claude:<name>`
+- Antigravity (one `agy` CLI login, two quota groups):
+  - `antigravity:gemini` - Gemini Hydrogen/Neon/Carbon (shared pool)
+  - `antigravity:claude-gpt` - Claude Sonnet/Opus (shared pool; historical key retained)
+
+An entry may set `PingModels` (models to try, first usable wins) and `ExpectedPlan` (a warning is printed when the
+login reports another plan).
+
+The local Qwen model is deliberately excluded (no subscription quota window). Profiles
+are isolated by `CODEX_HOME` or `CLAUDE_CONFIG_DIR`; the launcher does **not**
+rely on your PowerShell profile's `claude`/other convenience functions. Ambient API-key
+and Google Cloud/Vertex billing variables are removed from each child process so a ping
+does not accidentally use API billing or paid credits. The tool never logs tokens or
+copies credentials to the repository.
+
+## Options
+
+```powershell
+# Read current quota windows / inspect setup only; never send a model request:
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -NoPing
+
+# Explicitly request a ping even if Codex windows are active:
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -ForcePing
+
+# Ping or inspect just one account or Antigravity pool:
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -Account claude:main
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -Account codex:alpha -NoPing
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -Account antigravity:gemini -NoPing
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -Account antigravity:claude-gpt
+```
+
+Positive usage or a fixed reset anchor means an active window; a sliding anchor means
+an untouched window. The default probe interval is 3 seconds (`-ProbeDelaySeconds`).
+If weekly telemetry is unavailable, a successful ping records a non-secret, identity-bound
+assumed weekly reset in the existing `.agentqueue-weekly-quota.json` inside that profile's
+`CODEX_HOME`. Both dashboards recognize the record; changing the login invalidates it.
+An untouched 5-hour window can still start while the weekly record is active. Monthly-only
+windows are reported separately rather than mislabeled as weekly or 5-hour usage.
+The Codex login email and plan are shown locally, with a warning if a Business profile
+reports a different plan. Non-ChatGPT Codex accounts are not pinged.
+
+`-NoHello` and `-ForceHello` are aliases for `-NoPing` and `-ForcePing`, respectively.
+Use `-NoPing` for passive inspection: no model turns or starter-state writes. The flags
+are mutually exclusive. Claude and Antigravity retain the prior one-ping-per-profile/pool behavior in normal mode;
+use `-NoPing` to inspect without starting a turn.
+
+Codex pings use a low-effort Luna request, with an older Luna fallback only if the
+model itself is unsupported; a profile's `PingModels` are tried first. Codex runs with user config
+ignored to avoid hooks interfering with the ping. Claude pings use a minimal Haiku
+request with the account default as a model-compatibility fallback. Every ping is isolated in a disposable
+`.agent-scratch/` working directory, with a timeout and no filesystem write
+permissions in Codex.
+
+## Quota telemetry is independent from ping success
+
+- **Codex:** uses the queue's existing read-only app-server quota reader. It reports
+  `rateLimitResetCredits` when exposed, and a free account's monthly window separately.
+- **Claude:** reads the saved OAuth access token from that profile's
+  `.credentials.json` and calls Anthropic's **undocumented, read-only**
+  `GET /api/oauth/usage` endpoint once. It reads `five_hour` and `seven_day`;
+  it does **not** call `claude -p /usage`, which on newer clients returns a local
+  zero-token cost summary instead of subscription limits. The endpoint can return
+  401/429, change format or be unavailable; **quota cells then say unavailable**
+  even if the model ping succeeded. A separate best-effort, read-only
+  `GET /api/oauth/usage?cedar_ember=1&skip_spend=1` reports Claude's next banked reset
+  expiry without redeeming a reset. Grant telemetry never hides ordinary usage.
+  `none` means no available credits were reported; `unavailable` means the provider did not
+  expose a usable grant response. Neither provider's reset credits are redeemed by this tool.
+
+- **Antigravity (`antigravity:gemini`, `antigravity:claude-gpt`):**
+  verifies `agy.exe` is installed and that `~/.gemini/antigravity-cli/settings.json`
+  has `useG1Credits` off and no `modelProvider` or `gcp.project` configured, then
+  discovers locally supported exact model slugs via `agy models` (zero model turns).
+  As of 2026-11-30, pings prefer Gemini 4 Hydrogen (Low), then Neon (Low)
+  or Carbon (Low), and Claude Sonnet 5.5 (Low), then Opus (Low). Retired
+  Flash, standalone Argon and GPT-OSS are ignored even if a stale catalog lists them.
+  Carbon shares the Gemini quota, so a separate Argon ping is no longer sent.
+  See [Google's model documentation](https://antigravity.google/docs/models).
+  In normal ping mode, it sends at most one minimal, bounded, zero-tool turn per
+  requested pool (`--settings` with `useG1Credits: false` and all tools denied) and
+  validates the structured `stream-json` result, `ERROR` `step_update` events, and
+  `denied_actions` (never trusting exit 0 alone). Because `agy` exposes no documented
+  CLI command for per-pool usage percentages or reset times, **Antigravity quota cells
+  always say `unavailable` / `unknown`** rather than guessing. `-NoPing` sends zero
+  model requests.
+
+The dedicated **Banked resets (read-only)** section prints each Codex and Claude profile's
+available reset count and next banked reset expiry on its own line, so a narrow terminal
+cannot hide the date in a wide table. A future grant issuance date is not the same as an
+expiry; neither provider response examined here establishes a future issuance schedule,
+so the dashboard does not infer one. No reset is redeemed.
+
+The summary displays actual request failures as `FAILED`, with a short reason. A
+quota-read failure alone does not mark a successful model request as failed. Quota
+reads still run when a ping fails, so failure diagnosis never hides an available
+usage window. Exit code
+is 0 if every requested model ping succeeded or was deliberately skipped, 1 if at least one failed or the login could not be verified. In `-NoPing`
+mode, the exit code still indicates missing/unusable saved account credentials.
+
+Run this script on the computer where the profiles are logged in. A missing or expired
+profile may need `codex login` with its matching `CODEX_HOME`, or
+`claude auth login` with its matching `CLAUDE_CONFIG_DIR`.

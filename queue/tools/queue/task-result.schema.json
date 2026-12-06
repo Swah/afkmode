@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["completed", "blocked"],
+      "description": "completed when the task is implemented as asked; blocked only after repair has been exhausted."
+    },
+    "blocker_class": {
+      "type": "string",
+      "enum": ["none", "task_blocked", "infrastructure_blocked", "source_failed"],
+      "description": "none when completed. task_blocked: a hard prerequisite or owner decision is missing. infrastructure_blocked: tooling, machine or quota. source_failed: the work itself fails its own checks."
+    },
+    "summary": {
+      "type": "string",
+      "maxLength": 5000,
+      "description": "What changed, what remains, whether the working tree is ready."
+    },
+    "task_owned_changes": {
+      "type": "boolean",
+      "description": "True when the working tree holds changes made for this task."
+    },
+    "validation_run": {
+      "type": "array",
+      "maxItems": 30,
+      "items": { "type": "string", "maxLength": 480 },
+      "description": "Each command or play-through actually run, with its result."
+    },
+    "passed_checks": {
+      "type": "array",
+      "maxItems": 30,
+      "items": { "type": "string", "maxLength": 480 },
+      "description": "Checks known good."
+    },
+    "human_test_recommended": {
+      "type": "boolean",
+      "description": "Advisory only: adds a line to the completion comment. It never keeps an issue open; only the issue's requires_human_test_after: true does."
+    },
+    "design_decisions": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "maxLength": 600 },
+      "description": "Each choice the owner could not infer from the diff, as 'choice -- reason'."
+    },
+    "deviations": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "maxLength": 600 },
+      "description": "Each departure from the task, as 'expected -> implemented -- why'."
+    },
+    "limitations": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "maxLength": 600 },
+      "description": "Each known remaining limitation, as 'impact -- next step'."
+    },
+    "blocking_reason": {
+      "type": "string",
+      "maxLength": 5000,
+      "description": "Blocked: the exact blocker, work done, workarounds tried. Empty when completed."
+    },
+    "blocker_resolution": {
+      "type": "string",
+      "maxLength": 3000,
+      "description": "Blocked: the safest concrete resume path. Empty when completed."
+    },
+    "commit_title": {
+      "type": "string",
+      "maxLength": 120,
+      "description": "Feature-focused commit title."
+    },
+    "commit_description": {
+      "type": "array",
+      "maxItems": 8,
+      "items": { "type": "string", "maxLength": 300 },
+      "description": "Short bullets for the commit body."
+    },
+    "github_issue_requests": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Standalone ordinary issues for the host to file or update after successful task publication. Use an empty array when there are no requests.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "operation": { "type": "string", "enum": ["create_or_update"] },
+          "title": { "type": "string", "maxLength": 200 },
+          "body": { "type": "string", "maxLength": 20000 },
+          "dedupe_query": { "type": "string", "maxLength": 300 },
+          "required": { "type": "boolean" },
+          "existing_issue_number": { "type": ["integer", "null"] }
+        },
+        "required": ["operation", "title", "body", "dedupe_query", "required", "existing_issue_number"]
+      }
+    },
+    "findings": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Things noticed outside the task. kind defect (broken code or data someone must fix; the host files at most 2 as issues) or note (shown in the completion comment, never filed). The worker never touches GitHub.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "enum": ["defect", "note"] },
+          "defect_key": { "type": "string", "maxLength": 160, "description": "Stable subsystem and failing invariant or check, with an affected entity where relevant. Empty for notes." },
+          "title": { "type": "string", "maxLength": 200 },
+          "body": { "type": "string", "maxLength": 20000 }
+        },
+        "required": ["kind", "defect_key", "title", "body"]
+      }
+    }
+  },
+  "required": [
+    "status",
+    "blocker_class",
+    "summary",
+    "task_owned_changes",
+    "validation_run",
+    "passed_checks",
+    "human_test_recommended",
+    "design_decisions",
+    "deviations",
+    "limitations",
+    "blocking_reason",
+    "blocker_resolution",
+    "commit_title",
+    "commit_description",
+    "findings",
+    "github_issue_requests"
+  ]
+}

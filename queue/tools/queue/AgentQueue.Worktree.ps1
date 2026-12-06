@@ -1,0 +1,479 @@
+Set-StrictMode -Version Latest
+
+# Parallel slots: one git worktree per claimed task, queue-owned junctions for the configured linked folders, and a
+# host-wide limit on concurrent gate runs. Used only by the parallel host (-Parallel 2+); the
+# single-slot queue keeps working in its own checkout.
+
+# Host gate runs allowed at once on this machine, across every slot of every watcher. 0 = no limit
+# (the single-slot queue). Invoke-QueueSlot.ps1 sets it from GateConcurrency.
+$script:QueueGateConcurrency = 0
+
+function Get-QueueWorktreesRoot {
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    return (Join-Path $RepoRoot '.agent-scratch\worktrees')
+}
+
+function Get-QueueTaskWorktreePath {
+    <# .agent-scratch\worktrees\<issue>: a bare number, so it never collides with hand-made
+       issue-<n> worktrees of an interactive session. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber)
+    return (Join-Path (Get-QueueWorktreesRoot -RepoRoot $RepoRoot) ([string]$IssueNumber))
+}
+
+function Get-QueueTaskBranchName { param([Parameter(Mandatory)][int]$IssueNumber) return "queue/issue-$IssueNumber" }
+
+function Test-QueueRegisteredWorktree {
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Path)
+    $list = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('worktree', 'list', '--porcelain')
+    $want = [IO.Path]::GetFullPath($Path).TrimEnd('\').Replace('\', '/')
+    foreach ($line in (([string]$list.Output) -split '[\r\n]+')) {
+        if ($line -like 'worktree *' -and [string]::Equals($line.Substring(9).TrimEnd('/'), $want, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    }
+    return $false
+}
+
+function Get-QueueLinkedFolders {
+    <# Project.LinkedFolders: ignored folders of the host checkout (a game engine's editor folder, a package
+       cache) that each worktree links instead of copying. Project-relative; none by default. #>
+    param([AllowNull()]$Folders = $script:QueueProject.LinkedFolders)
+    $result = @()
+    foreach ($folder in @($Folders)) {
+        $raw = ([string]$folder).Trim()
+        if (-not $raw) { continue }
+        $text = $raw.TrimEnd([char[]]@('\', '/'))
+        if ([IO.Path]::IsPathRooted($text) -or @($text -split '[\\/]') -contains '..') { throw "Project.LinkedFolders entry '$text' must be a folder under the project root." }
+        $result += $text
+    }
+    return @($result)
+}
+
+function Initialize-QueueWorktreeLinks {
+    <# A fresh worktree lacks ignored folders. Each Project.LinkedFolders entry that exists in the main
+       checkout becomes a junction to it, recorded in the worktree's .agent-run\links.json so cleanup
+       unlinks exactly those. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Worktree)
+    $links = @()
+    $targets = @()
+    foreach ($folder in @(Get-QueueLinkedFolders)) {
+        $target = Join-Path $RepoRoot $folder
+        $link = Join-Path $Worktree $folder
+        if (-not (Test-Path -LiteralPath $target)) { continue }
+        if (-not (Test-Path -LiteralPath $link)) {
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $link) | Out-Null
+            New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+        }
+        $links += $link
+        $targets += $target
+    }
+    $runRoot = Get-QueueRunRoot -RepoRoot $Worktree   # created even with nothing linked: later records live in it
+    if ($links.Count -eq 0) { return @() }
+    Write-QueueJson -Path (Join-Path $runRoot 'links.json') -Value @{ links = @($links); targets = @($targets) }
+    return @($links)
+}
+
+function Remove-QueueReparseDirectory {
+    <# Deletes a junction or directory symlink itself, never what it points at. #>
+    param([Parameter(Mandatory)][string]$Path)
+    $info = New-Object IO.DirectoryInfo($Path)
+    if (-not $info.Exists) { return $false }
+    if (($info.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { throw "Refusing to delete ${Path}: it is a real directory, not a link." }
+    [IO.Directory]::Delete($Path, $false)
+    return $true
+}
+
+function Find-QueueReparseDirectories {
+    <# Junctions and directory links inside Root, without ever descending into one. #>
+    param([Parameter(Mandatory)][string]$Root, [int]$Depth = 6)
+    $found = New-Object System.Collections.Generic.List[string]
+    $walk = {
+        param($dir, $level)
+        if ($level -gt $Depth) { return }
+        try { $children = [IO.Directory]::GetDirectories($dir) } catch { return }
+        foreach ($child in $children) {
+            $attributes = [IO.File]::GetAttributes($child)
+            if (($attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $found.Add($child); continue }
+            if ([IO.Path]::GetFileName($child) -in @('.git', 'node_modules', '.godot')) { continue }
+            & $walk $child ($level + 1)
+        }
+    }
+    & $walk $Root 0
+    return @($found.ToArray())
+}
+
+function Remove-QueueWorktreeLinks {
+    <# Unlinks the recorded junctions, then any other link an agent made inside the worktree.
+       Returns the unlinked paths. #>
+    param([Parameter(Mandatory)][string]$Worktree)
+    $removed = @()
+    $record = Read-QueueJson -Path (Join-Path $Worktree '.agent-run\links.json')
+    $paths = @()
+    if ($null -ne $record) { $paths += @($record.links) }
+    if (Test-Path -LiteralPath $Worktree) { $paths += @(Find-QueueReparseDirectories -Root $Worktree) }
+    foreach ($path in @($paths | Select-Object -Unique)) {
+        try { if (Remove-QueueReparseDirectory -Path $path) { $removed += $path } }
+        catch { Write-Warning "Could not unlink ${path}: $($_.Exception.Message)" }
+    }
+    return $removed
+}
+
+function New-QueueTaskWorktree {
+    <# The worktree of one claimed task: queue/issue-<n> made (or reset) from origin/<target>, so no
+       branch is checked out twice and the target branch is never checked out at all. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$Target,
+        [ValidatePattern('^([a-f0-9]{40})?$')][string]$ReviewBase = '')
+    $path = Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber
+    $branch = Get-QueueTaskBranchName -IssueNumber $IssueNumber
+    $fetch = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('fetch', 'origin', $Target)
+    if ($fetch.ExitCode -ne 0) { throw "git fetch origin $Target failed: $($fetch.Output)" }
+    if (Test-Path -LiteralPath $path) {
+        # A leftover that holds nothing (clean, and its HEAD is already in origin/<target>) is safe to drop.
+        # Anything with work in it is kept and reported; slot recovery must preserve it first.
+        $dirty = Invoke-QueueGit -RepoRoot $path -Arguments @('status', '--porcelain')
+        $inTarget = Invoke-QueueGit -RepoRoot $path -Arguments @('merge-base', '--is-ancestor', 'HEAD', "origin/$Target")
+        if ($dirty.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace([string]$dirty.Output) -and $inTarget.ExitCode -eq 0) {
+            $dropped = Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $Target
+            if ($dropped.removed) { Write-Warning "Removed the empty leftover worktree of #$IssueNumber at $path." }
+        }
+    }
+    if (Test-Path -LiteralPath $path) {
+        throw "A worktree for #$IssueNumber already exists at $path; the slot recovery must preserve and remove it first."
+    }
+    New-Item -ItemType Directory -Force -Path (Get-QueueWorktreesRoot -RepoRoot $RepoRoot) | Out-Null
+    $start = "origin/$Target"
+    if ($ReviewBase) {
+        $ancestry = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('merge-base', '--is-ancestor', $ReviewBase, $start)
+        if ($ancestry.ExitCode -ne 0) { throw "Deferred review base $ReviewBase no longer belongs to $start." }
+        $start = $ReviewBase
+    }
+    $null = Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'add', '-q', '-B', $branch, $path, $start)
+    $null = Invoke-QueueGitChecked -RepoRoot $path -Arguments @('config', 'core.longpaths', 'true')
+    Sync-QueueLfsObjects -RepoRoot $path -Branch $Target
+    $links = @(Initialize-QueueWorktreeLinks -RepoRoot $RepoRoot -Worktree $path)
+    return [pscustomobject]@{ Path = $path; Branch = $branch; BaseSha = (Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD')); Links = $links }
+}
+
+function Remove-QueueTaskWorktree {
+    <# Unlinks, then `git worktree remove` (never forced: a dirty worktree is kept and reported).
+       The task branch is deleted with -d only, i.e. when it holds nothing the target lacks. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [string]$Target = '')
+    $path = Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber
+    $branch = Get-QueueTaskBranchName -IssueNumber $IssueNumber
+    $result = [ordered]@{ issue = $IssueNumber; path = $path; removed = $false; unlinked = @(); branch_deleted = $false; detail = '' }
+    if (-not (Test-Path -LiteralPath $path)) {
+        $result.removed = $true
+        $null = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('worktree', 'prune')
+    }
+    else {
+        $status = Invoke-QueueGit -RepoRoot $path -Arguments @('status', '--porcelain')
+        if ($status.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$status.Output)) {
+            $result.detail = "uncommitted changes; preserve them first: $($status.Output)"
+            return [pscustomobject]$result
+        }
+        $result.unlinked = @(Remove-QueueWorktreeLinks -Worktree $path)
+        if (@(Find-QueueReparseDirectories -Root $path).Count -gt 0) {
+            $result.detail = 'a link is still inside the worktree; refusing to remove it'
+            return [pscustomobject]$result
+        }
+        $remove = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'remove', $path)
+        $result.removed = ($remove.ExitCode -eq 0)
+        $result.detail = [string]$remove.Output
+    }
+    if ($result.removed) {
+        $exists = (Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('rev-parse', '--verify', '--quiet', "refs/heads/$branch")).ExitCode -eq 0
+        if ($exists) {
+            $merged = $true
+            if ($Target) { $merged = (Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('merge-base', '--is-ancestor', $branch, "origin/$Target")).ExitCode -eq 0 }
+            if ($merged) { $result.branch_deleted = (Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('branch', '-D', $branch)).ExitCode -eq 0 }
+            else { $result.detail = (($result.detail + " Branch $branch kept: it has commits $Target lacks.").Trim()) }
+        }
+    }
+    return [pscustomobject]$result
+}
+
+# ---- Kept worktrees ----------------------------------------------------------------------
+# A run released for an account reason (capacity, login, model not offered, one missing result) used
+# to commit its work to a recovery branch, reset and remove its worktree; the next claim made a new
+# worktree from origin/<target> and squash-merged the branch back. The diff survived, but nothing
+# else did: Godot's import cache, a web export, the worker's scratch evidence, and (on the same
+# account) its session. Now such a release keeps the worktree as it is: the work is still committed
+# and pushed (Save-QueueWorkSnapshot, without touching the checkout), and .agent-run\kept.json in the
+# worktree records the snapshot, the base and the session. The next claim of that issue on this
+# checkout continues in it (Resume-QueueKeptWorktree): as it is when the base has not moved, merged
+# onto the new base when it has. Another checkout restores from the pushed branch as before.
+
+$script:QueueKeptWorktreeHours = 24
+
+function Get-QueueKeptRecordPath { param([Parameter(Mandatory)][string]$Worktree) Join-Path $Worktree '.agent-run\kept.json' }
+
+function Get-QueueKeptWorktree {
+    <# The kept record of an issue's worktree, or $null (no worktree, or not kept). #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber)
+    $path = Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    return (Read-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $path))
+}
+
+function Save-QueueKeptWorktree {
+    <# Keeps a released run's worktree for the next claim: snapshot (committed, pushed unless
+       NoPublish), then kept.json. Returns the snapshot's recovery branch ('' when the worktree had no
+       change and nothing earlier needs superseding). -Authoritative (the issue already names
+       preserved work): the snapshot is made even when the content equals HEAD, so a worker that
+       deliberately removed every earlier edit leaves a newer, empty snapshot that the release
+       marker points to, instead of the old marker bringing those edits back. Throws on a git
+       failure; the caller then falls back to the ordinary preservation. #>
+    param([Parameter(Mandatory)][string]$Worktree, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$RunId,
+        [Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$BaseSha, [Parameter(Mandatory)][string]$Reason,
+        $Account = $null, [string]$Model = '', [string]$Session = '', [long]$Context = 0, [bool]$Resumable = $true, [switch]$Authoritative, [switch]$NoPublish)
+    $snap = Save-QueueWorkSnapshot -RepoRoot $Worktree -IssueNumber $IssueNumber -RunId $RunId -Push:(-not $NoPublish) -Always:$Authoritative
+    Write-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $Worktree) -Value ([ordered]@{
+            issue = $IssueNumber; run = $RunId; kept_at = (Get-Date).ToString('o'); reason = $Reason
+            recovery = $snap.Recovery; commit = $snap.Commit; tree = $snap.Tree; head = $snap.Head; base = $BaseSha; target = $Target
+            account = $(if ($null -ne $Account) { [string]$Account.Key } else { '' }); provider = $(if ($null -ne $Account) { [string]$Account.Provider } else { '' })
+            model = $Model; session = $Session; context = $Context; resumable = $Resumable; adopted_by = '' })
+    return [string]$snap.Recovery
+}
+
+function Clear-QueueWorktreeForRemoval {
+    <# Makes a worktree whose content is already kept on a ref clean for `git worktree remove`:
+       stages everything (so reset also drops the untracked files of the diff) and resets to HEAD.
+       Ignored files stay (they never block the removal). #>
+    param([Parameter(Mandatory)][string]$Worktree)
+    if ((Invoke-QueueGit -RepoRoot $Worktree -Arguments @('rev-parse', '-q', '--verify', 'MERGE_HEAD')).ExitCode -eq 0) { $null = Invoke-QueueGit -RepoRoot $Worktree -Arguments @('merge', '--abort') }
+    $null = Invoke-QueueGitChecked -RepoRoot $Worktree -Arguments @('add', '-A')
+    $null = Invoke-QueueGitChecked -RepoRoot $Worktree -Arguments @('reset', '-q', '--hard', 'HEAD')
+    Remove-Item -LiteralPath (Get-QueueKeptRecordPath -Worktree $Worktree) -Force -ErrorAction SilentlyContinue
+}
+
+function Get-QueueKeptWorktreeState {
+    <# Read-only: what an earlier run of this issue left on this checkout, and whether the next claim
+       may continue in it. $null when there is no worktree. Otherwise Path, Kept (the record or
+       $null), Tree and Head (now), Reusable, and Why (empty when reusable). Reusable needs a keep
+       record whose snapshot is the issue's newest preserved work (Preserved), whose content is
+       still exactly what was kept, kept less than QueueKeptWorktreeHours ago. Changes nothing, so
+       a slot that then waits for an account leaves the worktree and its record as they were. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [string]$Preserved = '', [datetime]$Now = (Get-Date))
+    $path = Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    if (-not (Test-QueueRegisteredWorktree -RepoRoot $RepoRoot -Path $path)) {
+        throw "A folder that git does not know as a worktree is in the way at $path; move it away (it is not deleted automatically)."
+    }
+    $kept = Read-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $path)
+    $tree = Get-QueueContentTree -RepoRoot $path
+    $head = ([string](Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD'))).Trim()
+    $why = ''
+    if ($null -eq $kept) { $why = 'an earlier run left this worktree without a keep record (a crash or a failed cleanup)' }
+    elseif ([string]$kept.recovery -ne $Preserved) { $why = "the issue's newest preserved work is '$Preserved', not this worktree's '$([string]$kept.recovery)'" }
+    elseif ($tree -ne [string]$kept.tree -or $head -ne [string]$kept.head) { $why = 'its files changed after it was kept' }
+    else {
+        $age = $null
+        try { $age = ($Now - [datetime]$kept.kept_at).TotalHours } catch { $why = 'its keep time is unreadable' }
+        if ($null -ne $age -and $age -gt $script:QueueKeptWorktreeHours) { $why = "it was kept more than $($script:QueueKeptWorktreeHours) h ago" }
+    }
+    return [pscustomobject]@{ Path = $path; Kept = $kept; Tree = $tree; Head = $head; Reusable = (-not $why); Why = $why }
+}
+
+function Get-QueueFilesWithConflictMarkers {
+    <# The files of -Files (paths relative to the worktree) that still hold git conflict markers. #>
+    param([Parameter(Mandatory)][string]$Worktree, [string[]]$Files = @())
+    return @(foreach ($f in @($Files)) {
+            if (-not [string]$f) { continue }
+            $full = Join-Path $Worktree ([string]$f)
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { continue }
+            $text = [IO.File]::ReadAllText($full)
+            if ($text -match '(?m)^<<<<<<< ' -and $text -match '(?m)^>>>>>>> ') { [string]$f }
+        })
+}
+
+function Resume-QueueKeptWorktree {
+    <# Before a claim: what to do with a worktree an earlier run of this issue left in place.
+         $null                        no worktree: make a new one.
+         Reused = $true               a reusable kept worktree (Get-QueueKeptWorktreeState) continues
+                                      here. Base unchanged: as it is. Base moved: its diff is merged
+                                      onto origin/<Target> (Conflicts lists files left with markers;
+                                      on an unchanged base, the files of an earlier, withdrawn
+                                      adoption that still hold markers).
+                                      The keep record is NOT consumed: it is rewritten to describe
+                                      the adopted state, so a claim that is then withdrawn (another
+                                      watcher won, the issue changed) leaves a worktree the next
+                                      claim can still continue in. Complete-QueueKeptWorktree
+                                      consumes it once this run has won its claim.
+         Reused = $false, Removed     anything else (a crash leftover, a stale or superseded keep, a
+                                      changed tree): its content is first kept on
+                                      agent-recovery/<n>/<run>-orphan when it is not already on a
+                                      ref (Orphan), then the worktree is removed.
+       Throws when the worktree cannot be kept or removed (the claim then waits, as before). #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$Target,
+        [string]$Preserved = '', [Parameter(Mandatory)][string]$RunId, [switch]$NoPublish)
+    $state = Get-QueueKeptWorktreeState -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Preserved $Preserved
+    if ($null -eq $state) { return $null }
+    $path = $state.Path
+    $kept = $state.Kept
+    $tree = $state.Tree
+    $head = $state.Head
+    if ($state.Reusable) {
+        $fetch = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('fetch', 'origin', $Target)
+        if ($fetch.ExitCode -ne 0) { throw "git fetch origin $Target failed: $($fetch.Output)" }
+        $tip = ([string](Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('rev-parse', "origin/$Target"))).Trim()
+        $conflicts = @()
+        $moved = $tip -ne [string]$kept.base -or $head -ne [string]$kept.base
+        $recordPath = Get-QueueKeptRecordPath -Worktree $path
+        if ($moved) {
+            # The diff is on the snapshot ref: put the worktree on the new base, then merge it back.
+            Clear-QueueWorktreeForRemoval -Worktree $path
+            $null = Invoke-QueueGitChecked -RepoRoot $path -Arguments @('checkout', '-q', '-B', (Get-QueueTaskBranchName -IssueNumber $IssueNumber), $tip)
+            Sync-QueueLfsObjects -RepoRoot $path -Branch $Target
+            if ([string]$kept.recovery) {
+                $restore = Restore-QueuePreservedWork -RepoRoot $path -RecoveryBranch ([string]$kept.recovery)
+                if (-not $restore.Restored) { throw "Kept snapshot $([string]$kept.recovery) is unavailable; no model started." }
+                $conflicts = @($restore.Conflicts)
+            }
+        }
+        else {
+            # Same base: an earlier claim that adopted this worktree on a moved base and was then
+            # withdrawn left its conflict markers here. Report them again, keeping only the files
+            # that still hold markers (the record drops the rest below).
+            $stored = if ($null -ne $kept.PSObject.Properties['conflicts']) { @($kept.conflicts) } else { @() }
+            $conflicts = @(Get-QueueFilesWithConflictMarkers -Worktree $path -Files $stored)
+        }
+        # The record now describes the adopted worktree (same snapshot, new base and content).
+        $adopted = [ordered]@{}
+        foreach ($p in $kept.PSObject.Properties) { $adopted[$p.Name] = $p.Value }
+        $adopted['tree'] = Get-QueueContentTree -RepoRoot $path
+        $adopted['head'] = ([string](Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD'))).Trim()
+        $adopted['base'] = $tip
+        $adopted['adopted_by'] = $RunId
+        $adopted['conflicts'] = @($conflicts)
+        Write-QueueJson -Path $recordPath -Value $adopted
+        $links = @(Initialize-QueueWorktreeLinks -RepoRoot $RepoRoot -Worktree $path)
+        return [pscustomobject]@{ Reused = $true; Path = $path; Branch = (Get-QueueTaskBranchName -IssueNumber $IssueNumber); BaseSha = $tip; Links = $links
+            Kept = $kept; BaseMoved = $moved; Restored = [bool][string]$kept.recovery; Conflicts = $conflicts; Why = ''; Orphan = ''; Removed = $false }
+    }
+    $why = $state.Why
+    # Not reusable: keep whatever is there that no ref holds yet, then remove it.
+    $orphan = ''
+    $onRef = $null -ne $kept -and $tree -eq [string]$kept.tree -and [string]$kept.recovery
+    $headTree = ([string](Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD^{tree}'))).Trim()
+    $ahead = ([string](Invoke-QueueGit -RepoRoot $path -Arguments @('rev-list', '--count', "origin/$Target..HEAD")).Output).Trim()
+    if (-not $onRef -and ($tree -ne $headTree -or ($ahead -and $ahead -ne '0'))) {
+        $snap = Save-QueueWorkSnapshot -RepoRoot $path -IssueNumber $IssueNumber -RunId $RunId -Suffix '-orphan' -Push:(-not $NoPublish)
+        $orphan = if ($snap.Recovery) { [string]$snap.Recovery } else {
+            # Content equals HEAD, but HEAD has commits the target lacks: keep HEAD itself.
+            $name = Get-QueueFreeBranchName -RepoRoot $path -Name "agent-recovery/$IssueNumber/$RunId-orphan" -SameAs $head
+            $null = Invoke-QueueGitChecked -RepoRoot $path -Arguments @('update-ref', "refs/heads/$name", $head)
+            if (-not $NoPublish) { $null = Invoke-QueueGit -RepoRoot $path -Arguments @('push', 'origin', $name) }
+            $name
+        }
+    }
+    Clear-QueueWorktreeForRemoval -Worktree $path
+    $cleanup = Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $Target
+    if (-not $cleanup.removed) { throw "The earlier worktree of #$IssueNumber could not be removed: $($cleanup.detail)" }
+    if ((Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('rev-parse', '--verify', '--quiet', "refs/heads/$(Get-QueueTaskBranchName -IssueNumber $IssueNumber)")).ExitCode -eq 0 -and -not $cleanup.branch_deleted) {
+        # Its commits are on the orphan ref (or already on the target); the new worktree resets the branch.
+        Write-Host ("#{0}: queue branch kept commits the target lacks; they are on {1}." -f $IssueNumber, $(if ($orphan) { $orphan } else { 'the preserved work' }))
+    }
+    return [pscustomobject]@{ Reused = $false; Path = $path; Kept = $kept; Why = $why; Orphan = $orphan; Removed = $true; BaseMoved = $false; Restored = $false; Conflicts = @() }
+}
+
+function Complete-QueueKeptWorktree {
+    <# The winning claim has adopted a kept worktree: its keep record is consumed (the worktree is
+       this run's from now on, removed or kept again by its own outcome). #>
+    param([Parameter(Mandatory)][string]$Worktree)
+    Remove-Item -LiteralPath (Get-QueueKeptRecordPath -Worktree $Worktree) -Force -ErrorAction SilentlyContinue
+}
+
+function Complete-QueueSlotWorktree {
+    <# The end of a slot: removes the issue's worktree unless a keep record is in it. A kept worktree
+       stays whatever this slot's outcome: this run kept it (a release for an account reason), or an
+       earlier run did and this one never adopted it (it waited for an account or a reviewer, or
+       its claim was withdrawn). Git sees a worktree that holds only ignored state (import cache,
+       evidence, the keep record) as clean, so without this check the removal would drop exactly
+       what the next claim continues from. Returns @{ Kept; Cleanup }. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$Target)
+    if ($null -ne (Get-QueueKeptWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber)) { return [pscustomobject]@{ Kept = $true; Cleanup = $null } }
+    Write-QueueStep -Step 'removing the worktree'
+    return [pscustomobject]@{ Kept = $false; Cleanup = (Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $Target) }
+}
+
+
+function Remove-QueueStaleKeptWorktrees {
+    <# The hourly sweep: a kept worktree whose issue is no longer waiting for this checkout (closed,
+       blocked, running elsewhere) or that was kept more than QueueKeptWorktreeHours ago is removed;
+       its work is on its snapshot ref (re-kept first if anything changed). IssueState {param($n)}
+       returns the issue (labels, state). Slots in Busy are never touched. Returns what it did. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [int[]]$Busy = @(), [scriptblock]$IssueState = $null, [switch]$NoPublish, [datetime]$Now = (Get-Date))
+    $done = @()
+    $root = Get-QueueWorktreesRoot -RepoRoot $RepoRoot
+    if (-not (Test-Path -LiteralPath $root)) { return $done }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' })) {
+        $n = [int]$dir.Name
+        if ($Busy -contains $n) { continue }
+        $kept = Read-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $dir.FullName)
+        if ($null -eq $kept) { continue }
+        $why = ''
+        try { if (($Now - [datetime]$kept.kept_at).TotalHours -gt $script:QueueKeptWorktreeHours) { $why = "kept more than $($script:QueueKeptWorktreeHours) h" } } catch { $why = 'unreadable keep time' }
+        if (-not $why -and $null -ne $IssueState) {
+            try {
+                $issue = & $IssueState $n
+                $labels = @(Get-LabelNames -Issue $issue)
+                if ([string]$issue.state -ne 'OPEN') { $why = 'issue closed' }
+                elseif ($labels -notcontains 'agent:ready') { $why = "issue is $(@($labels | Where-Object { $_ -like 'agent:*' }) -join '+')" }
+            }
+            catch { }
+        }
+        if (-not $why) { continue }
+        try {
+            $r = Resume-QueueKeptWorktree -RepoRoot $RepoRoot -IssueNumber $n -Target ([string]$kept.target) -Preserved '<retired>' -RunId ([string]$kept.run) -NoPublish:$NoPublish
+            $done += ("#{0}: kept worktree removed ({1}){2}" -f $n, $why, $(if ($r.Orphan) { "; changed content kept on $($r.Orphan)" } else { "; its work is on $([string]$kept.recovery)" }))
+        }
+        catch { $done += ("#{0}: kept worktree not removed ({1}): {2}" -f $n, $why, $_.Exception.Message) }
+    }
+    return $done
+}
+
+# ---- Gate semaphore ---------------------------------------------------------------------------
+
+function Get-QueueGateConcurrency {
+    <# GateConcurrency from the config (GodotGateLimit, its earlier name, still read), default 2. #>
+    param([Parameter(Mandatory)]$Config)
+    foreach ($name in 'GateConcurrency', 'GodotGateLimit') {
+        $value = Get-QueueConfigValue -Config $Config -Name $name -Default $null
+        if ($null -ne $value) { return [int]$value }
+    }
+    return 2
+}
+
+function Enter-QueueGateSlot {
+    <# One of $script:QueueGateConcurrency host-wide named mutexes. A mutex whose holder crashed is
+       abandoned and simply taken. Returns the held mutex, or $null when there is no limit.
+       AGENT_QUEUE_GATE_NAMESPACE gives the self-test mutexes of its own. #>
+    param([int]$TimeoutMinutes = 240, [string]$Note = '')
+    $limit = [int]$script:QueueGateConcurrency
+    if ($limit -le 0) { return $null }
+    $namespace = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_GATE_NAMESPACE')
+    if ([string]::IsNullOrWhiteSpace($namespace)) { $namespace = 'AgentQueueHostGate' }
+    $until = (Get-Date).AddMinutes($TimeoutMinutes)
+    $announced = $false
+    while ($true) {
+        for ($i = 0; $i -lt $limit; $i++) {
+            $mutex = New-Object Threading.Mutex($false, "Local\$namespace-$i")
+            $held = $false
+            try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
+            if ($held) { return $mutex }
+            $mutex.Dispose()
+        }
+        if (-not $announced) {
+            Write-Host ("Waiting for a gate slot ({0} at a time on this machine){1}." -f $limit, $(if ($Note) { ": $Note" } else { '' }))
+            Write-QueueStep -Step 'waiting for a gate slot' -Detail ("{0} at a time on this machine{1}" -f $limit, $(if ($Note) { "; $Note" } else { '' }))
+            $announced = $true
+        }
+        if ((Get-Date) -ge $until) { throw "No gate slot freed up within $TimeoutMinutes minutes." }
+        Start-Sleep -Seconds 3
+    }
+}
+
+function Exit-QueueGateSlot {
+    param($Mutex)
+    if ($null -eq $Mutex) { return }
+    try { $Mutex.ReleaseMutex() } catch { }
+    $Mutex.Dispose()
+}

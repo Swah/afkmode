@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "action": {
+      "type": "string",
+      "description": "One of the actions listed as allowed in the snapshot.",
+      "enum": ["continue", "nudge", "extend", "resume_worker", "rerun_fresh", "rerun_other_runtime", "stop_process", "park_ready", "park_blocked", "file_infra_issue", "escalate_repair"]
+    },
+    "reason": { "type": "string", "maxLength": 2000, "description": "Why, from the evidence you read." },
+    "brief": { "type": "string", "maxLength": 6000, "description": "nudge / resume_worker / rerun_*: the complete message for the worker. extend: the one concrete remaining step the extension is for. Empty otherwise." },
+    "question": { "type": "string", "maxLength": 2000, "description": "park_blocked: the decision the owner must make. Empty otherwise." },
+    "runtime": { "type": "string", "enum": ["", "claude", "codex"], "description": "rerun_other_runtime: the runtime to use. Empty otherwise." },
+    "pid": { "type": "integer", "description": "stop_process: the process id, from the snapshot's process list. 0 otherwise." },
+    "next_checkin_minutes": { "type": "integer", "description": "continue: minutes until the next check-in (0 = the queue's schedule)." },
+    "extension_minutes": { "type": "integer", "description": "extend: active minutes the remaining step needs (the queue caps it at the snapshot's maximum). 0 otherwise." },
+    "issue_title": { "type": "string", "maxLength": 200, "description": "file_infra_issue / escalate_repair: the new issue's title. Empty otherwise." },
+    "issue_body": { "type": "string", "maxLength": 6000, "description": "file_infra_issue / escalate_repair: the problem, evidence and what done looks like. Empty otherwise." },
+    "repair_target": { "type": "string", "enum": ["", "game", "engine"], "description": "escalate_repair: engine = the shared queue code named in repair_file; game = anything in this repository, and whenever unclear. Empty otherwise." },
+    "repair_file": { "type": "string", "maxLength": 300, "description": "escalate_repair: the file at fault. Required for engine. Empty otherwise." },
+    "evidence": { "type": "array", "items": { "type": "string", "maxLength": 400 }, "description": "File paths and log lines you based this on." }
+  },
+  "required": ["action", "reason", "brief", "question", "runtime", "pid", "next_checkin_minutes", "extension_minutes", "issue_title", "issue_body", "repair_target", "repair_file", "evidence"]
+}
