@@ -222,3 +222,10 @@ def test_listing_caps(project, configure, checker):
     reason = run("Stop", "claude", project)["reason"]
     assert "f7.py" in reason and "f8.py" not in reason and "and 4 more" in reason
     assert "w3.py" in reason and "w4.py" not in reason
+
+
+def test_session_start_accepts_any_output_on_success(project, configure, tmp_path):
+    script = tmp_path / "snap.py"
+    script.write_text('print(\'{"schema": "afkmode.snapshot/1", "id": "x"}\')\n', encoding="utf-8")
+    configure({"session_start": {"commands": [[sys.executable, str(script)]]}})
+    assert run("SessionStart", "claude", project) == {}
