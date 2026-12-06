@@ -184,4 +184,4 @@ def dispatch(event: str, client: str | None, stdin_text: str, env: dict[str, str
         payload["hook_event_name"] = event
         return handle_permission(payload, client, project.root, settings)
     except Exception as exc:  # a hook must never take the session down
-        return {"systemMessage": f"afkmode hooks: {event} handler failed ({type(exc).__name__}: {exc}); continuing without it."}
+        return {"systemMessage": f"afkmode hooks: {event} handler failed ({type(exc).__name__}); continuing without it."}

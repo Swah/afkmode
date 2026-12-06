@@ -97,7 +97,7 @@ def run_commands(commands: list[list[str]], values: dict[str, str], cwd: str, ti
         try:
             code, out, err = _execute(argv, cwd, remaining, env)
         except OSError as exc:
-            outcomes.append(Outcome(label, "error", detail=f"could not start: {exc}"))
+            outcomes.append(Outcome(label, "error", detail=f"could not start ({type(exc).__name__})"))
             continue
         if code is None:
             outcomes.append(Outcome(label, "error", detail=f"timed out after {timeout_seconds:g}s"))

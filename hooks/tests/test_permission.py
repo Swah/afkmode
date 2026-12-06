@@ -1,4 +1,4 @@
-"""Ported from the original permission-recovery script test."""
+"""Permission recovery behaviour tests."""
 import concurrent.futures
 import json
 import uuid
