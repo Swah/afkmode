@@ -19,7 +19,7 @@ def test_defaults_cover_every_setting():
     assert cfg["hotkey"] == "Ctrl+Alt+Shift+R"
     assert cfg["hotkeys"] == {}
     assert cfg["general_hotkey"] is None
-    assert cfg["auto_process"] is True and cfg["auto_review"] is True and cfg["sounds"] is True
+    assert cfg["auto_process"] is True and cfg["auto_review"] is False and cfg["sounds"] is True
     assert cfg["open_folder"] is True and cfg["overlay"] is True and cfg["overlay_position"] == "top-right"
     assert cfg["review"]["accounts"] == []
     assert cfg["review"]["command"][0] == "claude"

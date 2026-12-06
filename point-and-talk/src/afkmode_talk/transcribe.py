@@ -246,7 +246,7 @@ def _fw_version() -> str | None:
 
 def _utterances(seg: dict) -> list[tuple[float, float, str]]:
     """Split a segment at pauses between words, so each Markdown line's time range is where speech really is.
-    Whisper segments can span long silences (one segment covered 2 minutes for 11 words in a real test)."""
+    Whisper segments can span long silences (a segment can cover minutes of silence for a few words)."""
     words = seg.get("words") or []
     if not words:
         return [(seg["start"], seg["end"], seg["text"])]
