@@ -1,6 +1,6 @@
 """Permission recovery: decline the first few consecutive shell permission requests with a nudge.
 
-Port of a PowerShell hook. It only declines; it never approves anything. State holds counters and
+It only declines; it never approves anything. State holds counters and
 command hashes only.
 """
 from __future__ import annotations
