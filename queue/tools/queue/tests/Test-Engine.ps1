@@ -206,7 +206,7 @@ try {
     & $setPin ''
     $env:AGENT_QUEUE_SHARED_STATE = Join-Path $root 'shared'
     $launch = { param([string]$Sha, [string[]]$More = @())
-        Invoke-TestNative powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $eng 'Launch-AgentQueue.ps1'), '-Project', $project, '-Pin', $Sha) + $More) }
+        Invoke-TestNative powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $eng 'Launch-AgentQueue.ps1'), '-Project', $project, '-Pin', $Sha) + $More) -Seconds 60 }
     $copies = Join-Path $project '.agent-run\engine'
     $alone = & $launch $broken
     Assert-That ($alone.ExitCode -ne 0 -and -not $alone.Output.Contains('RAN-') -and ($alone.Output -replace '\s+', ' ').Contains('no earlier engine')) ('with no earlier engine a failed check runs nothing and says so{0}' -f $(if ($alone.ExitCode -eq 0 -or -not (($alone.Output -replace '\s+', ' ').Contains('no earlier engine'))) { ' (exit ' + $alone.ExitCode + '; output: ' + (($alone.Output -replace '\s+', ' ').Trim()) + ')' } else { '' }))
