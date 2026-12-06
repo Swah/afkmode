@@ -3,7 +3,7 @@
 godot:
   # Console build of the engine, or a command prefix list such as [wrapper, path/to/engine].
   # Relative paths resolve against the project root. Machine-specific paths belong in .afkmode/local.yml.
-  engine: tools/bin/godot/Godot_v4.x-stable_win64_console.exe
+  engine: path/to/godot
   # Exact output of `engine --version`. Leave unset to skip the comparison.
   engine_version: "4.x.stable.official.0123456789abcdef"
   # Created by the editor import. The parser rule needs it (class_name lookups, autoloads).
