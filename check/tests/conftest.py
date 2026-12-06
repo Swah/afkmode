@@ -16,7 +16,7 @@ PROVIDER = textwrap.dedent('''
     capture = os.environ.get("FAKE_CAPTURE")
     if capture:
         with open(capture, "a", encoding="utf-8") as out:
-            out.write(json.dumps(data) + "\\n")
+            out.write(json.dumps(dict(data, cwd=os.getcwd())) + "\\n")
     if mode == "sleep":
         time.sleep(30)
     if mode == "crash":

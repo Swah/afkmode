@@ -134,6 +134,10 @@ def test_provider_input_contract(project, tmp_path, monkeypatch):
     assert roles == ["current", "baseline"]
     baseline = json.loads(capture.read_text().splitlines()[1])
     assert baseline["tree"] != baseline["project_root"] and baseline["changed"] == []
+    # Both roles run in the project root, so relative provider paths keep working.
+    import os
+    assert os.path.samefile(first["cwd"], first["project_root"])
+    assert os.path.samefile(baseline["cwd"], baseline["project_root"])
     assert not (__import__("pathlib").Path(baseline["tree"])).exists()  # removed after the run
 
 

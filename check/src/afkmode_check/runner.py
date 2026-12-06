@@ -102,7 +102,9 @@ def invoke(spec: CheckSpec, root: Path, *, role: str, tree: Path, files: list[st
         with os.fdopen(handle, "wb") as stream:
             stream.write(json_bytes(payload))
         env = dict(os.environ, AFKMODE_CHECK_INPUT=str(input_path))
-        result = run(tree if role == "baseline" else root, resolve_command(spec.command),
+        # Commands always run in the project root (where config and relative tool paths live);
+        # the tree to analyze is given in the input file.
+        result = run(root, resolve_command(spec.command),
                      spec.timeout_seconds, env=env)
     finally:
         input_path.unlink(missing_ok=True)
