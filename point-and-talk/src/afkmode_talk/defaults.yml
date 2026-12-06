@@ -1,0 +1,52 @@
+talk:
+  # Where sessions are written (large files: prefer a roomy local drive). null = <Videos>/afkmode, computed per user.
+  sessions_dir: null
+  # Project (a name in the afkmode registry, or a path) the main hotkey records. null = a recording tied to no project.
+  default_project: null
+  capture:
+    backend: ddagrab          # ddagrab (Desktop Duplication, GPU) or gdigrab (GDI, CPU; supports window titles)
+    monitor: 0                # ddagrab output index
+    window_title: null        # gdigrab only: capture one window by title
+    region: null              # [x, y, width, height] relative to the monitor (ddagrab) or desktop (gdigrab)
+    fps: 30
+    draw_mouse: true
+    log_mouse: true           # log cursor position and clicks to mouse.csv (Windows), on the video's timeline
+    encoder: auto             # auto = h264_nvenc when available, else libx264
+    quality: 23               # nvenc -cq / x264 -crf; lower is better quality and bigger files
+  audio:
+    mic_device: null          # DirectShow name; null = the first microphone listed (afkmode talk devices)
+    system_device: null       # optional DirectShow loopback device, recorded as audio track 2
+  transcription:
+    model: large-v3-turbo     # any faster-whisper model name or a local CTranslate2 model folder
+    models_dir: null          # download and cache folder for models; null = the Hugging Face default cache
+    language: auto            # auto (per-segment detection, for mixed languages) or a language code such as en
+    device: auto              # auto = CUDA when it works, else CPU
+    compute_type: auto        # auto = float16 on CUDA, int8 on CPU
+    beam_size: 5
+    vad: true
+    initial_prompt: null      # optional vocabulary hint, such as names used in your project
+  # Main hotkey: records default_project, or stops the running recording. Modifiers plus A-Z, 0-9 or F1-F24.
+  hotkey: Ctrl+Alt+Shift+R
+  # Hotkey that records with no project (never opens a review). null = none.
+  general_hotkey: null
+  # One hotkey per project: {<project name in the registry>: "Ctrl+Alt+Shift+X"}.
+  hotkeys: {}
+  auto_process: true          # transcribe as soon as a recording stops
+  sounds: true                # tick on hotkey press; beeps when live, stopped, done and on error
+  # When a hotkey recording's transcript is ready, open an interactive agent review of it in a new console.
+  auto_review: true
+  review:
+    # argv list. Placeholders: {session_id} {session_dir} {project_root} {model} {adapter} {prompt}.
+    # The default runs the Claude Code CLI with the point-and-talk-review skill (see `afkmode talk skill-path`).
+    command: [claude, --name, "Review {session_id}", --, "{prompt}"]
+    model: null               # passed as {model}; also used when probing accounts
+    # Accounts tried in order; the next one is used when one is at its usage limit or signed out.
+    # Each is {name: ..., config_dir: ...} (config_dir becomes CLAUDE_CONFIG_DIR). Empty = the CLI's default login.
+    accounts: []
+    adapter: null             # path to project-specific review instructions (may use {project_root})
+    prompt: null              # null = the built-in prompt that invokes the review skill
+  events:
+    file: null                # JSON-lines game event log (may use {project_root}); see the README
+  open_folder: true           # open File Explorer on the session (transcript.md selected) when it is ready
+  overlay: true               # small on-screen status badge, excluded from the recording
+  overlay_position: top-right # top-right, top-left, bottom-right or bottom-left
