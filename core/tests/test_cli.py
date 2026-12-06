@@ -71,3 +71,10 @@ def test_subcommand_discovery(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_command_entry_points", lambda: [EP()])
     assert cli.main(["hello"]) == 0
     assert capsys.readouterr().out.strip() == "hi"
+
+
+def test_install_dry_run_point_and_talk(capsys):
+    from afkmode_core import cli
+    assert cli.main(["install", "talk", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert "afkmode-point-and-talk @ git+https://github.com/Swah/afkmode#subdirectory=point-and-talk" in out

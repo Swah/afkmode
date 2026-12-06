@@ -9,7 +9,7 @@ afkmode version
 afkmode install TOOL... [--dry-run] [--source git|path:DIR]
 ```
 
-Tools: `queue` (PowerShell module, not installed by uv), `check`, `hooks`, `qa`, `godot`.
+Tools: `queue` (PowerShell module, not installed by uv), `check`, `hooks`, `talk` (Point and Talk), `godot`.
 
 ## Configuration layers (later wins)
 
