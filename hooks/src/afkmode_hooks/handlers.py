@@ -14,6 +14,8 @@ from afkmode_core.registry import find_project
 from . import DEFAULTS_FILE, permission, runner, state
 
 CLIENTS = ("claude", "codex")
+BLOCKING_LIMIT = 8
+ADVISORY_LIMIT = 4
 EVENTS = ("SessionStart", "Stop", "PermissionRequest", "PermissionDenied", "PostToolUse")
 
 
@@ -108,25 +110,35 @@ def handle_stop(payload, client, root, settings) -> dict[str, Any]:
                                     "AFKMODE_SESSION_ID": str(payload.get("session_id") or "")})
     blocking, advisory = runner.split_findings(outcomes)
     errors = runner.format_errors(outcomes)
+    session_id = str(payload.get("session_id") or "")
+    path = state.session_path(client, session_id) if session_id else None
     if not blocking:
+        if path and path.exists():
+            state.write(path, {})  # a clean result ends any previous block
         parts = []
         if advisory:
-            parts.append("afkmode: advisory findings\n" + runner.format_findings(advisory))
+            parts.append("afkmode: advisory findings\n" + runner.format_findings(advisory, ADVISORY_LIMIT))
         if errors:
             parts.append(errors)
         return _message("\n".join(parts))
 
-    session_id = str(payload.get("session_id") or "")
-    path = state.session_path(client, session_id) if session_id else None
-    already = bool(path and state.read(path).get("blocked"))
+    # Loop guard: the continuation after a block (stop_hook_active, same turn id, or the identical
+    # finding set already blocked with no clean or changed result in between) only reports.
+    key = runner.findings_key(blocking)
+    turn = str(payload.get("turn_id") or "")
+    last = state.read(path).get("last_block") if path else None
+    last = last if isinstance(last, dict) else {}
     active = bool(payload.get("stop_hook_active"))
+    repeat = bool(last) and (last.get("key") == key or (turn and last.get("turn") == turn))
     block_once = bool(section.get("block_once", True))
-    listing = runner.format_findings(blocking)
-    if not active and not (block_once and already):
+    listing = runner.format_findings(blocking, BLOCKING_LIMIT)
+    if not active and not (block_once and repeat):
         if path:
-            state.write(path, {"blocked": True, "client": client})
+            state.write(path, {"last_block": {"key": key, "turn": turn}})
             state.prune(path.parent)
-        reason = (f"afkmode: {len(blocking)} blocking finding(s). Repair them, then finish.\n{listing}")
+        reason = f"afkmode: {len(blocking)} blocking finding(s). Repair them, then finish.\n{listing}"
+        if advisory:
+            reason += "\nAdvisory:\n" + runner.format_findings(advisory, ADVISORY_LIMIT)
         if errors:
             reason += "\n" + errors
         return {"decision": "block", "reason": reason}

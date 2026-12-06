@@ -1,6 +1,6 @@
 # afkmode-hooks
 
-One hook dispatcher for Claude Code and Codex: session snapshot, a Stop check that blocks once and then only reports, permission recovery, and an installer that registers it all without disturbing other hooks. Depends only on `afkmode-core`. It runs commands; it does not import `afkmode-check`.
+One hook dispatcher for Claude Code and Codex: session snapshot, a Stop check that blocks once per turn and then only reports, permission recovery, and an installer that registers it all without disturbing other hooks. Depends only on `afkmode-core`. It runs commands; it does not import `afkmode-check`.
 
 ```
 afkmode hook <Event> [--client claude|codex]        # reads the client payload on stdin
@@ -44,13 +44,11 @@ Placeholders in command arguments: `{session_id}`, `{project_root}`, `{client}`,
 
 **Stop** runs the `stop` commands and reads `afkmode.findings/1` JSON from stdout (exit `0` passed, `1` blocked, anything else or unparsable output is a checker failure).
 
-- Blocking findings and this session was not blocked yet: answers `decision: block` with a repair message listing `path:line [rule] message Fix: ...`, and records the block in the per-session state (state folder from `afkmode_core.paths`, keyed by client and session id).
-- Blocking findings but the session was already blocked, or the client sets `stop_hook_active`: reports what is still wrong as a non-blocking message, so it never loops. With `block_once: false` it blocks every time unless `stop_hook_active` is set.
+- Blocking findings: each turn that ends with them may block once, answering `decision: block` with a repair message (`path:line [rule] message Fix: ...`, at most 8 findings plus up to 4 advisories). The continuation after a block only reports what is still wrong, as a non-blocking message, so it never loops. The continuation is recognised by `stop_hook_active`, or, for a client without that field, by the same `turn_id` or an identical finding set (path, rule, subject) already blocked with no clean or changed result in between. A later turn with a new or changed set blocks again once; a clean result resets the guard. State is only that guard (finding-set hash and turn id of the last block, keyed by client and session id). With `block_once: false` it blocks every time unless `stop_hook_active` is set.
 - Only advisory (warning) findings: a non-blocking message. Findings marked `"debt": true` are ignored.
 - Clean: silent `{}`.
 - Checker failure (exit 2, other exit codes, bad JSON, timeout, cannot start): non-blocking message; it never blocks by itself.
 
-"Once" is per session, not per turn: after the first repair pass later turns of the same session only get reports.
 
 **Permission recovery** (`permission_recovery.enabled`) declines the first `declines` consecutive permission requests for the listed tools with a nudge toward a simpler command, once each; a repeated command, the next request in a row, or more than three times `declines` per ten-minute window prompts normally. A successful tool call (`PostToolUse`) resets the consecutive count. In Claude Code auto mode, a `Classifier unavailable` denial gets one retry signal per window. It only declines; it never approves anything. State is counters and command hashes in the afkmode state folder.
 
