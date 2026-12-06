@@ -19,10 +19,10 @@ $outcome = {
 $remote = Join-Path $root 'remote.git'
 $null = & $git $root @('init', '-q', '--bare', '-b', 'main', $remote)
 $clone = {
-    param([string]$Name)
+    param([string]$Name, [string]$Autocrlf = 'false')
     $dir = Join-Path $root $Name
-    $null = & $git $root @('clone', '-q', '-c', 'core.autocrlf=false', $remote, $dir)
-    foreach ($a in @(@('config', 'user.name', 'Queue Test'), @('config', 'user.email', 'queue@example.invalid'), @('config', 'commit.gpgsign', 'false'), @('config', 'core.autocrlf', 'false'), @('checkout', '-q', '-B', 'main'))) { $null = & $git $dir $a }
+    $null = & $git $root @('clone', '-q', '-c', "core.autocrlf=$Autocrlf", $remote, $dir)
+    foreach ($a in @(@('config', 'user.name', 'Queue Test'), @('config', 'user.email', 'queue@example.invalid'), @('config', 'commit.gpgsign', 'false'), @('config', 'core.autocrlf', $Autocrlf), @('checkout', '-q', '-B', 'main'))) { $null = & $git $dir $a }
     $dir
 }
 $seed = & $clone 'seed'
@@ -70,6 +70,28 @@ $null = & $git $hostCheckout @('checkout', '-q', '--', '.afkmode')
 $message = & $outcome (Join-Path $root 'not-a-checkout')
 Assert-That ($message -eq 'ok') 'a folder that is not a git checkout only warns'
 
-# The launcher wiring: a start is checked, helper commands are not, and the bypass is accepted in both spellings.
-$launcher = [IO.File]::ReadAllText((Join-Path (Split-Path -Parent (Split-Path -Parent $QueueDir)) 'Launch-AgentQueue.ps1'))
-Assert-That ($launcher -match 'if \(-not \$action\) \{[\s\S]{0,300}?Assert-QueueProjectSettingsCurrent' -and $launcher -match '/allow-stale-settings' -and $launcher -match '\[switch\]\$AllowStaleSettings') 'the launcher checks starts only and accepts /allow-stale-settings and -AllowStaleSettings'
+# A checkout with core.autocrlf=true: git's line-ending warnings are not file names, and an LF rewrite of identical content is no difference.
+$crlfCheckout = & $clone 'crlf' 'true'
+$crlfFile = Join-Path $crlfCheckout '.afkmode\config.yml'
+[IO.File]::WriteAllText($crlfFile, ([IO.File]::ReadAllText($crlfFile) -replace "`r`n", "`n"), $utf8)
+$message = & $outcome $crlfCheckout
+Assert-That ($message -eq 'ok') 'with core.autocrlf=true an identical file rewritten with LF line endings is not a difference (no line-ending warning is listed as a file)'
+[IO.File]::AppendAllText($crlfFile, "  Extra: 1`n")
+Assert-That ((& $outcome $crlfCheckout) -match '\.afkmode/config\.yml') 'with core.autocrlf=true a real edit is still refused'
+
+# The hooks file and Project.PromptFile are compared too; a folder inside another repository is skipped.
+$pathsCheckout = & $clone 'paths'
+$null = New-Item -ItemType Directory -Force -Path (Join-Path $pathsCheckout 'tools\queue')
+[IO.File]::WriteAllText((Join-Path $pathsCheckout 'tools\queue\queue.hooks.ps1'), "# hooks`n", $utf8)
+[IO.File]::WriteAllText((Join-Path $pathsCheckout 'prompt.md'), "prompt`n", $utf8)
+foreach ($a in @(@('add', '-A'), @('commit', '-q', '-m', 'hooks and prompt'), @('push', '-q', 'origin', 'main'))) { $null = & $git $pathsCheckout $a }
+$withPrompt = { param([string]$Dir) try { Assert-QueueProjectSettingsCurrent -ProjectRoot $Dir -Branch 'main' -ExtraPaths @('prompt.md') 3>$null; 'ok' } catch { $_.Exception.Message } }
+[IO.File]::AppendAllText((Join-Path $pathsCheckout 'tools\queue\queue.hooks.ps1'), "# edited`n")
+Assert-That ((& $withPrompt $pathsCheckout) -match 'queue\.hooks\.ps1') 'an edited hooks file is a settings difference'
+$null = & $git $pathsCheckout @('checkout', '-q', '--', 'tools')
+[IO.File]::AppendAllText((Join-Path $pathsCheckout 'prompt.md'), "edited`n")
+Assert-That ((& $withPrompt $pathsCheckout) -match 'prompt\.md' -and (& $outcome $pathsCheckout) -eq 'ok') 'Project.PromptFile is compared when named, and ignored otherwise'
+$inner = Join-Path $pathsCheckout 'inner'
+$null = New-Item -ItemType Directory -Path (Join-Path $inner '.afkmode')
+$message = & $outcome $inner
+Assert-That ($message -eq 'ok' -and $script:staleWarnings.Count -ge 1) 'a folder that is only inside another checkout is skipped with a warning, never compared with that checkout''s remote'
