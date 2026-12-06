@@ -1,0 +1,97 @@
+# Settings of the engine's own offline checks: a stand-in project with generic names. Every value that a
+# real setup keeps in its profile (accounts, repositories, gates) is a placeholder here.
+queue:
+  Project:
+    Name: ExampleProject
+    EngineApi: 1
+    MarkerPrefix: example-queue
+    PromptFile: tools/queue/queue.prompt.md
+  TrustedAuthors:
+    - example-owner
+  GitHubUser: example-owner
+  MasterIssue: example/project#1
+  Accounts:
+    - { Provider: claude, Name: main, Home: "~/.example-claude-main" }
+    - { Provider: claude, Name: second, Home: "~/.example-claude-second" }
+    - { Provider: codex, Name: alpha, Home: "~/.example-codex-alpha", WindowsSandbox: unelevated, Weight: 0.75 }
+    - { Provider: codex, Name: beta, Home: "~/.example-codex-beta", WindowsSandbox: unelevated }
+    - { Provider: codex, Name: gamma, Home: "~/.example-codex-gamma", WindowsSandbox: unelevated }
+  Repair:
+    Enabled: true
+    MaxOpen: 2
+    EngineRepository: example/engine
+  # What the engine recognises in the project's own tooling (README.md, "Patterns"). All optional; each adds to
+  # what the engine always recognises. Regular expressions in single quotes: a double-quoted YAML string
+  # interprets backslashes.
+  Patterns:
+    CheckCommands: 'tools[/\\]check\.py|tests/smoke\.gd'
+    ValidationCommands: 'tools[/\\]check\.py|tests/smoke\.gd'
+    EvidenceDirs: [docs/qa]
+    RepairableLogs: '^docs/qa/[^/]+-evidence/[^/]+\.log$'
+    TestProcesses: '(^|[\\/\s"])(serve\.py|capture\.mjs)\b'
+    MeasurementUnits: [entry-day]
+  MapProof:
+    Enabled: true
+    TimeoutMinutes: 30
+    ImportTimeoutMinutes: 10
+    Concurrency: 1
+    Artifact: data/levels/levels.json
+    InputPaths:
+      - src/sim/
+      - tools/record_levels.py
+      - src/domain/
+      - data/params/params.json
+      - data/params/limits.json
+      - data/levels/
+      - project.toml
+  NonGamePaths:
+    - tools/queue/
+    - docs/
+    - .claude/
+    - .agents/
+    - NOTES.md
+    - tools/helpers/
+    - .github/ISSUE_TEMPLATE/agent-task.md
+    - .github/ISSUE_TEMPLATE/decision.md
+    - CLAUDE.md
+    - AGENTS.md
+    - README.md
+  GameInputPaths:
+    - docs/.buildignore
+  QueuePaths:
+    - tools/queue/
+    - .github/ISSUE_TEMPLATE/agent-task.md
+    - .github/ISSUE_TEMPLATE/decision.md
+    - .claude/skills/queue/
+    - .agents/skills/queue/
+    - docs/workflows/queue.md
+    - docs/queue.md
+    - docs/queue-authoring.md
+    - docs/decision-policy.md
+    - docs/decisions.md
+  Gates:
+    - Name: Queue checks
+      Scope: queue
+      Command: powershell.exe
+      Arguments: [-NoProfile, -ExecutionPolicy, Bypass, -File, tools\queue\Test-AgentQueue.ps1]
+      TimeoutMinutes: 2
+    - Name: Queue smoke
+      Scope: queue
+      Command: powershell.exe
+      Arguments: [-NoProfile, -ExecutionPolicy, Bypass, -File, tools\queue\Test-AgentQueue.ps1, -Smoke]
+      TimeoutMinutes: 4
+    - Name: Asset import
+      Scope: game
+      Command: tools\engine.ps1
+      Arguments: [--headless, --audio-driver, Dummy, --editor, --import]
+      TimeoutMinutes: 10
+    - Name: Compile preflight
+      Scope: game
+      Command: tools\engine.ps1
+      Arguments: [--headless, --audio-driver, Dummy, --script, "res://tests/smoke.gd"]
+      TimeoutMinutes: 3
+    - Name: Content checks
+      Scope: game
+      Command: python
+      Arguments: [tools\check.py]
+      TimeoutMinutes: 2
