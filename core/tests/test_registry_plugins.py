@@ -87,3 +87,16 @@ def test_load_with_groups(tmp_path):
 def test_tool_available():
     assert plugins.tool_available("core")
     assert not plugins.tool_available("definitely_not_installed")
+
+
+def test_machine_projects_extend_and_override_profile(tmp_path, cfgdir):
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    (cfgdir / "profile.yml").write_text(f"projects:\n  one: '{a}'\n  two: '{a}'\n", encoding="utf-8")
+    (cfgdir / "machine.yml").write_text(f"projects:\n  two: '{b}'\n", encoding="utf-8")
+    reg = registry.registry()
+    assert reg["one"] == a
+    assert reg["two"] == b
+    assert registry.find_project("two").root == b

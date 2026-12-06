@@ -35,7 +35,7 @@ YAML for every file a person edits. Layers, later wins (mappings merge recursive
 
 ### Project registry
 
-`projects:` in the profile maps names to checkout paths. A command finds its project from `--project`, then `AFKMODE_PROJECT`, then the git work tree that contains the current folder (matched against the registry, or used as an unregistered project if it has `.afkmode/config.yml`).
+`projects:` in the profile, or in the per-user `machine.yml` (checkout paths are usually machine-specific; machine entries win), maps names to checkout paths. A command finds its project from `--project`, then `AFKMODE_PROJECT`, then the git work tree that contains the current folder (matched against the registry, or used as an unregistered project if it has `.afkmode/config.yml`).
 
 ### Plugins
 
