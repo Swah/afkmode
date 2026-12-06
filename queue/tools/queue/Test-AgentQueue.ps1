@@ -11,10 +11,10 @@ param([switch]$Smoke, [string]$Part = '', [string]$Group = '', [string]$Scratch 
 # (the fast checks, one smoke scenario, and the fixture cleanup) runs as its own process inside a
 # test-owned job object with a deadline on a monotonic clock; it does nothing until it is in the job, so
 # it can never run uncontained. Ending the job ends everything the part started, even after an
-# exception; a part that leaves a process behind fails. The fast checks run as six groups side by
+# exception; a part that leaves a process behind fails. The fast checks run as seven groups side by
 # side in one job (each git call costs a process start, so the stub-runner flows are the slow ones):
 # 'units', 'resume' (kept worktrees and status), 'review' (deferred review), 'mapproof', 'engine' (what projects share)
-# and 'auth' (the queue's GitHub account); the first prints
+# 'auth' (the queue's GitHub account) and 'gates' (project checks as gates); the first prints
 # as it goes, the others' output follows it. The cleanup part gets the time kept in reserve;
 # when it runs out, the job ends it and the test-owned fixture stays where it is, named in the output.
 # The fast checks are the host's 'Queue checks' gate, the smoke its 'Queue smoke' gate, both for queue
@@ -104,7 +104,7 @@ if ($Part -eq 'fast') {
     }
     # A group runs only its own sections, in its own scratch folder (-Group '' runs every section).
     $null = New-Item -ItemType Directory -Force -Path $Scratch
-    $only = @{ units = $Group -in @('', 'units'); resume = $Group -in @('', 'resume'); review = $Group -in @('', 'review'); mapproof = $Group -in @('', 'mapproof'); auth = $Group -in @('', 'auth'); engine = $Group -in @('', 'engine'); validation = $Group -in @('', 'auth', 'validation') }
+    $only = @{ units = $Group -in @('', 'units'); resume = $Group -in @('', 'resume'); review = $Group -in @('', 'review'); mapproof = $Group -in @('', 'mapproof'); auth = $Group -in @('', 'auth'); engine = $Group -in @('', 'engine'); validation = $Group -in @('', 'auth', 'validation'); gates = $Group -in @('', 'gates') }
     # The fixture repos are throwaway: no automatic maintenance or gc after their commits and pushes.
     $env:XDG_CONFIG_HOME = $Scratch
     $env:GIT_CONFIG_COUNT = '2'
@@ -121,6 +121,8 @@ if ($Part -eq 'fast') {
         # Human-validation experiments: metadata, admission, evidence, completion, one stub run.
         # In the 'auth' part's process (the shortest), so the fast checks keep four parts side by side.
         if ($only.validation) { . (Join-Path $PSScriptRoot 'tests\Test-HumanValidation.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
+        # Project checks as gates (Kind: check): baseline, completion and fast-forward gating, reuse, attempt limit, launch guard.
+        if ($only.gates) { . (Join-Path $PSScriptRoot 'tests\Test-CheckGates.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
         if ($only.units) {   # ---- group 'units' ----
         Write-Host 'Syntax and config'
         $scripts = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -Recurse)
@@ -2093,14 +2095,15 @@ try {
     else {
         Write-Host ("Fast queue checks ($limit s cap). Not run here: the parallel host, budget timeout, stop-now, process cleanup and")
         Write-Host 'publication against a bare remote (opt in with -Smoke); the Godot import, preflight and content checks (game gates).'
-        # Six groups side by side, each in its own scratch folder (the stub-runner flows spend their
+        # Seven groups side by side, each in its own scratch folder (the stub-runner flows spend their
         # time starting git processes, so one after another they outgrew the cap).
         $groupArgs = { param([string]$g) @('-Part', 'fast', '-Group', $g, '-Scratch', (Join-Path $scratchDir $g.Substring(0, 1))) }
         $null = Invoke-TestPart -Name 'Fast checks' -File $PSCommandPath -Arguments (& $groupArgs 'units') -Seconds $limit `
             -Beside @(@{ Name = 'Fast checks: kept worktrees and status'; Arguments = (& $groupArgs 'resume') }, @{ Name = 'Fast checks: deferred review'; Arguments = (& $groupArgs 'review') },
                 @{ Name = 'Fast checks: map proof'; Arguments = (& $groupArgs 'mapproof') },
                 @{ Name = 'Fast checks: GitHub account, human-validation experiments'; Arguments = (& $groupArgs 'auth') }
-                @{ Name = 'Fast checks: shared engine'; Arguments = (& $groupArgs 'engine') })
+                @{ Name = 'Fast checks: shared engine'; Arguments = (& $groupArgs 'engine') },
+                @{ Name = 'Fast checks: project checks as gates'; Arguments = (& $groupArgs 'gates') })
     }
 }
 finally {

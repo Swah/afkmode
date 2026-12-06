@@ -54,6 +54,8 @@ try {
         $index = 0
         # Only the gates the recovered change needs (a queue-tooling or docs change skips the game gates).
         $gates = @((Select-QueueGates -Config $config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $upstream -Head $candidate)).Gates)
+        # A project check (Kind: check) compares with the upstream the candidate lands on.
+        $gates = @(Set-QueueCheckBaseline -Gates $gates -Baseline (New-QueueCheckBaseline -Mode base -Base $upstream))
         foreach ($gate in $gates) {
             $index++
             $outcome = Invoke-QueueGate -RepoRoot $RepoRoot -Gate $gate -LogPath (Join-Path $logs "gate-$candidate-$index") -RunId $run -ProcessLogPath (Join-Path $logs 'processes.log')

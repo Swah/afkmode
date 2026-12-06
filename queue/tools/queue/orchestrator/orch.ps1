@@ -337,14 +337,18 @@ function Invoke-Watch {
 
 function Invoke-Gates {
     <# Runs the gates this change needs in Dir, strictly: any failure fails (no base-commit comparison). #>
-    param([string]$Dir, [string]$BaseSha, [string]$Label)
+    param([string]$Dir, [string]$BaseSha, [string]$Label, [switch]$OnlyChecks)
     $logDir = Join-Path $orchRoot ("gates\{0}-{1}" -f $Label, (Get-Stamp))
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
     # Only the gates this change needs: a queue-tooling or docs change skips the game gates.
     $selection = Select-QueueGates -Config $config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $Dir -Base $BaseSha)
+    # A project check (Kind: check) compares with the base commit; OnlyChecks runs just those (a fast-forward).
+    $selected = @($selection.Gates)
+    if ($OnlyChecks) { $selected = @(Select-QueueCheckRunGates -Gates $selected) }
+    $selected = @(Set-QueueCheckBaseline -Gates $selected -Baseline (New-QueueCheckBaseline -Mode base -Base $BaseSha))
     $report = @()
     $passed = $true
-    foreach ($gate in @($selection.Gates)) {
+    foreach ($gate in $selected) {
         $res = Invoke-QueueGate -RepoRoot $Dir -Gate $gate -LogPath (Join-Path $logDir ([string]$gate.Name)) -RunId ('orch-gate-' + (Get-Stamp))
         $ok = [bool]$res.Passed
         $report += [ordered]@{ name = [string]$gate.Name; passed = $ok; kind = (Get-QueueGateKind -Outcome $res); exit = $res.ExitCode; seconds = $res.Seconds
@@ -454,6 +458,12 @@ function Invoke-Publish {
         $g = Invoke-Gates -Dir $pub -BaseSha $targetSha -Label "merge-$Issue"
         if (-not $g.passed) { Out-Line ([ordered]@{ issue = $Issue; status = 'merged-gate-failed'; gates = $g.gates; logs = $g.logs }); return }
         $gateNote = 'merged tree re-gated: passed'
+    }
+    elseif (@(Get-QueueCheckGates -Config $config).Count -gt 0) {
+        # A fast-forward of the task tree: the project's checks still judge it against the target it lands on.
+        $g = Invoke-Gates -Dir $pub -BaseSha $targetSha -Label "check-$Issue" -OnlyChecks
+        if (-not $g.passed) { Out-Line ([ordered]@{ issue = $Issue; status = 'merged-gate-failed'; gates = $g.gates; logs = $g.logs }); return }
+        $gateNote = 'project checks on the fast-forward: passed'
     }
     $push = Invoke-QueueGit -RepoRoot $pub -Arguments @('push', 'origin', "HEAD:refs/heads/$target")
     if ($push.ExitCode -ne 0) { Out-Line ([ordered]@{ issue = $Issue; status = 'push-rejected'; detail = $push.Output; hint = 'publish again (it refetches)' }); return }

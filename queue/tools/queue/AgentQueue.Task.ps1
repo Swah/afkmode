@@ -709,6 +709,19 @@ function Invoke-QueueTask {
         if ($reviewResume -and $reviewResume.error) { throw $reviewResume.error }
         # Gates are strict: any failure fails the task (a red base blocks until it is fixed).
 
+        # Project checks (Kind: check, AgentQueue.Checks.ps1) judge only what this task changes. The
+        # baseline is taken now: before preserved work is restored and before any worker edit, the worktree
+        # holds exactly its base commit. A worktree that already holds edits with no snapshot of this base
+        # compares with the base commit instead.
+        $checkGates = @(Get-QueueCheckGates -Config $Config)
+        $checkBaseline = $null
+        $checkLimit = 0
+        if ($checkGates.Count -gt 0) {
+            $checkLimit = Get-QueueCheckMaxAttempts -Gates $checkGates -MaxFixRounds $MaxFixRounds
+            $checkBaseline = Initialize-QueueCheckBaseline -Work $work -StateRoot $stateRoot -IssueNumber $IssueNumber -BaseSha $baseSha -Gate $checkGates[0] -RunId $runId
+            & $notes ("project checks compare with {0}: {1}" -f $(if ($checkBaseline.Mode -eq 'session') { "snapshot $($checkBaseline.Session)" } else { "base commit $($checkBaseline.Base)" }), $checkBaseline.Note)
+        }
+
         # A previous attempt's partial work comes back as uncommitted edits: already in place in a
         # kept worktree (merged onto the new base if it moved), otherwise from its recovery ref.
         $restored = $false
@@ -833,7 +846,7 @@ function Invoke-QueueTask {
         $freshAbove = [long](Get-QueueConfigValue -Config $Config -Name 'FixFreshAboveTokens' -Default 150000)
         # gateMemo: the last gate run of this task (tree fingerprint, lines, results, first failure),
         # so a round that changed no file does not pay for the same gates again.
-        $loop = @{ fixes = 0; judged = 0; session = ''; context = [long]0; prompt = $prompt; resume = ''; event = ''; reviewRetry = 0; attempt = 0; reviewed = 0; reviewSnap = ''; priorFindings = @(); gateMemo = $null; sessionWhy = ''; publicationGate = $null; permissionCorrections = 0 }
+        $loop = @{ fixes = 0; judged = 0; session = ''; context = [long]0; prompt = $prompt; resume = ''; event = ''; reviewRetry = 0; attempt = 0; reviewed = 0; reviewSnap = ''; priorFindings = @(); gateMemo = $null; sessionWhy = ''; publicationGate = $null; permissionCorrections = 0; checkFixes = 0; checkBaseline = $null }
         if ($resumeSession) {
             # the released run's own session goes on, in its own worktree, on the same account.
             $loop.session = $resumeSession
@@ -1141,10 +1154,11 @@ function Invoke-QueueTask {
                 $gateResults = @{}
                 $merging = (Invoke-QueueGit -RepoRoot $work -Arguments @('rev-parse', '-q', '--verify', 'MERGE_HEAD')).ExitCode -eq 0
                 $dirty = $merging -or -not (Test-QueueWorkingTreeClean -RepoRoot $work)
-                if ($dirty -and (Test-QueueFlag -Body $body -Name 'run_tests' -Default $false)) {
+                $runTests = Test-QueueFlag -Body $body -Name 'run_tests' -Default $false
+                if ($dirty -and ($runTests -or $checkGates.Count -gt 0)) {
                     & $phase 'gates' @{}
                     # Only the gates this change needs: a queue-tooling or docs change skips the game gates.
-                    $taskGates = @($Config.Gates)
+                    $taskGates = @(Get-QueueAllGatesOrdered -Config $Config)
                     $selectionLines = @()
                     try {
                         $selection = Select-QueueGates -Config $Config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $work -Base $baseSha)
@@ -1152,6 +1166,13 @@ function Invoke-QueueTask {
                         $selectionLines = @($selection.Skipped)
                     }
                     catch { Write-Warning "Could not list the changed paths; running every gate: $($_.Exception.Message)" }
+                    # run_tests: false asks for no build or test gates, but a project check judges every
+                    # publishable completion (the same rule gates a fast-forward at publication).
+                    if (-not $runTests) { $taskGates = @(Select-QueueCheckRunGates -Gates $taskGates); $selectionLines = @() }
+                    # Once the worktree holds a merge with upstream, the checks compare with that upstream (a snapshot of
+                    # the task's own base would count everything upstream changed as this task's).
+                    $activeBaseline = if ($null -ne $loop.checkBaseline) { $loop.checkBaseline } else { $checkBaseline }
+                    if ($null -ne $activeBaseline) { $taskGates = @(Set-QueueCheckBaseline -Gates $taskGates -Baseline $activeBaseline) }
                     # The same tree gives the same gate results: a round that changed no file (or a
                     # review round answered without edits) reuses the last run instead of paying for the
                     # gates again. Only a changed file buys a new run.
@@ -1203,6 +1224,7 @@ function Invoke-QueueTask {
                             $gateResults[$gateName] = $outcome
                             $kind = Get-QueueGateKind -Outcome $outcome
                             if ($outcome.Passed -and $null -ne $outcome.PSObject.Properties['Reused']) { $gateLines += ('{0}: passed ({1})' -f $gateName, $outcome.Detail); Write-Host ("Host gate {0}: {1} {2}" -f $index, $gateName, $outcome.Detail) }
+                            elseif ($outcome.Passed -and $null -ne $outcome.PSObject.Properties['IsCheck']) { $gateLines += ('{0}: passed ({1})' -f $gateName, (([string]$outcome.Detail -split "`r?`n")[0])) }
                             elseif ($outcome.Passed) { $gateLines += ('{0}: passed' -f $gateName) }
                             elseif ($kind -ne 'failed') { $gateLines += ('{0}: FAILED ({1})' -f $gateName, $kind) }
                             else { $gateLines += ('{0}: FAILED' -f $gateName) }
@@ -1226,15 +1248,22 @@ function Invoke-QueueTask {
                         # launched or isolated). stall: a timeout the worker did not move (an unchanged tree,
                         # or the same stall again): not called a machine problem until shown (agent:blocked,
                         # for a decision), and no blind fix round that would only buy an identical run.
-                        $class = switch ($gateClass) { 'infra' { 'agent:infra-blocked' } 'stall' { 'agent:blocked' } default { 'agent:source-failed' } }
+                        $class = switch ($gateClass) { 'infra' { 'agent:infra-blocked' } 'stall' { 'agent:blocked' } 'policy' { 'agent:blocked' } default { 'agent:source-failed' } }
                         $detail = (Format-QueueGateDiagnosis -Outcome $outcome -Class $gateClass -Unchanged:$unchanged) + "`n`n" + [string]$outcome.Detail
                         & $postStep (Format-QueueGateStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Lines $gateLines -FailureDetail $detail -Reused:$unchanged)
                         $failedGate = $gateName
+                        # A project check may send the worker back at most $checkLimit times in this run, counting
+                        # completion and integration together: the stricter of its MaxAttempts and the task's own
+                        # fix-round limit. Then the failure goes to its coded park, never to judgment.
+                        $isCheckFailure = $null -ne $outcome.PSObject.Properties['IsCheck']
+                        $checkSpent = $isCheckFailure -and $gateClass -eq 'source' -and $loop.checkFixes -ge $checkLimit
                         $failure = [pscustomobject]@{
-                            Fix = $(if ($gateClass -in @('infra', 'stall')) { '' } else { New-QueueFixBrief -Kind gates -IssueNumber $IssueNumber -Detail $detail -Round ($loop.fixes + 1) -MaxRounds $MaxFixRounds })
+                            CheckGate = $isCheckFailure
+                            Fix = $(if ($gateClass -in @('infra', 'stall', 'policy') -or $checkSpent) { '' } else { New-QueueFixBrief -Kind gates -IssueNumber $IssueNumber -Detail $detail -Round ($loop.fixes + 1) -MaxRounds $MaxFixRounds })
                             Type = 'gate-failed'; Summary = "Host gate '$gateName' failed ($kind, $gateClass) after the worker said completed."; Details = $detail
-                            Signature = "gate:${gateName}:" + $(if ($outcome.Missing) { 'missing' } elseif ($gateClass -in @('infra', 'stall')) { "${gateClass}:$kind" } elseif ($kind -ne 'failed') { $kind } else { 'failed' })
-                            Allowed = $(if ($gateClass -eq 'infra') { @('park_ready', 'park_blocked', 'file_infra_issue', 'escalate_repair') }
+                            Signature = "gate:${gateName}:" + $(if ($outcome.Missing) { 'missing' } elseif ($gateClass -in @('infra', 'stall', 'policy')) { "${gateClass}:$kind" } elseif ($kind -ne 'failed') { $kind } else { 'failed' })
+                            Allowed = $(if ($checkSpent -or $gateClass -eq 'policy') { @() }
+                                elseif ($gateClass -eq 'infra') { @('park_ready', 'park_blocked', 'file_infra_issue', 'escalate_repair') }
                                 elseif ($gateClass -eq 'stall') { @('rerun_fresh', 'park_ready', 'park_blocked', 'file_infra_issue', 'escalate_repair') }
                                 else { @('resume_worker', 'rerun_fresh', 'rerun_other_runtime', 'park_ready', 'park_blocked', 'file_infra_issue', 'escalate_repair') })
                             Default = {
@@ -1526,13 +1555,30 @@ function Invoke-QueueTask {
                 $publishNote = ''
                 if ($sha -and -not $NoPublish) {
                     & $phase 'publish' @{}
+                    $taskCommit = $sha
+                    # The worktree now holds a merge with the fetched upstream: the project checks compare with that upstream.
+                    $setMergedBaseline = {
+                        if ($checkGates.Count -eq 0) { return }
+                        try {
+                            $mergedUpstream = ([string](Invoke-QueueGitChecked -RepoRoot $work -Arguments @('rev-parse', '--verify', "origin/$target"))).Trim()
+                            if ($mergedUpstream) { $loop.checkBaseline = New-QueueCheckBaseline -Mode base -Base $mergedUpstream -Note 'the worktree holds a merge with upstream' }
+                        }
+                        catch { Write-Warning "Could not move the project-check baseline to upstream: $($_.Exception.Message)" }
+                    }
                     $verifyPublication = {
                         param($upstream, $candidate)
                         $i = 0
                         # The task's own contribution on top of the new upstream decides, as above.
-                        $publishGates = @($Config.Gates)
+                        $publishGates = @(Get-QueueAllGatesOrdered -Config $Config)
                         try { $publishGates = @((Select-QueueGates -Config $Config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $work -Base $upstream -Head $candidate)).Gates) }
                         catch { Write-Warning "Could not list the integrated change; running every gate: $($_.Exception.Message)" }
+                        # The task's own commit, fast-forwarded as it is (nothing merged), was gated before it was
+                        # committed, or run_tests asked for no gates: only the project checks judge it again, against
+                        # the upstream it lands on. An integrated candidate runs every selected gate, checks included.
+                        # run_tests: false keeps that filter after an earlier publication failure too: without tests there is nothing
+                        # else to run again.
+                        $publishGates = @(Select-QueuePublicationGates -Gates $publishGates -HasCheckGates ($checkGates.Count -gt 0) -IsTaskCommit ($candidate -eq $taskCommit) -AfterPublicationFailure ($null -ne $loop.publicationGate) -RunTests ([bool]$runTests))
+                        $publishGates = @(Set-QueueCheckBaseline -Gates $publishGates -Baseline (New-QueueCheckBaseline -Mode base -Base $upstream))
                         # an upstream that moved only queue tooling or docs leaves a game gate's input
                         # as the task's own gated tree, so its pass is reused instead of run again.
                         $candidateTree = ''
@@ -1580,7 +1626,7 @@ function Invoke-QueueTask {
                     # After a publication gate failed in this run, every later candidate is gated again,
                     # even one that is not a new merge: the task's own commit is no longer proof enough.
                     $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication `
-                        -VerifiedSha $(if ($null -ne $loop.publicationGate) { '' } else { $sha }) -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ })
+                        -VerifiedSha $(if ($null -ne $loop.publicationGate) { '' } else { $sha }) -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0)
                     if (-not $published.Ok) {
                         $recoveryBranch = $published.Recovery
                         if (-not $recoveryBranch) { throw "Publication failed before preservation: $($published.Reason)" }
@@ -1591,14 +1637,16 @@ function Invoke-QueueTask {
                             $null = Invoke-QueueGit -RepoRoot $work -Arguments @('fetch', 'origin', $target)
                             $merge = Invoke-QueueGit -RepoRoot $work -Arguments @('merge', '--no-edit', "origin/$target")
                             if ($merge.ExitCode -eq 0) {
+                                & $setMergedBaseline
                                 & $notes 'publication conflict cleared by a plain merge; publishing again'
                                 $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication -VerifiedSha '' `
-                                    -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ })
+                                    -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0)
                                 if ($published.Ok) { $recoveryBranch = '' }
                                 elseif ($published.Recovery) { $recoveryBranch = $published.Recovery }
                             }
                             else {
                                 $conflictFiles = @(([string](Invoke-QueueGit -RepoRoot $work -Arguments @('diff', '--name-only', '--diff-filter=U')).Output) -split "`r?`n" | Where-Object { $_.Trim() })
+                                if ($conflictFiles.Count -gt 0) { & $setMergedBaseline }
                                 # The merge stays in progress (MERGE_HEAD), so the host's commit after the fix
                                 # round concludes it with both parents; never reset here, that drops the merge.
                                 if ($conflictFiles.Count -eq 0) { $null = Invoke-QueueGit -RepoRoot $work -Arguments @('merge', '--abort') }
@@ -1611,7 +1659,7 @@ function Invoke-QueueTask {
                         # A gate on the integrated candidate failed: its class decides, as for a gate in the
                         # worker's own round (README.md, "Gate classes at publication").
                         $publishRoute = Get-QueuePublicationFailureRoute -Published $published
-                        $gateFailure = if ($publishRoute -in @('source-gate', 'infra-gate', 'proof-gate')) { $published.GateFailure } else { $null }
+                        $gateFailure = if ($publishRoute -in @('source-gate', 'infra-gate', 'proof-gate', 'policy-gate')) { $published.GateFailure } else { $null }
                         $gateHead = ''
                         $gateQuote = ''
                         if ($null -ne $gateFailure) {
@@ -1627,22 +1675,30 @@ function Invoke-QueueTask {
                             $null = Invoke-QueueGit -RepoRoot $work -Arguments @('fetch', 'origin', $target)
                             $merge = Invoke-QueueGit -RepoRoot $work -Arguments @('merge', '--no-edit', "origin/$target")
                             if ($merge.ExitCode -ne 0) { $null = Invoke-QueueGit -RepoRoot $work -Arguments @('merge', '--abort') }
+                            else { & $setMergedBaseline }
                             & $notes ("publication gate '{0}' failed on the integrated candidate ({1}, source); fix round with its output" -f $gateFailure.Gate, $gateFailure.Kind)
                         }
+                        # A project check that already sent the worker back its allowed number of times (counting the
+                        # completion rounds) is not sent back again: it goes to the coded park.
+                        $pubCheck = $null -ne $gateFailure -and [bool]$gateFailure.Check
+                        $pubCheckSpent = $pubCheck -and $publishRoute -eq 'source-gate' -and $loop.checkFixes -ge $checkLimit
                         $failure = [pscustomobject]@{
+                            CheckGate = $pubCheck
                             Fix = $(if ($conflictFiles.Count -gt 0) { New-QueueFixBrief -Kind conflict -IssueNumber $IssueNumber -Files $conflictFiles -Round ($loop.fixes + 1) -MaxRounds $MaxFixRounds }
-                                elseif ($publishRoute -eq 'source-gate' -and $Worktree) {
+                                elseif ($publishRoute -eq 'source-gate' -and $Worktree -and -not $pubCheckSpent) {
+                                    $ranOn = if ($pubCheck -and [string]$gateFailure.Candidate -ceq $taskCommit) { "It ran on your commit as it lands on the current ``$target`` (upstream $($gateFailure.Upstream); nothing had to be merged, so your worktree is as you left it). " }
+                                    else { "It ran on your work merged with the current ``$target`` (upstream $($gateFailure.Upstream)); your worktree now holds that merge. " }
                                     New-QueueFixBrief -Kind gates -IssueNumber $IssueNumber -Round ($loop.fixes + 1) -MaxRounds $MaxFixRounds -Detail (
-                                        "$gateHead. It ran on your work merged with the current ``$target`` (upstream $($gateFailure.Upstream)); your worktree now holds that merge. " +
+                                        "$gateHead. $ranOn" +
                                         "Fix the cause in your change (for example, regenerate data your change makes stale), not the test.`n`n" + [string]$gateFailure.Detail)
                                 }
                                 else { '' })
                             Type = 'publication-failed'; Summary = $(if ($gateHead) { "$gateHead." } else { "Publication failed: $publishReason" })
                             Details = $(if ($null -ne $gateFailure) { [string]$gateFailure.Detail } else { ($conflictFiles -join "`n") })
-                            Signature = $(switch ($publishRoute) { 'source-gate' { "publish:gate:$($gateFailure.Gate):$($gateFailure.Kind)" } 'infra-gate' { "publish:gate:$($gateFailure.Gate):$($gateFailure.Class):$($gateFailure.Kind)" } 'proof-gate' { "publish:gate:$($gateFailure.Gate):proof:$($gateFailure.Kind)" } 'conflict' { 'publish:conflict' } default { 'publish:transport' } })
+                            Signature = $(switch ($publishRoute) { 'source-gate' { "publish:gate:$($gateFailure.Gate):$($gateFailure.Kind)" } 'infra-gate' { "publish:gate:$($gateFailure.Gate):$($gateFailure.Class):$($gateFailure.Kind)" } 'proof-gate' { "publish:gate:$($gateFailure.Gate):proof:$($gateFailure.Kind)" } 'policy-gate' { "publish:gate:$($gateFailure.Gate):policy:$($gateFailure.Kind)" } 'conflict' { 'publish:conflict' } default { 'publish:transport' } })
                             # Past the cross-run cap a source gate failure goes straight to its coded park
                             # (agent:blocked): no judgment may hand it back once more.
-                            Allowed = $(if ($conflictFiles.Count -gt 0 -or ($publishRoute -eq 'source-gate' -and $Worktree -and (Get-QueuePublicationGateRetryCount -Issue $issue) -lt 2)) { @('resume_worker', 'rerun_fresh', 'park_blocked', 'park_ready') } else { @() })
+                            Allowed = $(if ($conflictFiles.Count -gt 0 -or ($publishRoute -eq 'source-gate' -and $Worktree -and -not $pubCheckSpent -and (Get-QueuePublicationGateRetryCount -Issue $issue) -lt 2)) { @('resume_worker', 'rerun_fresh', 'park_blocked', 'park_ready') } else { @() })
                             Default = {
                                 # The commit stays on the local branch; park it on a recovery ref and step back.
                                 if ((Invoke-QueueGit -RepoRoot $work -Arguments @('rev-parse', '-q', '--verify', 'MERGE_HEAD')).ExitCode -eq 0) { $null = Invoke-QueueGit -RepoRoot $work -Arguments @('merge', '--abort') }
@@ -1651,6 +1707,14 @@ function Invoke-QueueTask {
                                 $pushed = Invoke-QueueGit -RepoRoot $work -Arguments @('push', 'origin', $recoveryBranch)
                                 if ($pushed.ExitCode -ne 0) { Write-Warning "Could not push $recoveryBranch (it is kept locally): $($pushed.Output)" }
 
+                                if ($pubCheckSpent) {
+                                    # The project check already sent the worker back its allowed number of times: no more
+                                    # automatic attempts (no agent:ready release); the owner decides.
+                                    $text = "<!-- $script:QueueMarkerPrefix-preserved branch=$recoveryBranch -->`n**${gateHead}; the fix-round limit for project checks is used ($($loop.checkFixes) of $checkLimit).**`n`n$gateQuote`n`nCandidate: ``$recoveryBranch``. Logs: ``$taskRoot``. Fix the cause or comment new instructions, then return the issue to ``agent:ready``."
+                                    Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $text
+                                    Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:source-failed') -Remove @('agent:running')
+                                    return [pscustomobject]@{ Outcome = 'blocked'; Reason = "$gateHead; project-check fix limit used" }
+                                }
                                 # Completed candidate is preserved and pushed above. A semantic conflict
                                 # is a routine integration task: give a fresh worker up to two more
                                 # chances to reconcile current main with the preserved feature, never
@@ -1692,6 +1756,13 @@ function Invoke-QueueTask {
                                     Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $text
                                     Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:blocked') -Remove @('agent:running')
                                     return [pscustomobject]@{ Outcome = 'blocked'; Reason = "$gateHead; automatic attempts exhausted" }
+                                }
+                                if ($publishRoute -eq 'policy-gate') {
+                                    $text = "<!-- $script:QueueMarkerPrefix-preserved branch=$recoveryBranch -->`n**${gateHead}: the task changed the project check's own policy.**`n`n" +
+                                        "``````text`n$([string]$gateFailure.Detail)`n```````n`nCandidate: ``$recoveryBranch``. Logs: ``$taskRoot``. Review the change to the check configuration (or the file it names) as its own task, then return the issue to ``agent:ready``."
+                                    Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $text
+                                    Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:blocked') -Remove @('agent:running')
+                                    return [pscustomobject]@{ Outcome = 'blocked'; Reason = "$gateHead" }
                                 }
                                 if ($publishRoute -eq 'proof-gate') {
                                     # The map proof on the integrated candidate found no proof, or a Live map
@@ -1735,6 +1806,7 @@ function Invoke-QueueTask {
             # ---- A fix round first, while the budget lasts.
             if ($failure.Fix -and $loop.fixes -lt $MaxFixRounds) {
                 $loop.fixes++
+                if ($null -ne $failure.PSObject.Properties['CheckGate'] -and $failure.CheckGate) { $loop.checkFixes++ }
                 & $notes ("fix round {0}/{1} after {2}" -f $loop.fixes, $MaxFixRounds, $failure.Type)
                 & $prepareRound $failure.Fix $false
                 continue
@@ -1757,8 +1829,8 @@ function Invoke-QueueTask {
             $action = [string]$decision.action
             $done = { param($o) Complete-QueueEvent -StateRoot $stateRoot -Id $loop.event -Outcome $o }
             switch ($action) {
-                'resume_worker' { & $prepareRound (New-QueueFixBrief -Kind judgment -IssueNumber $IssueNumber -Detail ([string]$decision.brief)) $false; & $done 'worker resumed'; $loop.judged++; continue }
-                'rerun_fresh' { & $prepareRound (New-QueueFixBrief -Kind judgment -IssueNumber $IssueNumber -Detail ([string]$decision.brief)) $true; & $done 'fresh worker session'; $loop.judged++; continue }
+                'resume_worker' { & $prepareRound (New-QueueFixBrief -Kind judgment -IssueNumber $IssueNumber -Detail ([string]$decision.brief)) $false; & $done 'worker resumed'; $loop.judged++; if ($null -ne $failure.PSObject.Properties['CheckGate'] -and $failure.CheckGate) { $loop.checkFixes++ }; continue }
+                'rerun_fresh' { & $prepareRound (New-QueueFixBrief -Kind judgment -IssueNumber $IssueNumber -Detail ([string]$decision.brief)) $true; & $done 'fresh worker session'; $loop.judged++; if ($null -ne $failure.PSObject.Properties['CheckGate'] -and $failure.CheckGate) { $loop.checkFixes++ }; continue }
                 'rerun_other_runtime' {
                     $wanted = [string]$decision.runtime
                     $other = $null
@@ -1772,7 +1844,7 @@ function Invoke-QueueTask {
                     & $phase 'agent' @{ account = $account.Key }
                     $loop.session = ''
                     & $prepareRound (New-QueueFixBrief -Kind judgment -IssueNumber $IssueNumber -Detail ([string]$decision.brief)) $true
-                    & $done "rerun on $($account.Key)"; $loop.judged++; continue
+                    & $done "rerun on $($account.Key)"; $loop.judged++; if ($null -ne $failure.PSObject.Properties['CheckGate'] -and $failure.CheckGate) { $loop.checkFixes++ }; continue
                 }
                 'park_ready' {
                     & $done 'parked ready'

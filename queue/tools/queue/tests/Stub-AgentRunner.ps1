@@ -126,6 +126,30 @@ switch ([IO.Path]::GetFileName($SchemaPath)) {
         if ($step -ne 'noop') {
             [IO.File]::AppendAllText((Join-Path $RepoRoot "stub-$issue.txt"), "stub work$(if ($ResumeSession) { " (resumed $ResumeSession)" })`n", $utf8)
         }
+        # Project-check scenarios (tests\Test-CheckGates.ps1): 'violate' adds a file whose line the stub check
+        # runner reports, 'clean' removes it again, and the commit- steps make the worker commit its own work
+        # (a clean tree at completion, so only the publication gate can judge it).
+        # 'commit-fix' removes it and commits; 'advance' lands another task's commit on the remote target meanwhile (its
+        # file holds a VIOLATION of its own: debt the project check must not charge to this task); 'edit-config' and
+        # 'edit-provider' change the check's own policy (.afkmode/config.yml, a file that configuration names), uncommitted,
+        # and 'commit-edit-config' commits that change.
+        if ($step -in @('violate', 'commit-violate', 'advance-commit-violate')) { [IO.File]::AppendAllText((Join-Path $RepoRoot "viol-$issue.txt"), "VIOLATION $issue`n", $utf8) }
+        if ($step -in @('clean', 'commit-fix')) { Remove-Item -LiteralPath (Join-Path $RepoRoot "viol-$issue.txt") -ErrorAction SilentlyContinue }
+        if ($step -in @('edit-config', 'commit-edit-config')) { [IO.File]::AppendAllText((Join-Path $RepoRoot '.afkmode\config.yml'), "# edited by #$issue`n", $utf8) }
+        if ($step -eq 'edit-provider') { [IO.File]::AppendAllText((Join-Path $RepoRoot 'tools\run_engine.py'), "# edited by #$issue`n", $utf8) }
+        if ($step -in @('commit-violate', 'commit-clean', 'commit-fix', 'commit-edit-config', 'advance-commit-violate')) {
+            $null = & git -C $RepoRoot add -A
+            $null = & git -C $RepoRoot commit -q -m "Stub commit for #$issue"
+        }
+        if ($step -in @('advance', 'advance-commit-violate')) {
+            $remoteUrl = ([string](& git -C $RepoRoot remote get-url origin)).Trim()
+            $other = Join-Path $RepoRoot (".agent-scratch\upstream-$issue-" + [guid]::NewGuid().ToString('N').Substring(0, 6))
+            $null = & git clone -q -b main $remoteUrl $other
+            [IO.File]::WriteAllText((Join-Path $other "upstream-$issue.txt"), "VIOLATION that another task landed`n", $utf8)
+            $null = & git -C $other add -A
+            $null = & git -C $other -c user.name=Other -c user.email=other@example.invalid -c commit.gpgsign=false commit -q -m "Another task landed (during #$issue)"
+            $null = & git -C $other push -q origin HEAD:main
+        }
         # STUB_PROOF_EDIT: a proof-relevant edit, then an immediate completed result; the host's
         # map proof runs after the worker has returned.
         if ($packet -match 'STUB_PROOF_EDIT') {

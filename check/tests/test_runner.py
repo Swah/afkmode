@@ -258,3 +258,18 @@ def test_afkmode_command_discovers_check(project, capsys):
 def test_invalid_config_is_reported(project, capsys):
     project.configure([{"name": "x"}])
     assert cli.main(["list", "--project", str(project.root)]) == 2
+
+
+def test_forget_deletes_one_session(project, capsys):
+    project.configure([project.spec("tokens", "token")])
+    root = str(project.root)
+    from afkmode_check import state
+    assert cli.main(["snapshot", "--session", "s7", "--project", root]) == 0
+    assert cli.main(["snapshot", "--session", "s8", "--project", root]) == 0
+    capsys.readouterr()
+    assert cli.main(["forget", "--session", "s7", "--project", root]) == 0
+    assert json.loads(capsys.readouterr().out)["existed"] is True
+    assert not state.session_dir(project.root, "s7").exists() and state.session_dir(project.root, "s8").is_dir()
+    assert cli.main(["forget", "--session", "s7", "--project", root]) == 0
+    assert json.loads(capsys.readouterr().out)["existed"] is False
+    assert cli.main(["run", "--session", "s7", "--json", "--project", root]) == 2

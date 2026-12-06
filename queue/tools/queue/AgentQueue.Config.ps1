@@ -238,6 +238,54 @@ function Test-QueueSettings {
             throw ("queue.{0} is the absolute path {1}, inside the project. Write it relative to the project root without a leading ./ (for example tools/check.py): a task runs it from its own worktree, not from the main checkout." -f $pair[0], $text)
         }
     }
+    # A project check (Kind: check) is a gate whose command the engine builds (AgentQueue.Checks.ps1).
+    $checkKnown = @('Name', 'Kind', 'Command', 'TimeoutMinutes', 'SnapshotTimeoutSeconds', 'MaxAttempts', 'Requires', 'ProtectedPaths')
+    $allGates = @($(if ($Section.ContainsKey('Gates')) { $Section['Gates'] }))
+    $checkGateCount = 0
+    foreach ($gate in $allGates) {
+        if ($gate -isnot [hashtable] -or -not $gate.ContainsKey('Kind')) { continue }
+        $checkGateCount++
+        $label = "queue.Gates.$($gate['Name'])"
+        if ([string]$gate['Kind'] -cne 'check') { throw "$label.Kind must be 'check' (a project check run by afkmode) or left out, not '$($gate['Kind'])'." }
+        if ([string]::IsNullOrWhiteSpace([string]$gate['Name'])) { throw 'A Kind: check gate needs a Name.' }
+        if ($checkGateCount -gt 1) { throw "queue.Gates has more than one Kind: check gate. One project check judges a task (its baseline is taken once); put every check in the project's afkmode configuration." }
+        if ($gate.ContainsKey('Arguments') -and @($gate['Arguments']).Count -gt 0) { throw "$label takes no Arguments: the engine builds the check command (afkmode check run with the task's baseline)." }
+        foreach ($refused in 'Scope', 'AbortPattern') {
+            if ($gate.ContainsKey($refused)) { throw "$label.$refused does not apply to a Kind: check gate: a project check judges every publishable completion, and its result is not read with a pattern." }
+        }
+        if ($gate.ContainsKey('Command') -and -not [string]::IsNullOrWhiteSpace([string]$gate['Command'])) {
+            $command = [string]$gate['Command']
+            if ([IO.Path]::GetFileName($command) -notmatch '^afkmode(\.exe|\.ps1)?$') {
+                throw "$label.Command must be afkmode (a name on PATH, or an absolute path to afkmode.exe or afkmode.ps1), or left out: a project check runs the afkmode check runner."
+            }
+            if (-not [IO.Path]::IsPathRooted($command) -and $command -match '[\\/]') {
+                throw "$label.Command '$command' is a relative path, which would resolve inside the task's tree. Use a name on PATH or an absolute path."
+            }
+        }
+        foreach ($numeric in @(@('TimeoutMinutes', $false), @('SnapshotTimeoutSeconds', $false), @('MaxAttempts', $true))) {
+            if (-not $gate.ContainsKey($numeric[0]) -or $null -eq $gate[$numeric[0]] -or "$($gate[$numeric[0]])" -eq '') { continue }
+            $number = 0.0
+            if (-not [double]::TryParse([string]$gate[$numeric[0]], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -or $number -lt 0 -or ($number -eq 0 -and -not $numeric[1])) {
+                throw "$label.$($numeric[0]) must be a $(if ($numeric[1]) { 'number of 0 or more' } else { 'positive number' }), not '$($gate[$numeric[0]])'."
+            }
+        }
+        if ($gate.ContainsKey('ProtectedPaths')) {
+            foreach ($protected in @($gate['ProtectedPaths'])) {
+                $text = ([string]$protected).Trim()
+                if (-not $text -or [IO.Path]::IsPathRooted($text) -or $text -match '^[A-Za-z]:' -or @($text -split '[\\/]') -contains '..') {
+                    throw "$label.ProtectedPaths entry '$protected' must be a path or glob relative to the project root, without '..'."
+                }
+            }
+        }
+        if ($gate.ContainsKey('Requires')) {
+            foreach ($required in @($gate['Requires'])) {
+                $match = @($allGates | Where-Object { $_ -is [hashtable] -and [string]$_['Name'] -ceq [string]$required })
+                if ($match.Count -eq 0) { throw "$label.Requires names '$required', which is not a gate in queue.Gates." }
+                if ($match[0].ContainsKey('Kind')) { throw "$label.Requires names '$required', which is a project check itself; require a build or import gate." }
+            }
+        }
+        foreach ($key in @($gate.Keys)) { if ($checkKnown -cnotcontains [string]$key) { Write-Warning "Unknown key $label.$key (the engine ignores it for a Kind: check gate)." } }
+    }
     if ($Section.ContainsKey('Repair') -and $Section['Repair'] -is [hashtable] -and $Section['Repair'].ContainsKey('EngineIssueDetail') -and @('structured', 'full') -cnotcontains [string]$Section['Repair']['EngineIssueDetail']) {
         throw "queue.Repair.EngineIssueDetail must be 'structured' (the default) or 'full', not '$($Section['Repair']['EngineIssueDetail'])'."
     }

@@ -154,6 +154,8 @@ def load(project_root: str | os.PathLike | None = None, *, profile: str | os.Pat
     if root is not None:
         apply("project", root / ".afkmode" / "config.yml", root)
     apply("machine", paths.config_dir() / "machine.yml", None)
-    if root is not None:
+    # AFKMODE_IGNORE_PROJECT_LOCAL=1 skips the git-ignored project layer: a host that must not take a worktree's
+    # own settings (the queue's check gates) sets it, and machine.yml still applies.
+    if root is not None and os.environ.get("AFKMODE_IGNORE_PROJECT_LOCAL", "").strip() not in ("1", "true", "yes"):
         apply("project-local", root / ".afkmode" / "local.yml", root)
     return ResolvedConfig(data=data, sources=sources, project_root=root)
