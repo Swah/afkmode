@@ -26,9 +26,23 @@ jobs:
           python -m pytest tools -q
       - name: Scan commits in the pull request
         if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OWNER: ${{ github.repository_owner }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
-          git fetch origin ${{ github.base_ref }}
-          python tools/privacy_scan.py --commits origin/${{ github.base_ref }}..${{ github.event.pull_request.head.sha }}
+          git fetch origin "$BASE_REF"
+          python tools/privacy_scan.py --commits "origin/${BASE_REF}..${HEAD_SHA}" --require-login "${OWNER},${PR_AUTHOR}"
+      - name: Scan commits pushed to main
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          OWNER: ${{ github.repository_owner }}
+        run: python tools/privacy_scan.py --commits "${BEFORE_SHA}..${HEAD_SHA}" --require-login "$OWNER"
 
   gitleaks:
     runs-on: ubuntu-latest
@@ -79,9 +93,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed
+        env:
+          PRIVACY: ${{ needs.privacy.result }}
+          GITLEAKS: ${{ needs.gitleaks.result }}
+          COMPONENTS: ${{ needs.components.result }}
         run: |
-          echo "privacy=${{ needs.privacy.result }} gitleaks=${{ needs.gitleaks.result }} components=${{ needs.components.result }}"
-          test "${{ needs.privacy.result }}" = success
-          test "${{ needs.gitleaks.result }}" = success
-          test "${{ needs.components.result }}" = success
+          echo "privacy=$PRIVACY gitleaks=$GITLEAKS components=$COMPONENTS"
+          test "$PRIVACY" = success
+          test "$GITLEAKS" = success
+          test "$COMPONENTS" = success
           echo ok
