@@ -1,4 +1,8 @@
-"""Project registry: ``projects:`` in the profile maps names to checkout paths."""
+"""Project registry: ``projects:`` maps names to checkout paths.
+
+Read from the user profile, then the per-user ``machine.yml`` (checkout paths are usually
+machine-specific, so they belong there); machine entries win.
+"""
 from __future__ import annotations
 
 import os
@@ -22,10 +26,13 @@ def normalize(path: str | os.PathLike) -> str:
 
 
 def registry(profile: str | os.PathLike | None = None) -> dict[str, Path]:
-    projects = config.load_profile(profile).get("projects") or {}
-    if not isinstance(projects, dict):
-        raise config.ConfigError("profile 'projects' must map names to paths")
-    return {str(name): Path(str(path)) for name, path in projects.items()}
+    merged: dict[str, Path] = {}
+    for layer, data in (("profile", config.load_profile(profile)), ("machine", config.load_machine())):
+        projects = data.get("projects") or {}
+        if not isinstance(projects, dict):
+            raise config.ConfigError(f"{layer} 'projects' must map names to paths")
+        merged.update({str(name): Path(str(path)) for name, path in projects.items()})
+    return merged
 
 
 def git_toplevel(cwd: str | os.PathLike) -> Path | None:
