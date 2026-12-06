@@ -1,0 +1,118 @@
+# Review a Point and Talk session
+
+Turn a recorded session, where someone pointed at things on screen and talked about them, into a clear list of findings. On explicit request, file them as issues with the visual evidence they need. The recording and transcript come from Point and Talk (`afkmode talk`). This procedure decides which moments are worth looking at. Nothing pre-extracts screenshots.
+
+Every rule of the workflow is in this file. A project may add its own facts (where reports go, the issue form, labels, what is out of scope) in an adapter file, described below.
+
+## Find the session, the project and its adapter
+
+1. **Session.** Use the id or path the user or the prompt gives. Otherwise run `afkmode talk latest --project <name>` for the project you were started in, or `afkmode talk list`. `afkmode talk show <id>` prints its metadata.
+2. **Project.** `session.json` → `project` holds the name, checkout path, branch and commit captured at recording time. Work in that checkout (or the project you were started in, if it is the same one). A session whose project is `General` belongs to no project: report only, do not search code or issues.
+3. **Adapter.** If the prompt names an adapter file, read it fully before anything else. Otherwise run `afkmode config --section talk --json` in the project and look at `review.adapter`. An adapter holds only project bindings: where the summary and evidence go, code areas and documents to read first, issue form, repository, labels and anything out of scope. Where the adapter and this file disagree about how to work, this file wins. Where they disagree about a project fact, the adapter wins. Without an adapter, ask the user for those facts, or stay in review-only mode and keep reports in the session folder.
+
+## Modes
+
+- **Review only (default).** Report findings in the conversation, and write only the summary file and evidence the adapter names (§5) besides the session's `frames/` folder.
+- **Create issues.** Only when the user asks for it in this conversation. Show the proposed issues first (titles, labels, and which images would be published). Publish evidence and create issues only after the user approves that list. Approval for one batch does not carry over to the next session.
+
+## Tools
+
+Every command is `afkmode talk <command>`.
+
+| Need | Command |
+|---|---|
+| Find the session | `latest --project <name>`, `list --project <name>`, or a path or id the user gives |
+| Status, metadata | `show <id>` |
+| Missing transcript | `process <id>` (`--force` redoes one, `--language <code>` forces a language) |
+| One or more exact frames | `frames <id> -t 01:12.4 -t 01:13.0` |
+| Look around a remark | `sheet <id> --around 01:12.4 --before 4 --after 2 --count 9` |
+| Dense sequence (animation, flicker) | `range <id> --from 01:10 --to 01:12 --fps 10` |
+| One-frame flicker, popping, jumping icons | `glitches <id> --from 07:00 --to 07:20 --crop <area>`: scans every frame and saves before/glitch/after strips of the strongest hits |
+| Short clip for a human | `clip <id> --from 01:10 --to 01:16` |
+| Where the cursor was, and clicks | `mouse <id> -t 06:45.5 [--window 3]`, or `--from 06:40 --to 06:55` for the path and every click in a range |
+| Ring the logged cursor on images | add `--mark-cursor` to frames, sheet or range |
+| Keep unrelated desktop content out | add `--crop W:H:X:Y` to frames, sheet, range, glitches or mouse |
+
+Every command prints JSON with the path of each image and the `actual` timestamp of the decoded frame. Open the images with your file or image reading tool. Times in `transcript.md` (`[mm:ss.s]`) and `transcript.json` (seconds) share the recording's timeline, so they paste straight into these commands.
+
+**Cursor log.** Sessions recorded with the cursor log have a `mouse.csv`, and `session.json` → `recording.mouse` describes it (origin, monitors, any `warning`). `afkmode talk mouse` already converts the log to the recording's timeline, and to video pixels or, with `--crop`, crop pixels. Older and imported sessions have no log. The pointer is still drawn in their video (`draw_mouse`), so read its position from the frames instead. If `recording.mouse.warning` says the origin may be wrong, check one logged position against the pointer drawn in a frame before relying on the rest.
+
+**Game events and artifacts.** If the project reports events, the session has `events.jsonl`: one JSON object per line, filtered to the recording, each with `offset_s` (seconds since the recording started) and, when known, `video_s` (the same moment on the transcript's timeline, so it pastes into `frames` and `sheet`). `session.json` → `events` describes it. `session.json` → `extra` holds metadata the project's plugin added at the start (build, scene, seed...), and `artifacts/` holds files it collected at the end (logs, saves). Use them to explain what the recording shows, and to reproduce it. They are facts about the application, not about what the narrator meant.
+
+## 1. Load the session
+
+1. Resolve the session. Check that `status.json` says `done`. If it says `recording`, stop. If it says `recorded`, `imported`, `interrupted` or `failed`, run `process` and report any error.
+2. Read `session.json`: project, branch, commit, whether the working tree was dirty, build and duration. Missing values stay unknown. Do not fill them from the current checkout. Note whether the identity was captured at import rather than at recording start.
+3. Read the **whole** `transcript.md` before judging any part of it. Use `transcript.json` for word times and `avg_logprob` when wording or timing matters. Lines marked `(?)` are low-confidence speech: quote them as uncertain.
+
+## 2. Understand the feedback
+
+Work from the whole transcript:
+
+- Split it into distinct pieces of feedback. One remark can hold two issues, and three remarks can describe one.
+- Recognise natural markers without requiring them: "bug here", "screenshot this", "that's weird", "design idea", "note to self", "ignore that", "never mind", "actually it works". A later retraction or correction overrides the earlier remark. Report contradictions instead of resolving them by guesswork.
+- Classify each item as a **bug** (something is broken), **polish** (it works, but is rough), a **design proposal**, or an **open question**. Every item about something remotely visual gets at least one image, even if the user only said it or it is a design idea. Show the element, area or moment it is about. Only an item with nothing on screen to show (a number, a rule) goes without, and the report says why.
+- Note any priority the user expressed ("this one's important", "minor").
+- People react late. The event usually happened 1 to 5 seconds before the remark, and sometimes earlier ("the animation a few seconds ago...").
+- **Pointing remarks.** The narrator may point ("right here", "where the cursor is", "this one", or the equivalent in another language), or say a click did nothing. Look up the cursor with `mouse` from the start of the remark and through it. A cursor that rests in one place while they speak marks the spot. Clicks in the window show what was clicked and whether anything answered. Do the same for any remark about one specific thing on screen, even without a pointing word.
+
+## 3. Gather visual evidence, only where it helps
+
+For each item that depends on what was on screen:
+
+1. Start with a contact sheet around the remark (`--before 4 --after 2`, 9 frames). Read it, then narrow it down. Pull exact native-resolution frames of the moment you need, a before/after pair, or a dense `range` for motion.
+2. Stop when the evidence settles the question. Typically that is 1 to 3 images per issue.
+3. Keep **observed** and **inferred** apart. A single frame shows a state, not a behaviour over time. Claim timing, animation or "it did not update" only when frames at adequate density before and after show it. Say what the frames do not show.
+4. **Flicker and one-frame defects** are almost never caught by sampled frames. When the user mentions flicker, popping, jumping or z-fighting, run `glitches` over the remark's window (up to 2 minutes, cropped to the relevant area) and read the strips. A hit is a candidate: confirm it on the strip before claiming it.
+5. Find the relevant area once (`frames` at any time, then crop out the window title bar and taskbar) and crop every image you keep to it. If the recording contains other windows, notifications or personal content, crop or choose other frames. Never publish such content.
+6. **Use the cursor to aim.** For a pointing remark, take the frames at the cursor's resting time with `--mark-cursor`. Narrow a `glitches` scan or a `range` to a small crop around that position; it catches defects a whole-screen scan misses. Report the position in cropped-area pixels with its time, as the *presumed* spot. The cursor shows where the narrator pointed, which is not proof of a defect. Even when the frames don't show the defect, the finding carries the ringed frame and the position, so the implementer knows exactly where to look.
+
+## 4. Investigate before proposing
+
+- Read the adapter's documents for the systems involved, and the relevant code at the **recorded commit**. Use `git show <commit>:<path>` when the checkout has moved on, and say if the working tree was dirty at recording time.
+- Search existing issues (`gh issue list --repo <owner/name> --search "<terms>" --state all`) and the project's queue, when the adapter names a repository. Merge an item into an existing issue, or link it there, instead of filing a duplicate.
+- Consolidate related remarks. Separate items whose fixes are independent.
+- Form a hypothesis about the cause only from code you have read, and label it as a hypothesis.
+
+## 5. Report
+
+**Always write a summary file**, even in review-only mode, at the location the adapter names (or in the session folder when there is no adapter). It is the lasting record of the session, and is separate from any issues. It contains:
+
+- the session header: build and commit, working-tree state, viewport, input, players, duration and session id;
+- **what went well and was liked**, quoted with timestamps, as specifically as the problems;
+- the findings with severity, basis (seen in frames, or said only) and times;
+- minor remarks not drafted, retracted or accepted remarks, and what could not be confirmed;
+- method notes, such as what the evidence could not show.
+
+Copy the evidence images you keep into the adapter's evidence folder (or `frames/` in the session folder), named after the finding ID, and link them from the summary. Save them as **JPG** (quality about 88) to keep repositories small. Use PNG only when exact pixels matter, for example a one-pixel seam.
+
+When the user asks for issue drafts, write them in the project's issue format in a drafts file next to the summary, with relative links to the evidence. Mark the drafts that need the owner's decision before they can be queued.
+
+For each item:
+
+- Type, title and priority (the user's own words, or your suggestion marked as such).
+- Source timestamps (`[mm:ss.s]`) and a short exact quote of what the user said.
+- Expected and actual behaviour, and steps to reproduce if they are known. Write "unknown" rather than inventing steps.
+- Session id, branch, commit and build.
+- Evidence: local image paths, each with what it shows and what it does not show.
+- For a remark about a spot: where the narrator pointed, as a cursor position in cropped-area pixels with its time, plus any clicks.
+- Matching game or application events from `events.jsonl`, with their `video_s` times, when there are any.
+- Code findings and hypotheses, labelled as such.
+- Acceptance criteria for bugs and polish. For design proposals and open questions, the decision needed.
+
+End with retracted or ignored remarks (so the user can check nothing was dropped wrongly), any duplicates of existing issues, and the evidence you could not get.
+
+## 6. Create issues (create-issues mode only)
+
+1. Use the adapter's issue conventions: template, labels, queue schema and target branch. Only file kinds of issue the project accepts.
+2. **Evidence.** Every visual issue shows its images in the issue itself. Use the route the adapter names. By default that is `afkmode talk publish-evidence <id> --repo <owner/name> <files...>` (files by full path, or by name inside the session's `frames/` folder). It commits the selected images, through the API, to the orphan branch `qa-evidence` of the same private repository, under `sessions/<id>/`. Nothing is committed to the code branches, and only people with repository access can see the images. It uses the stored `gh` login of the repository's owner, whichever account is active. It creates the branch if it is missing, verifies each upload, and prints the Markdown to embed. The user's approval of the issue list, which names the images, covers publishing them and creating that branch: do not ask again. Publish only the selected images, never whole recordings, and at most a short clip when motion matters. Respect any rule in the adapter that forbids publishing, and never publish to a public repository.
+3. Create the issue with `gh issue create --repo <owner/name> --title ... --body-file <file> --label ...`. In the body, include the timestamps, quote, session id, commit and build. Put a `## Reference images` section right after the summary that **embeds** every image with Markdown image syntax and a caption: `![caption](url)`. A plain link `[file](url)` does not show the picture, so it never counts as evidence.
+4. If `gh` cannot see the repository, run it with the owner's stored login for those commands only (`GH_TOKEN` from `gh auth token --user <owner>`), without switching accounts. Verify: `gh issue view <n> --repo <owner/name> --json body` must contain each URL, and the evidence location must answer (`gh api "repos/<owner/name>/contents/<path>?ref=<branch>"`).
+5. Only if publishing actually failed (quote the error) or the user declined it, create the issue without images. Write the session id, timestamps and local frame paths into it, and say plainly that the evidence was **not published**. Never write a URL you did not get back from a verified upload.
+
+## Calling the procedure
+
+- **Automatically:** with `talk.auto_review` on, a hotkey recording opens an interactive review when its transcript is ready (`afkmode talk review`).
+- **By hand, in any project:** invoke the skill (`/point-and-talk-review`), or ask "review the latest Point and Talk session". The agent can also be pointed at this file directly.
+- Agents read only the transcript and the frames they choose. Never pass a whole video to a model. A cloud agent has no access to local recordings.
+- Install once per machine: `afkmode talk skill-path` prints this folder. Link or copy it into your agent's skills folder (for example `~/.claude/skills/point-and-talk-review`).

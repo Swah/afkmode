@@ -41,6 +41,8 @@ YAML for every file a person edits. Layers, later wins (mappings merge recursive
 
 `plugins:` in a project config lists entry points as `path/to/file.py:callable` (relative to the project root) or `module:callable`. `afkmode_core.plugins.load(project, group)` imports them; a plugin receives the resolved config and returns the extension it provides (a check, a QA hook, ...).
 
+**Point and Talk (`talk` group).** A talk plugin is a callable that receives the resolved config and returns an object (or a dict) with any of three optional hooks, each taking a `context` dict (`session_id`, `session_dir`, `project`, `project_root`, `config`, `started_at_unix`, and `ended_at_unix` at the end): `session_start(context) -> dict` adds metadata to `session.json` (build, scene, save slot, seed); `collect_events(context) -> iterable of dict` supplies timestamped game events; `session_end(context) -> list of paths` collects artifacts into the session folder. The recorder stores the session's start and end wall-clock times; events from `talk.events.file` (JSON lines, `t` in unix seconds or ISO 8601) and from `collect_events` are filtered to that window and written to `events.jsonl` with `offset_s` (from the recording start) and `video_s` (on the video's timeline). `talk.review.adapter` names a project file of extra review instructions. A failing plugin never fails a recording. See [point-and-talk/README.md](../point-and-talk/README.md).
+
 ## Check contract
 
 A **check** is any command that follows this contract, declared once in project config and run by the Stop hook, by queue gates and by `afkmode check run`:
