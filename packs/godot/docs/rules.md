@@ -23,6 +23,7 @@ Because the rule reads the whole project, removing a file can produce a finding 
 
 Each changed script is loaded with `--check-only --debug`. `--debug` is required: without it the engine prints no script warnings. Two further flags (`--ignore-error-breaks`, `--skip-breakpoints`) keep the debugger from waiting for input when a script has an error.
 
+- **Known limit: autoloads.** Each script is checked on its own with `--check-only`, which does not register the project's autoload singletons. A script that refers to an autoload by name gets a false `Identifier not found` error, and scripts that depend on it fail to compile in turn. In a project that uses autoloads, leave this rule off and run the project's own compile preflight (a scene or script that loads the game) as a check instead; the `resources` rule is unaffected.
 - Parse errors are blocking findings (`parser-error`), wherever they occur. A failed load with no recognisable diagnostic is reported at line 1 with the engine's last output lines.
 - Warnings are advisory (`parser-warning`, severity `warning`) and are kept only when they point at a new or edited line. Warnings on untouched lines are legacy, not the change's fault, so a project with a large warning backlog can still adopt the check without suppressing existing files wholesale. The engine's output carries the warning text but not its identifier, so the message is the subject.
 - Warnings never block. A benchmark of the engine's default warnings on a mid-sized project found the groups useful as review prompts but unreliable as gates:
