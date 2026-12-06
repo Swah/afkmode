@@ -87,9 +87,31 @@ jobs:
             }
           }
 
+  queue:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install core (the engine reads its settings through afkmode config)
+        run: python -m pip install ./core
+      - name: Queue engine, fast checks
+        shell: powershell
+        env:
+          # A two-core runner is slower than a workstation; the suites' own caps are 150 s and 320 s.
+          AGENT_QUEUE_TEST_CAP_SECONDS: "420"
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgentQueue.ps1
+      - name: Queue engine, Antigravity validation verbs
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgyValidation.ps1
+
   ci:
     if: always()
-    needs: [privacy, gitleaks, components]
+    needs: [privacy, gitleaks, components, queue]
     runs-on: ubuntu-latest
     steps:
       - name: All required jobs passed
@@ -97,9 +119,11 @@ jobs:
           PRIVACY: ${{ needs.privacy.result }}
           GITLEAKS: ${{ needs.gitleaks.result }}
           COMPONENTS: ${{ needs.components.result }}
+          QUEUE: ${{ needs.queue.result }}
         run: |
-          echo "privacy=$PRIVACY gitleaks=$GITLEAKS components=$COMPONENTS"
+          echo "privacy=$PRIVACY gitleaks=$GITLEAKS components=$COMPONENTS queue=$QUEUE"
           test "$PRIVACY" = success
           test "$GITLEAKS" = success
           test "$COMPONENTS" = success
+          test "$QUEUE" = success
           echo ok

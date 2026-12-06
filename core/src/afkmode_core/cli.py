@@ -78,8 +78,8 @@ def _cmd_install(args) -> int:
     tools = list(dict.fromkeys(args.tools))
     cmd = install_command(tools, args.source)
     if "queue" in tools:
-        print("queue is a PowerShell 7 module folder, not a Python package: use the 'queue/' folder of "
-              f"{REPO_URL} and set queue.engine in your profile to its location.")
+        print("queue is a PowerShell folder (Windows PowerShell 5.1 compatible), not a Python package: clone "
+              f"{REPO_URL} and set queue.Engine.Checkout to that clone in machine.yml (the machine layer).")
     if args.dry_run:
         print(" ".join(f'"{c}"' if " " in c else c for c in cmd))
         return 0

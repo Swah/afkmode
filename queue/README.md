@@ -1,0 +1,194 @@
+# queue: the agent task queue
+
+A local Windows watcher turns trusted `[agent-task]` issues of one GitHub repository into tested commits. It claims an issue, runs an agent CLI (Claude, Codex, Qwen) in an isolated git worktree, runs the project's gates on the result, and publishes atomically to the project's branch. Quota-aware account selection, time budgets, check-ins, judgment runs, fix rounds, decision verdicts, follow-up filing and crash recovery are part of the engine. Workers edit their own worktree; the host owns GitHub labels, git, gates, preservation and publication.
+
+The owner starts and stops the watcher. Agents prepare tasks, preview the queue and supervise it on request; they never start live workers on their own initiative.
+
+The engine is Windows PowerShell 5.1 compatible (the `.cmd` launchers start `powershell.exe`) and its new code also runs under PowerShell 7. Node.js is required for the worker guard hook, and Git and GitHub CLI 2.40 or newer for everything else.
+
+## What lives where
+
+| Here (the engine) | In each project or in the profile |
+|---|---|
+| `tools/queue`: the engine, base prompts, schemas, the worker guard, the engine's checks | `.afkmode/config.yml`: a `queue:` section with the project's identity, gates, path scopes and trusted authors |
+| `tools/accounts`: the account registry and usage readers | the profile (afkmode's private layer): `queue.Accounts`, `GitHubUser`, `Engine.Pin` |
+| `templates/`: a project's start and stop scripts, `Use-QueueEngine.ps1` and `QueueEngineShim.ps1` | optional `tools/queue/queue.hooks.ps1` (host-artifact and merge hooks) and `queue.prompt.md` |
+| `Launch-AgentQueue.ps1`, `Promote-AgentQueue.ps1` | issues and the git-ignored `.agent-run/` state |
+| `tests/fixtures/`: generic projects for the engine's own checks | |
+
+## Settings
+
+The engine reads no per-project settings file. `afkmode config --json --section queue --project <root>` merges the layers (defaults, the profile, the project's `.afkmode/config.yml`, `machine.yml`, `local.yml`). The engine starts from its own `tools/queue/queue.defaults.psd1` and merges the resolved section over it with the same rule afkmode uses: **mappings merge key by key, lists and scalars replace, and a null value (an empty YAML key) never overrides a default.** So `GeminiReview: { Enabled: true }` keeps the other `GeminiReview` defaults, and `Accounts` or `Gates` lists are replaced whole. Keys keep their PascalCase under `queue:`. A missing `afkmode` command, or a resolver error, stops the engine with a message: it never runs on guessed settings. A setting the engine requires and cannot find stops it with a message that names the key and the layer it belongs in: `Project` and `Gates` in the project's `.afkmode/config.yml`; `Accounts`, `GitHubUser` and `Engine.Pin` in the profile; `Engine.Checkout` in `machine.yml`.
+
+Order of precedence for what the engine sees:
+
+1. `AGENT_QUEUE_CONFIG`: a `.psd1` that replaces everything (the self-tests' disposable configs).
+2. A launcher's settings file. `Launch-AgentQueue.ps1` resolves the settings once, writes them to `<project>\.agent-run\engine\settings-<launcher pid>-<ticks>.json`, and exports the file (`AGENT_QUEUE_CONFIG_JSON`), the project root it is for (`AGENT_QUEUE_CONFIG_JSON_ROOT`) and a content hash. Every process of that watcher reads it, so they all see the settings the watcher started with. It is honoured only for that root, never for another project root passed to a tool, and it is deleted when the launcher exits (a file whose launcher died is removed by the next launcher).
+3. `afkmode config`, run once per process and project root and kept in memory. Nothing is written to disk. A process the launcher did not start (a shim, the supervisor, a script run by hand) therefore always sees the **current** settings, while the watcher keeps the settings it started with: restart the watcher to apply a change.
+
+The engine checks the settings when it resolves them and refuses to start on: a control character in any string (a double-quoted YAML string turns `"\t"`, `"\f"`, `"\b"` of a Windows path or regular expression into one), and an absolute path under the project root in `Gates.*.Command` or `Arguments`, `AgyVerbs.*.Tooling` or `Project.PromptFile` (write these relative to the project root, without a leading `./`, so each task resolves them in its own worktree). It warns about an unknown key under `Repair`, `GeminiReview`, `Judgment`, `FindingMatch`, `Resets`, `Engine`, `HeadroomFloor`, `InFlightCost` and `Patterns`.
+
+Notes on YAML: write Windows paths and regular expressions in **single quotes** (or with forward slashes); a double-quoted string interprets backslash escapes. `yes` and `no` read as booleans, `1` as a number, and a hex sha made of digits plus one `e` can read as a number, so quote `Pin`. A ` #` in an unquoted string starts a comment, so quote a regular expression that contains it. In the project and local layers, a string that starts with `./` or `../` is resolved to an absolute path against the project root by afkmode, and `~` and `${VAR}` are expanded in every layer; that also reaches a regular expression or an argument that happens to start that way. `examples/queue-project/.afkmode/config.yml` is a complete project.
+
+| Top-level key | Meaning |
+|---|---|
+| `Project` | `Name`, `EngineApi` (1), `MarkerPrefix` (lower-case words and dashes; prefixes the host's issue markers), `AgentEnvironment`, `GateEnvironment`, `HumanLaunchers`, `RefusedCommands`, `RefusedGateCommands`, `LinkedFolders`, `LaunchGuidance`, `AllowedPaths`, `PromptFile`, `PreflightHint`, `RepairScope`. An unknown key or another engine API stops the start. |
+| `Repository`, `DefaultBranch` | Opt-in binding (`AgentQueue.Binding.ps1`): every entry point refuses another repository, a checkout whose origin is not that repository or a root that is not the work tree root; only tasks for `DefaultBranch` are admitted. |
+| `GitHubUser`, `TrustedAuthors` | The `gh` login the queue acts as (its token is used for the queue's own processes only) and the issue authors it will admit. |
+| `Accounts` | Agent accounts in fallback order: `Provider` (`claude`, `codex`, `qwen`), `Name`, `Home`, and optionally `Disabled` (kept in the list, out of the queue and the account tools), `Kind` (`api` for a credits account), `Weight`, `HighModel`, `WindowsSandbox` (`unelevated`, the default, or `elevated`, which raises a UAC prompt), `PingModels`, `ExpectedPlan`. |
+| `Gates` | The checks run on a change: `Name`, `Scope` (`game`, `queue` or none = always), `Command`, `Arguments`, `TimeoutMinutes`. |
+| `NonGamePaths`, `GameInputPaths`, `QueuePaths` | Which paths skip the `game` gates, which documents still count as game input, and which paths trigger the `queue` gates. Empty by default: every change runs every gate. |
+| `Models`, `AutoOrder`, `HeadroomFloor`, `MandatoryReservePercent`, `Parallel`, `Judgment`, `Review`, `GeminiReview`, `RunBudget` and others | Engine settings; see the comments in `queue.defaults.psd1`. |
+| `UsageReadDisableMcpServers` | Names of tool servers (MCP) switched off while a Codex account's usage is read, besides those its own `config.toml` lists. Empty by default. |
+| `Patterns` | What the engine recognises in the project's own tooling; see "Patterns" below. |
+| `Project.LinkedFolders` | In `Project` (list, empty by default): ignored folders of the host checkout, relative to the project root (a game engine's editor folder, a package cache), that every task worktree gets as a junction instead of a copy. Cleanup unlinks them and never touches the shared folder. |
+| `Repair` | `Enabled`, `MaxOpen`, `EngineRepository` (none by default), `EngineAutoQueue` (false), `EngineIssueDetail` (`structured`, or `full`), `EvidenceInProject` (false). See "Self-repair". |
+| `Resets` | `RedeemCommand`: an optional argv that spends a banked usage reset. |
+| `Engine` | `Checkout` (this machine's clone of the engine repository) and `Pin` (the commit watchers run). |
+| `SharedState` | The machine-wide account state folder. Empty means `%LOCALAPPDATA%\AgentQueue` (the name is kept so state written by earlier engines carries over). |
+| `AgyVerbs`, `PingAccounts`, `MapProof`, `WorkerDeniedPaths`, `MasterIssue` | Optional features, below. |
+
+## Patterns
+
+The engine recognises a few things in a project's own tooling by pattern. All are empty by default and **add** to what the engine always recognises (its own checks, headless Godot runs, `python -m http.server`), so a project that sets none loses nothing it relied on from the engine itself.
+
+| `Patterns.` key | Value | Used for |
+|---|---|---|
+| `CheckCommands` | regular expression | Shell commands in a worker's event log that count as a check or test run (`tests` in the time-budget activity count and its nudges). |
+| `ValidationCommands` | regular expression | Commands the live display labels "Validation tool activity". |
+| `EvidenceDirs` | list of project-relative folders | Folders of screenshots, recordings and logs. A busy worker writes there; it never counts as a change of the task's diff, and the folders are watched for the last write. |
+| `RepairableLogs` | regular expression over staged project-relative paths (forward slashes) | UTF-8 log files whose trailing whitespace the host may trim before the staged-whitespace check (it never touches anything else). Empty means never. |
+| `TestProcesses` | regular expression over a python or node command line | Local test tooling (a dev server, a capture script) that the per-test cleanup may stop, besides `python -m http.server`. Only processes of the run are ever touched. |
+| `MeasurementUnits` | list of unit names (singular, for example `entry-day`) | Extra units that a defect finding's measurement comparison understands (plural `s` is optional). |
+
+The map-proof messages name the file in `MapProof.Artifact`.
+
+## Pinned engine
+
+`Launch-AgentQueue.ps1 -Project <root>` runs a copy of the engine, never the checkout being edited. The wanted commit is `-Pin`, else (for a command about a running watcher, such as `/stop` or `/status`) the engine recorded in `<project>\.agent-run\engine\current`, else `queue.Engine.Pin`. The commit must be an ancestor of `origin/main` in `queue.Engine.Checkout`; when the checkout lacks it (a pin bumped since the last fetch) the launcher fetches `origin main` once and asks again. The launcher copies it with `git archive <sha> queue` into `<project>\.agent-run\engine\<sha>`, records `engine-snapshot.json` (the engine's identity `source: afkmode/queue`, the commit, and a hash of `tools` and of the launcher), and makes the copy again if either changed since. A folder without that identity (a leftover copy of an earlier engine) is not a copy of this engine: it is ignored, and `current` and `last-good` pointing at one count as absent. The copy must pass `Test-EngineStartup.ps1`; if that fails, or the watcher dies during startup, the launcher goes back once to `last-good` and logs it in `rollbacks.log`. A watcher that got going and ran for a minute (or exited cleanly) becomes `last-good`.
+
+`Promote-AgentQueue.ps1 [-Commit <ref>] [-ProfilePath <yml>]` runs the fast and smoke suites on a detached worktree of an `origin/main` commit and prints its sha. With `-ProfilePath` it rewrites the `Pin:` line under `Engine:` of that YAML file, for you to commit. Run it from a short checkout path: the suites build nested test repositories near Windows' 260-character limit. Watchers take the new pin at their next start.
+
+The start and stop scripts of a project (`templates/`) always run the launcher of `Engine.Checkout`, which picks and copies the pinned engine, so a launcher fix applies at once and a damaged copy is never what starts the queue. Only the engine-script shims (`QueueEngineShim.ps1` under an engine script's name, such as `Supervise-AgentQueue.ps1`) use the `current` copy of a running watcher, when it carries the engine's identity, else the checkout. A shim resolves the settings afresh on every call, while the watcher keeps the settings it started with.
+
+## Commands
+
+From the project root, `START_AGENT_QUEUE.cmd` forwards to the launcher.
+
+| Command | Effect |
+|---|---|
+| `/init` | Creates or updates the `agent:*` and `decision:*` labels. Once, when enabling the queue. |
+| `/dry-run /once` | Reads GitHub and account availability and previews what each slot would claim. Claims nothing. |
+| `/ready` | Admissible tasks with pick order, dependency waits and authoring warnings. Read-only. |
+| (none) | Starts the watcher (owner only). `/parallel:<n>` sets the slots, `/github-user:<name>` the login. |
+| `/status` | Every slot: phase, account, budget, last change. |
+| `/stop` | Drain: running tasks finish, nothing new is claimed, the watcher exits. |
+| `/pause` and `/resume` | Keep polling but claim nothing, and undo. |
+| `/stop-now` | Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and parked. |
+| `/stop-issue:N` and `/resume-issue:N` | Stops one task and keeps its work, and makes it ready again. |
+| `/usage` | Each account's 5-hour and weekly usage. |
+| `/test` and `/smoke` | The engine's offline checks and integration smoke on the pinned engine. |
+
+`tools\queue\Supervise-AgentQueue.ps1` (`status`, `ready`, `inspect -Issue N`, `events`, `nudge`, `pause`, `resume`, `stop`, `stop-issue`, `resume-issue`, `stop-now`, `park`, `cleanup`) supervises a running watcher and prints one JSON line per row.
+
+## Accounts
+
+Selection ranks the accounts that are not cooling down by how much unspent capacity is about to be forfeited; configuration order only breaks ties. Claude and Codex accounts report their rolling 5-hour and weekly usage; an account holds "a whole task" when both windows have at least `HeadroomFloor` left, and below `MandatoryReservePercent` it is skipped. If no account holds a whole task but one refills within `MaxReadyWaitSeconds` the queue waits for it. An account that reports a capacity stop or an expired login cools down. Account state (cooldowns, usage, task cost, live runs) is shared by every project on the machine, in `SharedState`.
+
+`tools/queue/Ping-AllAccounts.ps1` (PowerShell 7) reports every account's plan and usage and can start a quota window; see `tools/queue/ACCOUNT_PING.md`.
+
+**Banked resets.** With `RedeemBankedResets: true` the engine decides when to spend one: an admitted task, a Codex account at its limit or cooling down for capacity, no run in flight on it. How a reset is redeemed is provider-specific, so it is not in the engine: it runs `Resets.RedeemCommand` (an argv) with these arguments appended: `--provider <name> --home <account home> --state-root <run root> --issue <task number> --account <provider:name> --rolling-reserve <percent> --idempotency-key <key>`. The command prints, as its whole stdout, exactly one JSON object `{ "outcome": "...", "limits": <the Codex `account/rateLimits/read` reply after the attempt, or null> }` (outcomes the engine acts on: `reset`, `alreadyRedeemed`, `nothingToReset`, `belowThreshold`); `limits` must have that reply's shape because it is read as usage windows. A non-zero exit is a failure. The engine holds one machine-wide lock per account home around the admission check and the command. A 120-second timeout ends the command, possibly in the middle of consuming a reset, so it must be idempotent for one `--idempotency-key` (the same for repeated attempts for one task and account). The command owns its guard against spending twice and writes one audit file per attempt, `<run root>\banked-resets\audit-<id>.json` with `{ id, at, account, issue, outcome, weekly }`; the engine turns each into a ledger record and one comment on `MasterIssue`. Without the command nothing is redeemed.
+
+## Parallel slots
+
+Tasks run at once, each in `.agent-scratch\worktrees\<issue>`; `Parallel` sets how many (`/parallel:<n>` overrides it), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
+
+## Which gates run
+
+`run_tests: true` asks the host to run the gates selected by the changed paths before committing. A gate with `Scope: game` is skipped when every changed path is under `NonGamePaths` and none is a `GameInputPaths` file; a `Scope: queue` gate runs when a changed path is under `QueuePaths`; a gate with no scope always runs. An integrated publication candidate (the task merged onto a branch that moved) is gated again either way. The gate runner refuses a program or argument that matches `Project.RefusedGateCommands` before a process starts.
+
+## Fail fast
+
+What kind of failure a gate had decides the next step: a timeout, a missing command or a refusal is infrastructure (the task is parked `agent:infra-blocked` with logs); a failing check is a source failure (a fix round with the gate output, then `agent:source-failed` with the work preserved). A gate is not rerun when nothing it depends on changed.
+
+## Outcomes, publication and recovery
+
+| Outcome | Issue and work |
+|---|---|
+| Published | Completion comment with gate evidence, `agent:done`, issue closed; dependent tasks become admissible |
+| Capacity, login or retryable permission failure | `agent:ready`, preserved edits, account cooldown |
+| Missing prerequisite or owner decision | `agent:blocked`, the question in the issue |
+| A gate fails | Fix round with the gate output, then `agent:source-failed` with the work preserved |
+| Infrastructure or transport failure | `agent:infra-blocked`, logs and recovery ref |
+
+Publication preserves the candidate on a recovery ref, takes a remote lease, merges what landed upstream, re-gates and updates the branch atomically; it never force-pushes. `tools\queue\Resume-QueuePublication.ps1` retries a preserved candidate from a clean checkout. Host state lives in `.agent-run/` (git-ignored): locks, slot records, task logs, budget clocks and `queue-ledger.jsonl`, which ties each run to its issue, account, model and commit.
+
+**Gate classes at publication, concurrent publication.** A candidate that fails its publication gates is not retried blindly: a design or content verdict parks the task for the owner, an infrastructure failure keeps the candidate for a retry once the machine is fine, and a source failure gets one fix round. Two publications of one repository are serialised by a lock.
+
+**Processes a run starts.** Every process of a run is recorded in `<task root>\processes.log` and ends with the run; `tools\queue\Stop-QueueTestProcesses.ps1` stops leftovers of a run, never a process outside it.
+
+## Time budget
+
+Each implementer run has an active-minutes budget (only time in the slot's `agent` phase counts, never gates, reviews, quota waits or earlier attempts), by difficulty. A warning nudges the worker; a mandatory judgment decides whether to extend it for a named remaining step; the maximum stops the worker and hands over its work. An issue may set `budget_minutes` with a `budget_reason`.
+
+## Self-repair
+
+The judgment step names the target of a repair. `game` (the default) files it in the project's own repository, admitted at once. `engine` files it in `Repair.EngineRepository`, once per failure signature across projects and machines (looked up on GitHub by the signature marker; a machine-wide ledger in the shared state backs that up when GitHub cannot be read), capped by `Repair.MaxOpen` per repository. Engine repairs are filed for a person to fix upstream: they carry no automatic-pickup label unless `Repair.EngineAutoQueue` is true. With no `EngineRepository` an engine fault is not filed and the task is parked `agent:infra-blocked`.
+
+**What an engine repair publishes.** `Repair.EngineIssueDetail: structured` (the default) files only fixed fields: the failure class (the first part of the signature, from a fixed list of classes such as `gate`, `loop`, `quiet`, `long-process`, `review`, `no-result`; anything else is `other`), a short hash of the full signature (it dedupes repairs across projects and machines and matches the issue marker), the engine file, the engine commit, a generic title built from them and a count of held tasks. The raw signature can hold an agent's command, a path or a gate name, so it never leaves the machine either: it stays in the local evidence file and the ledger. Nothing the judgment model wrote and no log text leaves the machine, and it names no project repository or task. The full evidence is kept under `<project>\.agent-run\engine-repairs\`, and with `Repair.EvidenceInProject: true` also filed as an issue in the project's own repository. `EngineIssueDetail: full` publishes the model's title and text upstream: use it only when the engine repository is as private as the project, never for a public one.
+
+A held task is released when its repair issue is closed as not planned, or closed as completed while the running engine commit is a strict descendant of the commit recorded when the task was held (a fix lives upstream, so it cannot be recognised by a commit message; a rollback to an older engine releases nothing): update `Engine.Pin`, then restart the watcher.
+
+## Optional features
+
+- **Human validation.** `requires_human_test_after: true` makes the host publish a visual experiment with its evidence manifest (`docs/visual-experiments/<slug>/evidence.json`) and leave the issue open as `agent:needs-human-validation` for the owner.
+- **Map proof.** A project with a file only the host regenerates (a cache of generated proofs, say) supplies `tools/queue/queue.hooks.ps1`, redefining the host-artifact functions of `AgentQueue.HostArtifact.ps1` (engine API 1); `MapProof` in the settings names its inputs and artifact. `tests/fixtures/artifact/queue.hooks.ps1` is a complete generic hook. Hooks and project prompts are read from the host's checkout, never from a worker's. A project can also redefine `Resolve-QueueGeneratedConflict` to settle merge conflicts of generated files.
+- **Godot.** `AgentQueue.Godot.ps1`, `godot-launch-hook.js` and its policy keep agents from opening a native window or running a launcher (headless runs stay allowed). Which files are launchers is the project's call: `Project.HumanLaunchers` lists leaf names or wildcard patterns (for example `'Launch *.cmd'`) that a gate may never run, `Project.RefusedCommands` is a regular expression the worker hook and the gate runner refuse (for example `'(?i)launch\s+[^"]+\.cmd'`), and `WorkerDeniedPaths` extends the same guard. `Project.LaunchGuidance` is the sentence the hook appends when it refuses a launch, naming the project's own headless wrapper (default: "Run the engine with --headless --audio-driver Dummy for unattended checks."). A gate whose `Command` ends in `.ps1` runs through `powershell.exe -File`, and `Watch-GodotDesktop.ps1` watches for stray windows. Nothing else in the engine requires Godot.
+- **Antigravity lane.** `AgyVerbs` defines the fixed validation verbs the manual Agy batch may run: each names `Tooling` (paths the worker must not have changed), `Gates`, and optionally `GodotExportTemplates` (a version) and `TemplateFiles`.
+- **Independent review.** `Review: true` adds a second model's review of each change; `GeminiReview.Enabled` adds Gemini.
+
+## Writing tasks
+
+A queue issue gives one worker the context and checks for an independently publishable change. The watcher admits issues with the `[agent-task]` title prefix written by a trusted author in the bound repository, labelled `agent:ready`, with every `depends_on` issue closed. Create the issue without `agent:ready`, re-read the title, the metadata block and the acceptance checks, then add `agent:ready` as a separate final action.
+
+```yaml
+queue_schema: 1
+priority: 50
+difficulty: high
+agent: any
+run_tests: true
+validation: light
+depends_on: []
+target_branch: main
+origin: owner-design
+```
+
+| Field | Values and use |
+|---|---|
+| `priority` | Lower runs first among eligible tasks. |
+| `difficulty` | `low`, `high`, `complex`, by reasoning difficulty. Default `high`. |
+| `agent` | `any`, `codex` or `claude`. Pin only when the task needs that runtime. |
+| `run_tests` | `true` runs the changed-path gates before the commit. |
+| `validation` | `light` (default) or `full`. |
+| `depends_on` | Issue numbers; the task waits until each is closed. |
+| `target_branch` | The bound branch or empty. Anything else is never admitted. |
+| `checkin_minutes`, `budget_minutes` with `budget_reason` | Optional cadence and active budget. |
+
+Never ask a worker to wait for the owner: split the work so the queued task builds what lets the owner act, and a later task depends on it.
+
+**Decisions.** Decide routine, reversible choices within the task and record them in the result's `design_decisions`. Escalate spending, credentials and account changes, anything published outside the repository, irreversible data loss and changes to another repository: the worker reports the blocker, and the owner settles it through a decision issue with one verdict label (`decision:accept`, `decision:alt-1` to `decision:alt-3`, `decision:amend` after an owner comment, or `decision:reject`). The host turns an accepted verdict into a standalone task.
+
+**Further issues.** A worker reports a standalone finding through `github_issue_requests` in its result (`operation: create_or_update`, a `title`, a self-contained `body`, `dedupe_query`, and `existing_issue_number` only if the packet supplied it) or an incidental observation through `findings`. The host deduplicates by a stable marker, files ordinary issues (never `agent:ready`, never in another repository) and resumes from `.agent-run/issue-requests/` after a failure.
+
+## Supervising
+
+Let the watcher work: check-ins, time budgets and judgment runs already handle stuck and slow runs. Step in when `status` shows something it cannot see: a cause outside the repository, an owner decision, a pattern across tasks, preferring `nudge` and owner comments on the issue (they reach the worker live). Never apply `agent:ready` to an issue the owner did not ask to queue, edit a worker's worktree or the queue's state files, run a second watcher on a repository, or promote an engine.
+
+## Checks
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgentQueue.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgentQueue.ps1 -Smoke
+```
+
+The fast suite (about a minute, ended at 150 s; `AGENT_QUEUE_TEST_CAP_SECONDS` raises the cap on a slow machine, as CI does) uses a fake GitHub, stub workers and disposable repositories, and resolves the fixture project in `tests/fixtures/base` through `afkmode config` in a hermetic environment, so `afkmode` must be on `PATH` (`pip install ./core`). The smoke (about two minutes, ended at 320 s) drives a real parallel host with stub workers through claim, gates, publication, a failing gate with preserved work, budget stops, stop-now and restart. Both are sensitive to a busy machine; run them from a short path. `tools\queue\Test-AgyValidation.ps1` checks the Antigravity verbs on their own.

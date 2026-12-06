@@ -10,7 +10,7 @@ afkmode is a set of separately installable tools that let coding agents keep wor
 | `check/` | `afkmode-check` | `afkmode_check` | Check runner: session snapshot and diff, finding schema, debt, cache. `afkmode check ...` |
 | `hooks/` | `afkmode-hooks` | `afkmode_hooks` | One dispatcher for Claude Code and Codex hook events, session state, block-once loop control, permission recovery, `afkmode hooks install`. |
 | `point-and-talk/` | `afkmode-point-and-talk` | `afkmode_talk` | Point and Talk: record the screen while you point and talk, transcribe, extract frames, turn the session into findings. Command `afkmode talk`. |
-| `queue/` | PowerShell module folder | — | The agent queue engine (PowerShell 7). Reads its settings as JSON from `afkmode config --json`. |
+| `queue/` | PowerShell module folder | — | The agent queue engine (Windows PowerShell 5.1 compatible; new code also runs on PowerShell 7). Reads its settings as JSON from `afkmode config --json --section queue`. |
 | `packs/godot/` | `afkmode-godot` | `afkmode_godot` | Godot checks (resource paths, parser warnings, engine version, import cache), launcher helpers. |
 | `skills/` | — | — | Generic agent procedures that projects adopt through thin adapters. |
 | `examples/` | — | — | A sample profile, project config and plugin. |
@@ -106,9 +106,11 @@ Unattended runs (queue workers) opt out through environment variables listed in 
 
 ## Queue
 
-The queue engine is a PowerShell 7 module folder. It finds its settings by running `afkmode config --json --section queue` for the project; the `queue` section mirrors the engine's settings keys. It finds itself through the profile (`queue.engine`), never through a sibling folder. Self-repair issues go to `queue.repair.repository` from the profile, never to this repository by default. Only trusted authors' issues are admitted.
+The queue engine is a PowerShell module folder (`queue/`, Windows PowerShell 5.1 compatible; new code also runs on PowerShell 7). It finds its settings by running `afkmode config --json --section queue --project <root>` once per process, merges them over its own `queue.defaults.psd1` with the rule afkmode uses (mappings merge key by key, lists and scalars replace, a null never overrides). A launcher writes the resolved settings to one file per watcher run, deleted when it exits, and passes it to the watcher's processes for that project root only; any other process resolves in memory and persists nothing. Keys keep their PascalCase under `queue:` (`Project`, `Accounts`, `Gates`, `Repair`, `Engine`, ...); `queue/README.md` lists them and `examples/queue-project/.afkmode/config.yml` is a complete project. Without the `afkmode` command the engine stops rather than guess.
 
-Project checks also run as queue gates (`queue.gates` entries of `kind: check`), including on fast-forward publications.
+It finds itself through configuration, never through a sibling folder: `queue.Engine.Checkout` (machine layer) is this machine's clone of the engine repository and `queue.Engine.Pin` (profile) the commit watchers run. `Launch-AgentQueue.ps1` copies that commit with `git archive` into the project's `.agent-run/engine/<sha>`, so editing the checkout never changes a running watcher. Self-repair issues for engine faults go to `queue.Repair.EngineRepository` from the profile, never to this repository by default, carry no automatic-pickup label, and by default only structured fields (a signature, a failure class, an engine file and commit): the evidence stays on the machine. Only trusted authors' issues are admitted.
+
+Project checks run as queue gates by listing `afkmode check run` as a gate command (`queue.Gates`).
 
 ## Platform
 
