@@ -37,7 +37,7 @@ queue_schema: 1
 priority: 50          # lower runs first (default 50)
 difficulty: high      # low | high | complex (low if omitted)
 agent: any            # any | claude | codex | qwen
-run_tests: true       # true: run the project's gates before committing (false if omitted)
+run_tests: true       # true: also run the build and test gates (false if omitted; check gates always run)
 depends_on: []        # issue numbers that must be closed first
 target_branch: main
 ```
