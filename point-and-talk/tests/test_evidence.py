@@ -61,7 +61,10 @@ class GitHub:
                 if file not in self.fail_upload:
                     self.attachments.append(file)
                     asset = f"https://github.com/user-attachments/assets/{len(self.attachments):08x}-face"
-                    body = body.replace(f"./{file})", f"{asset})")
+                    if file.endswith(".mp4"):
+                        body = body.replace(f"![](./{file})", asset)
+                    else:
+                        body = body.replace(f"./{file})", f"{asset})")
             issue["body"] = body
             return fail("HTTP 403: upload denied") if self.fail_upload.intersection(files) else ok("")
         assert args[:2] == ["api", "--method"], args
@@ -90,9 +93,13 @@ class GitHub:
                 self.patches.append(endpoint)
                 assert list(json.loads(payload)) == ["body"]
                 item.update(json.loads(payload))
-            images = ''.join(f'<img src="https://private-user-images.githubusercontent.com/123/{url.rsplit("/", 1)[-1]}.jpg">'
-                             for url in evidence.ATTACHMENT.findall(item["body"]))
-            return ok({**item, "body_html": images})
+            rendered = []
+            for url in evidence.ATTACHMENT.findall(item["body"]):
+                asset_id = url.rsplit("/", 1)[-1]
+                is_clip = self.attachments[int(asset_id.split("-")[0], 16) - 1].endswith(".mp4")
+                tag = "video" if is_clip else "img"
+                rendered.append(f'<{tag} src="https://private-user-images.githubusercontent.com/123/{asset_id}">')
+            return ok({**item, "body_html": "".join(rendered)})
         pytest.fail(f"Unexpected GitHub command: {args}")
 
 
@@ -119,6 +126,7 @@ def file_issue(tmp_path):
 
 def test_file_and_resume_preserve_order_captions_and_body(github, file_issue):
     result = file_issue()
+    assert result["url"] == f"https://github.com/{REPO}/issues/17"
     assert file_issue() == result
     assert github.creates == 1 and github.attachments == ["evidence-1.jpg", "evidence-2.png"]
     saved = github.issues[17]["body"]
@@ -154,6 +162,21 @@ def test_ambiguous_creation_and_partial_upload_resume(github, file_issue):
     github.fail_upload.clear()
     assert file_issue(retry_missing=True)["issue"] == 17
     assert github.creates == 1 and github.attachments == ["evidence-1.jpg", "evidence-2.png"]
+
+
+def test_approved_clip_keeps_caption_and_uses_a_player(github, monkeypatch, tmp_path):
+    source = tmp_path / "short.mp4"
+    source.write_bytes(b"mp4")
+    body = tmp_path / "draft.md"
+    body.write_text("## Reference images\n\n[00:07 Clip caption](./short.mp4)", encoding="utf-8")
+    duration = 121
+    monkeypatch.setattr(evidence, "timeline", lambda path: {"video": [{}], "duration": duration})
+    with pytest.raises(ValueError, match="at most two minutes"):
+        evidence.file_issue(REPO, "Fix", body, [source], tmp_path / "issue.json")
+    assert github.creates == 0
+    duration = 1
+    result = evidence.file_issue(REPO, "Fix", body, [source], tmp_path / "issue.json")
+    assert f"00:07 Clip caption\n\n{result['attachments'][0]}\n" in github.issues[17]["body"]
 
 
 def test_migration_keeps_originals_until_uploads_succeed(github, monkeypatch, tmp_path):

@@ -12,7 +12,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from .media import CREATE_NO_WINDOW, probe
+from .media import CREATE_NO_WINDOW, timeline
 from .sessions import write_json
 
 PENDING = "Evidence upload pending."
@@ -100,7 +100,7 @@ def validate_media(path):
     if path.suffix.lower() == ".mp4":
         if path.stem.lower() == "recording":
             raise ValueError("Select a short clip instead of the full recording.")
-        media = probe(path)
+        media = timeline(path)
         if not media["video"] or not 0 < (media["duration"] or 0) <= 120:
             raise ValueError(f"{path.name}: the approved clip must be at most two minutes.")
 
@@ -123,6 +123,8 @@ def draft(body_file, files):
         path = (body_file.parent / target).resolve()
         if path not in chosen or match[1].startswith("!") == (path.suffix.lower() == ".mp4"):
             raise ValueError(f"Reference {target} must match a selected image or approved MP4 link.")
+        if path.suffix.lower() == ".mp4" and match[0] not in images.splitlines():
+            raise ValueError(f"Place the clip reference on its own line: {target}.")
         if not match[1].lstrip("![")[:-2].strip():
             raise ValueError(f"Supply a descriptive caption for {target}.")
         validate_media(path)
@@ -143,9 +145,11 @@ def upload(issue, repo, env, base, key, files, read_body, *, issue_refs=None):
         for index, source in files.items():
             name = f"evidence-{index}{source.suffix.lower()}"
             (folder / name).write_bytes(source.read_bytes())
-            embed = "" if source.suffix.lower() == ".mp4" else "!"
-            caption = issue_refs[index - 1][2] if issue_refs else f"{embed}[Evidence {index}]("
-            lines.append(f"<!-- afkmode-upload:{key}:{index} -->\n{caption}./{name})")
+            if source.suffix.lower() == ".mp4":
+                caption = "![]("
+            else:
+                caption = issue_refs[index - 1][2] if issue_refs else f"![Evidence {index}]("
+            lines.append(f"<!-- afkmode-upload:{key}:{index} -->\n\n{caption}./{name})")
             args += ["--attach", str(folder / name)]
         body_file = folder / "body.md"
         staged = "\n\n".join(lines)
@@ -165,19 +169,20 @@ def upload(issue, repo, env, base, key, files, read_body, *, issue_refs=None):
 
 
 def uploaded(body, key):
-    matches = re.findall(rf"(?m)^<!-- afkmode-upload:{re.escape(key)}:(\d+) -->\r?\n([^\n]+)", body)
+    matches = re.findall(rf"(?m)^<!-- afkmode-upload:{re.escape(key)}:(\d+) -->\r?\n(?:\r?\n)?([^\n]+)", body)
     result = {}
     for index, line in matches:
-        ref = REFERENCE.fullmatch(line.strip())
-        if ref and ATTACHMENT.fullmatch(ref[2]):
-            result[int(index)] = ref[2]
+        line = line.strip()
+        ref = REFERENCE.fullmatch(line)
+        url = ref[2] if ref else line
+        if ATTACHMENT.fullmatch(url):
+            result[int(index)] = url
     return result
 
 
-def rendered_attachment(html, url, *, inline=False):
+def rendered_attachment(html, url, *, tag="(?:a|img|video|source)"):
     """GitHub rewrites private asset links to short-lived, authenticated media URLs."""
     asset_id = url.rsplit("/", 1)[-1]
-    tag = "img" if inline else "(?:a|img|video|source)"
     return bool(re.search(rf'<{tag}\b[^>]*\b(?:src|href)="https://private-user-images\.githubusercontent\.com/'
                           rf'[^"<>]*{re.escape(asset_id)}[^"<>]*"', html))
 
@@ -236,7 +241,7 @@ def file_issue(repo, title, body_file, files, state_file, labels=(), retry_missi
             end = re.escape(f"<!-- afkmode-upload-end:{key} -->")
             return re.sub(rf"{start}.*?{end}", PENDING, value, count=1, flags=re.S).strip()
 
-        url = f"https://github.com/{repo}/issues/{issue}"
+        issue_url = f"https://github.com/{repo}/issues/{issue}"
         try:
             current = read_body()
             known = {int(index): url for index, url in state["urls"].items()}
@@ -255,8 +260,11 @@ def file_issue(repo, title, body_file, files, state_file, labels=(), retry_missi
                 write_json(state_file, state)
                 if not missing.keys() <= known.keys():
                     raise RuntimeError(f"Some attachments are missing. {error or 'The returned body did not contain every attachment.'}")
-            replacements = {target: known[index] for index, (target, _, _) in enumerate(refs, 1)}
-            final = REFERENCE.sub(lambda m: m[1] + replacements.get(m[2], m[2]) + m[3], body) + f"\n\n{marker}"
+            replacements = {}
+            for index, (target, path, caption) in enumerate(refs, 1):
+                url = known[index]
+                replacements[target] = f"{caption[1:-2]}\n\n{url}\n" if path.suffix.lower() == ".mp4" else f"{caption}{url})"
+            final = REFERENCE.sub(lambda m: replacements.get(m[2], m[0]), body) + f"\n\n{marker}"
             current = read_body()
             if current.strip() != final.strip():
                 if outside_staging(current) != base.strip():
@@ -266,8 +274,8 @@ def file_issue(repo, title, body_file, files, state_file, labels=(), retry_missi
             if saved["body"].replace("\r\n", "\n").strip() != final.strip():
                 raise RuntimeError("The saved issue body did not verify against the expected attachments.")
             for index, (_, path, _) in enumerate(refs, 1):
-                if not rendered_attachment(saved.get("body_html") or "", known[index], inline=path.suffix.lower() != ".mp4"):
+                if not rendered_attachment(saved.get("body_html") or "", known[index], tag="video" if path.suffix.lower() == ".mp4" else "img"):
                     raise RuntimeError(f"GitHub did not render the private attachment inline for {path.name}.")
         except RuntimeError as exc:
-            raise RuntimeError(f"Issue {url}, state {state_file}. Evidence files remain local. {exc}") from exc
-        return {"issue": issue, "url": url, "attachments": [known[index] for index in range(1, len(refs) + 1)]}
+            raise RuntimeError(f"Issue {issue_url}, state {state_file}. Evidence files remain local. {exc}") from exc
+        return {"issue": issue, "url": issue_url, "attachments": [known[index] for index in range(1, len(refs) + 1)]}

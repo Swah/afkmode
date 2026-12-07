@@ -135,8 +135,8 @@ def migrate(repo, checkout, state_file, staging_issue=None, retry_missing=False)
                 write_json(state_file, plan)
                 retained = []
                 for index, url in sorted(known.items()):
-                    embed = "" if Path(indexed[index]).suffix.lower() == ".mp4" else "!"
-                    retained.append(f"<!-- afkmode-upload:{key}:{index} -->\n{embed}[Evidence {index}]({url})")
+                    link = url if Path(indexed[index]).suffix.lower() == ".mp4" else f"![Evidence {index}]({url})"
+                    retained.append(f"<!-- afkmode-upload:{key}:{index} -->\n\n{link}")
                 base = "\n\n".join([staging_base, *retained])
                 additions, error = evidence.upload(staging_issue, repo, env, base, key, files, read_stage)
                 known.update(additions)
@@ -147,7 +147,7 @@ def migrate(repo, checkout, state_file, staging_issue=None, retry_missing=False)
             staged = evidence.api(stage, env, headers=evidence.FULL_BODY)
             for index, path in indexed.items():
                 if not evidence.rendered_attachment(staged.get("body_html") or "", known[index],
-                                                    inline=Path(path).suffix.lower() != ".mp4"):
+                                                    tag="video" if Path(path).suffix.lower() == ".mp4" else "img"):
                     raise RuntimeError(f"Private attachment for {path} did not render in staging issue #{staging_issue}.")
         by_path = {path: known[index] for index, path in indexed.items()}
         plan["mapping"] = {url: by_path[path] for target in plan["targets"] for url in target["references"]
@@ -172,8 +172,8 @@ def migrate(repo, checkout, state_file, staging_issue=None, retry_missing=False)
                 item = evidence.api(endpoint, env, headers=evidence.FULL_BODY)
                 rendered = item.get("body_html") or ""
                 if item["body"] != expected or not all(evidence.rendered_attachment(
-                        rendered, new, inline=any(ref[1].startswith("!") and ref[2] == new
-                                                  for ref in evidence.REFERENCE.finditer(expected)))
+                        rendered, new, tag="img" if any(ref[1].startswith("!") and ref[2] == new
+                                                        for ref in evidence.REFERENCE.finditer(expected)) else "(?:a|video)")
                         for new in mapping.values()):
                     raise RuntimeError("The rewritten body or its rendered links could not be verified.")
                 if endpoint not in plan["verified"]:
