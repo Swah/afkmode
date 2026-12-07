@@ -404,6 +404,46 @@ if ($Part -eq 'fast') {
         $helperRun = Invoke-TestNative -File 'powershell.exe' -Arguments @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'Get-QueueApiKey.ps1'), '-KeyFile', $keyFile)
         Assert-That ($helperRun.ExitCode -eq 0 -and $helperRun.Output -ceq $fakeKey) 'the apiKeyHelper prints exactly the decrypted key and nothing else'
 
+        Write-Host 'Quota cooldowns rechecked from fresh usage (stub readers, no network)'
+        $qHomeA = Join-Path $Scratch 'quota-work'; $qHomeB = Join-Path $Scratch 'quota-personal'
+        New-Item -ItemType Directory -Force -Path $qHomeA, $qHomeB | Out-Null
+        $qcfgQ = @{ AutoOrder = @('claude'); QuotaRecheckMinutes = 5; Accounts = @(@{ Provider = 'claude'; Name = 'work'; Home = $qHomeA }, @{ Provider = 'claude'; Name = 'personal'; Home = $qHomeB }) }
+        $usage = { param([double]$Five, [double]$Week, [string]$Source = 'oauth', $Others = @())
+            $r5 = [DateTimeOffset]::UtcNow.AddHours(2).ToUnixTimeSeconds(); $rw = [DateTimeOffset]::UtcNow.AddDays(2).ToUnixTimeSeconds()
+            [pscustomobject]@{ FiveHour = [pscustomobject]@{ UsedPercent = $Five; ResetsAt = $r5 }; Weekly = [pscustomobject]@{ UsedPercent = $Week; ResetsAt = $rw }
+                Others = @($Others); Source = $Source; ObservedAt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() } }
+        $cool = { param([string]$Root, [hashtable]$Entries)
+            $st = @{}
+            foreach ($k in $Entries.Keys) { $st[$k] = @{ lastUsed = ''; until = (Get-Date).Date.AddDays(1).AddHours(2).ToString('o'); reason = $Entries[$k].reason; since = (Get-Date).AddMinutes(-$Entries[$k].age).ToString('o') } }
+            Write-QueueJson -Path (Join-Path $Root 'account-state.json') -Value $st }
+        $qrun = { param([hashtable]$Entries, [hashtable]$Readings, [hashtable]$InFl = @{})
+            $root = Join-Path $Scratch ('quota-' + [guid]::NewGuid().ToString('N').Substring(0, 6)); New-Item -ItemType Directory -Force -Path $root | Out-Null
+            & $cool $root $Entries
+            $calls = @{}
+            $reader = { param($a) $calls[$a.Key] = 1 + [int]$calls[$a.Key]; $v = $Readings[$a.Key]; if ($v -is [scriptblock]) { & $v } else { $v } }.GetNewClosure()
+            $sel = Select-QueueAgentAccount -Config $qcfgQ -RunRoot $root -RunnerAgent claude -Difficulty high -InFlight $InFl -QuotaReader $reader
+            $again = Select-QueueAgentAccount -Config $qcfgQ -RunRoot $root -RunnerAgent claude -Difficulty high -InFlight $InFl -QuotaReader $reader
+            [pscustomobject]@{ Pick = $(if ($sel.Account) { $sel.Account.Key } else { '' }); Sel = $sel; Again = $again; Calls = $calls; State = (Get-QueueAccountState -RunRoot $root) } }
+        # The reported failure: work cooled down until 02:00 tomorrow while fresh usage said 13% / 47%.
+        $stale = & $qrun @{ 'claude:work' = @{ reason = 'quota window exhausted'; age = 60 }; 'claude:personal' = @{ reason = 'capacity stop'; age = 60 } } `
+            @{ 'claude:work' = (& $usage 13 47); 'claude:personal' = (& $usage 100 60) }
+        Assert-That ($stale.Pick -eq 'claude:work' -and -not $stale.State['claude:work'].until -and $stale.State['claude:personal'].reason -eq 'capacity stop') 'a stale quota cooldown that fresh usage contradicts ends at once (no wait for 02:00, no JSON edit); another account''s genuine one is kept'
+        Assert-That ($stale.Calls['claude:personal'] -eq 1) 'a kept quota cooldown is probed at most once per recheck interval, across selections'
+        $held = & $qrun @{ 'claude:work' = @{ reason = 'quota window exhausted'; age = 60 }; 'claude:personal' = @{ reason = 'login'; age = 60 } } `
+            @{ 'claude:work' = { throw 'the OAuth usage endpoint is rate limiting reads' }; 'claude:personal' = (& $usage 1 1) }
+        $retry = [datetime]$held.Sel.RetryAt
+        Assert-That ($held.Pick -eq '' -and $held.State['claude:work'].reason -eq 'quota window exhausted' -and -not $held.Calls.ContainsKey('claude:personal') -and
+            $held.Sel.Reason -notmatch 'logged in,' -and (@($held.Sel.Skipped) | Where-Object Name -eq 'claude:work').Reason -match 'persisted cooldown until .*recheck failed' -and
+            $retry -le (Get-Date).AddMinutes(11) -and (Get-QueueWaitUntil -RetryAt $retry) -le (Get-Date).AddMinutes(11)) 'unavailable telemetry keeps a quota cooldown and a login cooldown is never probed; the waiting task is retried at the next recheck, not at the reset'
+        $refusals = & $qrun @{ 'claude:work' = @{ reason = 'spent (seen live in run r1)'; age = 5 }; 'claude:personal' = @{ reason = 'spent (seen live in run r2)'; age = 60 } } `
+            @{ 'claude:work' = (& $usage 10 10); 'claude:personal' = (& $usage 10 10 'oauth' @([pscustomobject]@{ Source = 'oauth.seven_day_opus'; UsedPercent = 100.0; ResetsAt = $null })) }
+        $cliOnly = & $qrun @{ 'claude:work' = @{ reason = 'capacity stop'; age = 60 } } @{ 'claude:work' = (& $usage 10 10 'cli'); 'claude:personal' = { throw 'offline' } }
+        $busy = & $qrun @{ 'claude:work' = @{ reason = 'quota window exhausted'; age = 60 } } @{ 'claude:work' = (& $usage 10 10); 'claude:personal' = (& $usage 90 90) } @{ 'claude:work' = 1 }
+        Assert-That ($refusals.Pick -eq '' -and $cliOnly.State['claude:work'].reason -eq 'capacity stop' -and $busy.State['claude:work'].reason -eq 'quota window exhausted' -and -not $busy.Calls.ContainsKey('claude:work')) 'a provider refusal is kept while recent, while a model-only limit is full, or on CLI text alone, and no account with a run in flight is rechecked'
+        $cliText = "Current session`n 13% used`n Resets 12:29pm (America/Toronto)`n`nCurrent week (all models)`n Resets Dec 9, 1:59am (America/Toronto)`n`nExtra usage`n 100% used`n Resets Jan 1"
+        $oauth = ConvertTo-ClaudeOAuthUsageWindows -Usage ('{"five_hour":{"utilization":13.0,"resets_at":"2026-12-07T17:29:00Z"},"seven_day":{"utilization":47.0,"resets_at":"2026-12-09T06:59:00Z"},"seven_day_opus":{"utilization":null},"extra_usage":{"utilization":100.0}}' | ConvertFrom-Json)
+        Assert-That ($null -eq (Find-ClaudeRateLimitWindow -UsageText $cliText -Section Weekly) -and $oauth.Weekly.UsedPercent -eq 47 -and $oauth.FiveHour.ResetsAt -eq 1796664540 -and @($oauth.Others).Count -eq 0) 'CLI or OAuth usage without a window''s own percentage is unavailable, never another section''s 100% (extra usage)'
+
         Write-Host 'What reaches the agent, and what counts as a result'
         $comment = { param($Id, $Login, $Text) [pscustomobject]@{ id = $Id; author = [pscustomobject]@{ login = $Login }; createdAt = '2026-01-01T10:00:00Z'; body = $Text } }
         $issue = [pscustomobject]@{ number = 7; title = '[agent-task] t'; body = 'queue_schema: 1'; comments = @(

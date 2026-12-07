@@ -46,11 +46,13 @@ foreach ($entry in @(Get-QueueAccounts -Config $config)) {
             }
         }
         $windows = if ($entry.Provider -eq 'claude') {
-            Get-ClaudeRateLimitWindows -ClaudePath (Get-ClaudeRateLimitExecutable) -ClaudeConfigDir $entry.Home -TimeoutSeconds 60
+            Get-ClaudeUsageWindows -ClaudeConfigDir $entry.Home -TimeoutSeconds 60
         }
         else {
             Get-CodexRateLimitWindows -CodexPath (Get-CodexRateLimitExecutable) -CodexHome $entry.Home -WorkingDirectory $repoRoot -TimeoutSeconds 30
         }
+        if ($windows.PSObject.Properties.Name -contains 'Source') { Write-Host ("   source   {0}" -f $windows.Source) }
+        if ($windows.PSObject.Properties.Name -contains 'Note') { Write-Host ("   note     {0}" -f $windows.Note) }
         foreach ($name in @('FiveHour', 'Weekly')) {
             $window = $windows.$name
             if ($null -eq $window) { Write-Host ("   {0,-8} not found in the reply" -f $name); continue }

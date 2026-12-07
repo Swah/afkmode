@@ -66,6 +66,10 @@
 
     # When a provider says the account is out of quota, skip that account for this long.
     CapacityCooldownMinutes = 60
+    # A quota cooldown (quota window exhausted, capacity stop, spent) is rechecked from fresh read-only usage
+    # telemetry at most this often per account, shared by every watcher; one that fresh usage contradicts
+    # ends early. Provider throttles, login and model cooldowns are never rechecked.
+    QuotaRecheckMinutes = 5
 
     # ---- Parallel slots (README.md, "Parallel slots") ------------------------------
     # Tasks at once, each in .agent-scratch\worktrees\<issue>. START_AGENT_QUEUE.cmd /parallel:<n>

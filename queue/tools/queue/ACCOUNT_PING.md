@@ -83,7 +83,9 @@ permissions in Codex.
   it does **not** call `claude -p /usage`, which on newer clients returns a local
   zero-token cost summary instead of subscription limits. The endpoint can return
   401/429, change format or be unavailable; **quota cells then say unavailable**
-  even if the model ping succeeded. A separate best-effort, read-only
+  (with the reason) even if the model ping succeeded. The queue's account selection
+  uses the same reader (`Get-ClaudeOAuthUsageWindows` in `AgentQueue.Quota.ps1`), so
+  the ping and the queue no longer disagree about a Claude account's usage. A separate best-effort, read-only
   `GET /api/oauth/usage?cedar_ember=1&skip_spend=1` reports Claude's next banked reset
   expiry without redeeming a reset. Grant telemetry never hides ordinary usage.
   `none` means no available credits were reported; `unavailable` means the provider did not
@@ -122,3 +124,54 @@ mode, the exit code still indicates missing/unusable saved account credentials.
 Run this script on the computer where the profiles are logged in. A missing or expired
 profile may need `codex login` with its matching `CODEX_HOME`, or
 `claude auth login` with its matching `CLAUDE_CONFIG_DIR`.
+
+## Stale quota cooldowns
+
+`-NoPing` is passive: it reads usage and changes nothing, not even a queue cooldown.
+To refresh one queue account and end a quota cooldown that fresh usage contradicts, run:
+
+```powershell
+# Report only: what the fresh reading says and whether the cooldown would end.
+pwsh -NoProfile -File tools/queue/Sync-QueueAccountQuota.ps1 -Account claude:work -ReportOnly
+# Refresh and clear an eligible stale cooldown of that one account.
+pwsh -NoProfile -File tools/queue/Sync-QueueAccountQuota.ps1 -Account claude:work
+```
+
+From a project, copy the engine's `templates/QueueEngineShim.ps1` to
+`tools/queue/Sync-QueueAccountQuota.ps1`, as for the other engine scripts, so it runs the pinned
+engine. The command touches only the named account's entry in the machine-wide `SharedState`,
+needs no watcher restart, sends no model request, redeems no banked reset and never uses API
+credits. Watchers apply the same rules on their own:
+
+- A cooldown whose reason is `quota window exhausted` (the queue's own reading), `capacity stop`
+  or `spent (seen live ...)` (an agent or provider said the account is spent) is rechecked with a
+  fresh read-only usage probe at most every `QuotaRecheckMinutes` (default 5) per account. The probe
+  is shared by every watcher on the machine (`quota-recheck.json`, claimed under the state lock) and
+  backs off up to an hour while telemetry fails. A task waiting for an account is retried at the next
+  recheck rather than at the window's reset.
+- The cooldown ends only when the fresh reading has both windows and no window at 100%, including
+  model-only windows such as `seven_day_opus`. A provider refusal also needs structured telemetry
+  (OAuth or the Codex app-server, never CLI text), every window below the hard reserve's edge, and
+  to be at least 15 minutes old. Unavailable or contradictory telemetry never ends a cooldown.
+- Provider throttles (`capacity`), login, model and permission cooldowns are never rechecked. The
+  hard reserve, in-flight charges and recovery refs are unchanged, and an account with a run in
+  flight is not rechecked.
+- Logs say `persisted cooldown until <date time zone> (<reason>, set <time>)` with the recheck
+  outcome and the next recheck, `quota exhausted now (<source> reading <age>: 5h ..., weekly ...)`
+  for a fresh exhaustion, and `QUEUE_QUOTA_COOLDOWN_CLEARED` when a recheck ends a cooldown.
+
+Owner smoke check (read-only; no model request, no state change):
+
+```powershell
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -Account claude:work -NoPing
+pwsh -NoProfile -File tools/queue/Sync-QueueAccountQuota.ps1 -Account claude:work -ReportOnly
+```
+
+The two readings should agree. The second line reports the cooldown and `would clear` or `kept: <why>`.
+
+Remaining limits: the OAuth usage endpoint is undocumented and may change or rate-limit reads.
+The queue then falls back to `claude -p /usage` text, and failing that ranks the account blind.
+A reading is bound to the profile folder's saved login. Shared state is keyed by account name, so
+cached readings are matched to the profile folder as well. The queue does not confirm the
+account's email against the provider. A Claude access token that expired since the CLI last ran
+reads as unavailable until the CLI refreshes it.
