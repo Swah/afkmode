@@ -14,6 +14,12 @@ Thanks for helping. A few ground rules keep the repo clean and safe to publish.
 2. Run `python tools/install_hooks.py` once. It points `core.hooksPath` at `tools/hooks` so the pre-commit privacy hook runs on every commit.
 3. Run the tests with `python -m pytest tools -q`.
 
+## Testing
+
+Every test has a lifetime maintenance cost. Prefer one representative test of observable behavior per meaningful risk. Test semantics in the component that owns them and use consumer tests for integration risks.
+
+Keep focused regressions for consequential bugs, privacy, security, and publication integrity. Test private helpers, logs, exact wording, or combinations only when a real bug or boundary warrants it. Remove obsolete or redundant tests as you make changes. Trivial changes do not need new tests by default.
+
 ## Privacy
 
 - Commit with a GitHub noreply email (`<id>+<username>@users.noreply.github.com`). CI rejects other author or committer emails.
