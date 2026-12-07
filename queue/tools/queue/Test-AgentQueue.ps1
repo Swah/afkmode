@@ -879,6 +879,36 @@ exit 0
             @((Read-QueueJson -Path (Join-Path $wc '.agent-run\kept.json')).conflicts) -contains 'base.txt') 'a re-claim on the same base after a withdrawn adoption still reports the files left with conflict markers'
         Clear-QueueWorktreeForRemoval -Worktree $wc
         $null = Remove-QueueTaskWorktree -RepoRoot $mainCo -IssueNumber 63 -Target main
+
+        # Worktree lifecycle: only a published success removes at once; a blocked run and an experiment
+        # awaiting validation retain theirs, and the review evidence outlives every removal.
+        $wr = (New-QueueTaskWorktree -RepoRoot $mainCo -IssueNumber 67 -Target main).Path
+        $null = New-Item -ItemType Directory -Force -Path (Join-Path $wr '.agent-scratch\67')
+        [IO.File]::WriteAllText((Join-Path $wr '.agent-scratch\67\before-after.png'), 'png')
+        [IO.File]::WriteAllText((Join-Path $wr 'base.txt'), "owner-review edit`n")
+        $evDir = Get-QueueTaskEvidenceDir -StateRoot (Get-QueueRunRoot -RepoRoot $mainCo) -IssueNumber 67
+        $copiedEv = @(Save-QueueTaskEvidence -Worktree $wr -StateRoot (Get-QueueRunRoot -RepoRoot $mainCo) -IssueNumber 67 -Declared @('.agent-scratch/67/before-after.png', '../outside.png'))
+        $evFile = Join-Path $evDir 'worktree\.agent-scratch\67\before-after.png'
+        $script:QueueTaskEvidenceListed = @()
+        $evItems = @(Format-QueueTaskEvidenceItems -Dir $evDir)
+        Assert-That ($copiedEv.Count -eq 1 -and (Test-Path -LiteralPath $evFile) -and ($evItems -join "`n") -match [regex]::Escape($evFile) -and @($script:QueueTaskEvidenceListed) -contains $evFile) 'declared evidence inside the worktree is copied to the durable folder (a path outside the worktree is not), and the report lists it by its durable path'
+        $script:QueueWorktreeRetentionDays = 7
+        $ret = Save-QueueRetainedWorktree -RepoRoot $mainCo -IssueNumber 67 -RunId 'rt-run1' -Target main -Kind review -Reason 'blocked: owner_review' -NoPublish
+        $endRet = Complete-QueueSlotWorktree -RepoRoot $mainCo -IssueNumber 67 -Target main
+        $stRet = Get-QueueKeptWorktreeState -RepoRoot $mainCo -IssueNumber 67 -Preserved ([string]$ret.recovery)
+        Assert-That ($ret.retention -eq 'review' -and [string]$ret.recovery -like 'agent-recovery/67/rt-run1-retained*' -and $endRet.Kept -and (Test-Path -LiteralPath (Join-Path $wr '.agent-scratch\67\before-after.png')) -and
+            ([IO.File]::ReadAllText((Join-Path $wr 'base.txt'))) -match 'owner-review' -and -not $stRet.Reusable) 'a blocked run retains its worktree as it is (ignored screenshot and edits), with the edits also on a snapshot ref; the slot end keeps it and a later claim never continues in it'
+        $blockedIssue = { param($i) [pscustomobject]@{ state = 'OPEN'; labels = @(@{ name = 'agent:blocked' }) } }
+        $sweptEarly = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState $blockedIssue -NoPublish -Now (Get-Date).AddDays(6))
+        $sweptLate = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState $blockedIssue -NoPublish -Now (Get-Date).AddDays(8))
+        Assert-That ($sweptEarly.Count -eq 0 -and ($sweptLate -join ' ') -match '#67: kept worktree removed' -and -not (Test-Path -LiteralPath $wr) -and (Test-Path -LiteralPath $evFile) -and
+            @(Test-QueueTaskEvidenceIntact -Listed @($evFile)).Count -eq 0 -and (Invoke-QueueGit -RepoRoot $mainCo -Arguments @('rev-parse', '--verify', '--quiet', "refs/heads/$([string]$ret.recovery)")).ExitCode -eq 0) 'a blocked issue does not end the retention; after WorktreeRetentionDays the sweep removes it, its edits stay on their ref and the listed evidence still exists'
+        $wv = (New-QueueTaskWorktree -RepoRoot $mainCo -IssueNumber 68 -Target main).Path
+        $null = Save-QueueRetainedWorktree -RepoRoot $mainCo -IssueNumber 68 -RunId 'rt-run2' -Target main -Kind validation -Reason 'awaiting owner validation' -NoPublish
+        $validating = { param($i) [pscustomobject]@{ state = 'OPEN'; labels = @(@{ name = $script:QueueValidationLabel }) } }
+        $keptValidation = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState $validating -NoPublish -Now (Get-Date).AddDays(60))
+        $resolved = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState { param($i) [pscustomobject]@{ state = 'OPEN'; labels = @() } } -NoPublish)
+        Assert-That ($keptValidation.Count -eq 0 -and ($resolved -join ' ') -match 'owner validation resolved' -and -not (Test-Path -LiteralPath $wv)) 'a worktree awaiting owner validation has no expiry; it goes once the validation label is removed'
         }   # ---- end of group 'resume' ----
 
         if ($only.units) {   # ---- group 'units' ----

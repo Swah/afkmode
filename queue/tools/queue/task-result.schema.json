@@ -10,8 +10,8 @@
     },
     "blocker_class": {
       "type": "string",
-      "enum": ["none", "task_blocked", "infrastructure_blocked", "source_failed"],
-      "description": "none when completed. task_blocked: a hard prerequisite or owner decision is missing. infrastructure_blocked: tooling, machine or quota. source_failed: the work itself fails its own checks."
+      "enum": ["none", "task_blocked", "infrastructure_blocked", "source_failed", "owner_review"],
+      "description": "none when completed. task_blocked: a hard prerequisite or owner decision is missing. infrastructure_blocked: tooling, machine or quota. source_failed: the work itself fails its own checks. owner_review: the owner asked to stop here and review (nothing is merged, requeued or cleaned up; the worktree is retained)."
     },
     "summary": {
       "type": "string",
@@ -95,6 +95,16 @@
         "required": ["operation", "title", "body", "dedupe_query", "required", "existing_issue_number"]
       }
     },
+    "preserve_worktree": {
+      "type": "boolean",
+      "description": "True asks the host to retain this worktree for the owner (default seven days) whatever the outcome. False in ordinary runs."
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 40,
+      "items": { "type": "string", "maxLength": 400 },
+      "description": "Review artifacts (screenshots, videos, contact sheets) left inside the worktree, as worktree-relative paths; the host copies them to the durable evidence folder. Files already saved in that folder need no entry. Use an empty array when there are none."
+    },
     "findings": {
       "type": "array",
       "maxItems": 10,
@@ -128,6 +138,8 @@
     "commit_title",
     "commit_description",
     "findings",
-    "github_issue_requests"
+    "github_issue_requests",
+    "preserve_worktree",
+    "evidence"
   ]
 }

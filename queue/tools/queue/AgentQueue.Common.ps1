@@ -167,6 +167,8 @@ function Invoke-QueueBoundedNative {
 . (Join-Path $PSScriptRoot 'AgentQueue.GitHubAuth.ps1')
 # Optional repository binding, worker denied paths, refused gate commands.
 . (Join-Path $PSScriptRoot 'AgentQueue.Binding.ps1')
+# Durable review evidence outside the disposable worktrees.
+. (Join-Path $PSScriptRoot 'AgentQueue.Evidence.ps1')
 
 # ---- Engine, project and machine ----------------------------------------------------------------
 # The engine (this folder) is shared. The project is the checkout it works for: the launcher sets

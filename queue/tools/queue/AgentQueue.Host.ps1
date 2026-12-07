@@ -567,6 +567,7 @@ function Invoke-QueueParallelHost {
     $lastLaunch = Get-Date
     $nextIdleHint = [datetime]::MinValue
     $nextCleanup = [datetime]::MinValue
+    Set-QueueWorktreeRetention -Config $Config
     foreach ($r in @(Resume-QueueEvents -StateRoot $stateRoot -Repository $Repository)) { Write-Host ("Recovered decision {0}: {1}" -f $r.id, $r.outcome) }
     $stopFile = Join-Path $stateRoot 'STOP_AFTER_CURRENT'
     $pauseFile = Join-Path $stateRoot 'PAUSE'

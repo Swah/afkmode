@@ -183,6 +183,8 @@ function Remove-QueueTaskWorktree {
         $null = Remove-QueueTaskCheckBaselines -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Work $path
     }
     else {
+        # Whatever the outcome, the review evidence the worker left in the worktree goes first.
+        $null = Save-QueueTaskEvidence -Worktree $path -StateRoot (Get-QueueRunRoot -RepoRoot $RepoRoot) -IssueNumber $IssueNumber
         $status = Invoke-QueueGit -RepoRoot $path -Arguments @('status', '--porcelain')
         if ($status.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace([string]$status.Output)) {
             $result.detail = "uncommitted changes; preserve them first: $($status.Output)"
@@ -282,7 +284,9 @@ function Get-QueueKeptWorktreeState {
     $tree = Get-QueueContentTree -RepoRoot $path
     $head = ([string](Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD'))).Trim()
     $why = ''
+    $retention = Get-QueueKeptRetention -Kept $kept
     if ($null -eq $kept) { $why = 'an earlier run left this worktree without a keep record (a crash or a failed cleanup)' }
+    elseif ($retention) { $why = "it was retained for the owner ($retention`: $([string]$kept.reason)), not kept for a continuation" }
     elseif ([string]$kept.recovery -ne $Preserved) { $why = "the issue's newest preserved work is '$Preserved', not this worktree's '$([string]$kept.recovery)'" }
     elseif ($tree -ne [string]$kept.tree -or $head -ne [string]$kept.head) { $why = 'its files changed after it was kept' }
     else {
@@ -385,6 +389,8 @@ function Resume-QueueKeptWorktree {
             $name
         }
     }
+    # Untracked evidence would go with the reset below (it is on the snapshot ref, not in a folder).
+    $null = Save-QueueTaskEvidence -Worktree $path -StateRoot (Get-QueueRunRoot -RepoRoot $RepoRoot) -IssueNumber $IssueNumber
     Clear-QueueWorktreeForRemoval -Worktree $path
     $cleanup = Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $Target
     if (-not $cleanup.removed) { throw "The earlier worktree of #$IssueNumber could not be removed: $($cleanup.detail)" }
@@ -415,11 +421,102 @@ function Complete-QueueSlotWorktree {
     return [pscustomobject]@{ Kept = $false; Cleanup = (Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $Target) }
 }
 
+# ---- Retained worktrees ------------------------------------------------------------------------
+# Only a published success removes its worktree at once. A run that ends blocked, failed, crashed or
+# stopped by the owner, one whose worker asked for it (preserve_worktree: true, or the owner_review
+# blocker), and a finished experiment waiting for owner validation keep theirs, untouched, for the
+# owner to inspect (ignored screenshots, exports, caches included). The keep record says so
+# (retention: review | validation). Such a worktree is never continued in: the run's work is on its
+# recovery ref, and the next claim removes it (keeping on an orphan ref anything no ref holds) and
+# starts afresh. The hourly sweep removes a review worktree after WorktreeRetentionDays (default 7)
+# or once its issue is closed; a validation worktree only once its issue is closed or no longer
+# carries the validation label. One worktree per issue: a retry never adds another.
+
+$script:QueueWorktreeRetentionDays = 7
+
+function Set-QueueWorktreeRetention {
+    <# WorktreeRetentionDays from the config (0 = no review retention). #>
+    param([Parameter(Mandatory)]$Config)
+    $script:QueueWorktreeRetentionDays = [double](Get-QueueConfigValue -Config $Config -Name 'WorktreeRetentionDays' -Default 7)
+}
+
+function Get-QueueKeptRetention {
+    <# 'review' | 'validation' for a retained worktree's record; '' for a keep for the next claim or no record. #>
+    param([AllowNull()]$Kept)
+    if ($null -eq $Kept) { return '' }
+    $p = $Kept.PSObject.Properties['retention']
+    if ($null -eq $p) { return '' }
+    return [string]$p.Value
+}
+
+function Get-QueueWorktreeRetentionKind {
+    <# What a finished slot does with its worktree: 'validation', 'review', or '' (remove it). Request
+       is the worker's own ask (preserve_worktree or owner_review), whatever the outcome. #>
+    param([AllowNull()]$Outcome, [string]$Request = '')
+    $name = if ($null -ne $Outcome) { [string]$Outcome.Outcome } else { 'crashed' }
+    $validation = $null -ne $Outcome -and $null -ne $Outcome.PSObject.Properties['Validation'] -and [bool]$Outcome.Validation
+    if ($name -eq 'done' -and $validation) { return 'validation' }
+    if ($Request) { return 'review' }
+    if ($name -in @('blocked', 'crashed')) { return 'review' }
+    return ''
+}
+
+function Save-QueueRetainedWorktree {
+    <# Retains an issue's worktree as it is (Kind review | validation) by writing its keep record. A
+       worktree already kept for the next claim (a capacity release) stays as that keep: no second copy.
+       Changes no ref holds yet (content past HEAD) are first kept on a -retained snapshot ref, so
+       no later removal can lose them. Returns the record, or $null when there is no worktree or
+       a review retention is switched off (WorktreeRetentionDays 0). #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$RunId,
+        [Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][ValidateSet('review', 'validation')][string]$Kind,
+        [string]$Reason = '', [string]$Recovery = '', [switch]$NoPublish, [datetime]$Now = (Get-Date))
+    $path = Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber
+    if (-not (Test-Path -LiteralPath $path) -or -not (Test-QueueRegisteredWorktree -RepoRoot $RepoRoot -Path $path)) { return $null }
+    $existing = Read-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $path)
+    if ($null -ne $existing) { return $existing }
+    if ($Kind -eq 'review' -and $script:QueueWorktreeRetentionDays -le 0) { return $null }
+    $null = Save-QueueTaskEvidence -Worktree $path -StateRoot (Get-QueueRunRoot -RepoRoot $RepoRoot) -IssueNumber $IssueNumber
+    # The run's own snapshot of exactly this content (Recovery) is reused, not made twice.
+    $snap = $null
+    if ($Recovery) {
+        $tree = Get-QueueContentTree -RepoRoot $path
+        $refTree = Invoke-QueueGit -RepoRoot $path -Arguments @('rev-parse', '-q', '--verify', "refs/heads/$Recovery^{tree}")
+        if ($refTree.ExitCode -eq 0 -and ([string]$refTree.Output).Trim() -eq $tree) {
+            $head = ([string](Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD'))).Trim()
+            $commit = ([string](Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', "refs/heads/$Recovery"))).Trim()
+            $snap = [pscustomobject]@{ Recovery = $Recovery; Commit = $commit; Tree = $tree; Head = $head }
+        }
+    }
+    if ($null -eq $snap) { $snap = Save-QueueWorkSnapshot -RepoRoot $path -IssueNumber $IssueNumber -RunId $RunId -Suffix '-retained' -Push:(-not $NoPublish) }
+    $record = [ordered]@{
+        issue = $IssueNumber; run = $RunId; kept_at = $Now.ToString('o'); reason = $Reason; retention = $Kind
+        retain_until = $(if ($Kind -eq 'review') { $Now.AddDays($script:QueueWorktreeRetentionDays).ToString('o') } else { '' })
+        recovery = $snap.Recovery; commit = $snap.Commit; tree = $snap.Tree; head = $snap.Head; base = ''; target = $Target
+        account = ''; provider = ''; model = ''; session = ''; context = 0; resumable = $false; adopted_by = '' }
+    Write-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $path) -Value $record
+    return [pscustomobject]$record
+}
+
+function Get-QueueRetainedWorktreeExpiry {
+    <# Why a retained worktree may go now, or '' while it is still retained. Issue: its state and labels, or $null (unknown). #>
+    param([Parameter(Mandatory)]$Kept, [AllowNull()]$Issue, [datetime]$Now = (Get-Date))
+    $kind = Get-QueueKeptRetention -Kept $Kept
+    if ($null -ne $Issue -and [string]$Issue.state -ne 'OPEN') { return 'issue closed' }
+    if ($kind -eq 'validation') {
+        if ($null -ne $Issue -and @(Get-LabelNames -Issue $Issue) -notcontains $script:QueueValidationLabel) { return 'owner validation resolved' }
+        return ''
+    }
+    try { if ($Now -gt [datetime]$Kept.retain_until) { return "retained until $([string]$Kept.retain_until)" } }
+    catch { return 'unreadable retention time' }
+    return ''
+}
+
 
 function Remove-QueueStaleKeptWorktrees {
     <# The hourly sweep: a kept worktree whose issue is no longer waiting for this checkout (closed,
        blocked, running elsewhere) or that was kept more than QueueKeptWorktreeHours ago is removed;
-       its work is on its snapshot ref (re-kept first if anything changed). IssueState {param($n)}
+       its work is on its snapshot ref (re-kept first if anything changed). A worktree retained for
+       the owner goes only by Get-QueueRetainedWorktreeExpiry (expired, issue closed, validation resolved). IssueState {param($n)}
        returns the issue (labels, state). Slots in Busy are never touched. Returns what it did. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [int[]]$Busy = @(), [scriptblock]$IssueState = $null, [switch]$NoPublish, [datetime]$Now = (Get-Date))
     $done = @()
@@ -431,20 +528,30 @@ function Remove-QueueStaleKeptWorktrees {
         $kept = Read-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $dir.FullName)
         if ($null -eq $kept) { continue }
         $why = ''
-        try { if (($Now - [datetime]$kept.kept_at).TotalHours -gt $script:QueueKeptWorktreeHours) { $why = "kept more than $($script:QueueKeptWorktreeHours) h" } } catch { $why = 'unreadable keep time' }
-        if (-not $why -and $null -ne $IssueState) {
-            try {
-                $issue = & $IssueState $n
-                $labels = @(Get-LabelNames -Issue $issue)
-                if ([string]$issue.state -ne 'OPEN') { $why = 'issue closed' }
-                elseif ($labels -notcontains 'agent:ready') { $why = "issue is $(@($labels | Where-Object { $_ -like 'agent:*' }) -join '+')" }
+        if (Get-QueueKeptRetention -Kept $kept) {
+            # Retained for the owner: a blocked or parked issue is exactly why it is kept.
+            $issue = $null
+            if ($null -ne $IssueState) { try { $issue = & $IssueState $n } catch { } }
+            $why = Get-QueueRetainedWorktreeExpiry -Kept $kept -Issue $issue -Now $Now
+            if (-not $why) { continue }
+        }
+        else {
+            try { if (($Now - [datetime]$kept.kept_at).TotalHours -gt $script:QueueKeptWorktreeHours) { $why = "kept more than $($script:QueueKeptWorktreeHours) h" } } catch { $why = 'unreadable keep time' }
+            if (-not $why -and $null -ne $IssueState) {
+                try {
+                    $issue = & $IssueState $n
+                    $labels = @(Get-LabelNames -Issue $issue)
+                    if ([string]$issue.state -ne 'OPEN') { $why = 'issue closed' }
+                    elseif ($labels -notcontains 'agent:ready') { $why = "issue is $(@($labels | Where-Object { $_ -like 'agent:*' }) -join '+')" }
+                }
+                catch { }
             }
-            catch { }
         }
         if (-not $why) { continue }
         try {
             $r = Resume-QueueKeptWorktree -RepoRoot $RepoRoot -IssueNumber $n -Target ([string]$kept.target) -Preserved '<retired>' -RunId ([string]$kept.run) -NoPublish:$NoPublish
-            $done += ("#{0}: kept worktree removed ({1}){2}" -f $n, $why, $(if ($r.Orphan) { "; changed content kept on $($r.Orphan)" } else { "; its work is on $([string]$kept.recovery)" }))
+            $where = if ($r.Orphan) { "; changed content kept on $($r.Orphan)" } elseif ([string]$kept.recovery) { "; its work is on $([string]$kept.recovery)" } else { '' }
+            $done += ("#{0}: kept worktree removed ({1}){2}" -f $n, $why, $where)
         }
         catch { $done += ("#{0}: kept worktree not removed ({1}): {2}" -f $n, $why, $_.Exception.Message) }
     }

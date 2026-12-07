@@ -35,6 +35,7 @@ if ((Test-QueueRepoBound -Config $config) -and -not [string]::Equals($Repository
 $null = Initialize-QueueGitHubAuth -Config $config -AdoptInherited   # the watcher's account
 $config['Drain'] = [bool]$Drain
 $script:QueueGateConcurrency = Get-QueueGateConcurrency -Config $config
+Set-QueueWorktreeRetention -Config $config
 $myTicks = [AgentQueueHost.ProcessControl2]::CreationUtcTicks($PID)
 Update-QueueSlotRecord -StateRoot $stateRoot -IssueNumber $IssueNumber -Fields @{ pid = $PID; pid_ticks = $myTicks; phase = 'starting'; run_id = $RunId } -ExpectRunId $RunId
 $review = [bool](Get-QueueConfigValue -Config $config -Name 'Review' -Default $false)
@@ -75,23 +76,43 @@ if (-not $script:QueueSlotStartLogged) {
 }
 $cleanup = $null
 $keep = $false
+$retainedUntil = ''
 try {
     # The record may not exist yet (a pre-claim failure such as "Checkout not ready"), or a racing
     # hand-over may have rewritten it without a target field; strict mode throws on a missing property.
     $slotRecord = Get-QueueSlotRecord -StateRoot $stateRoot -IssueNumber $IssueNumber
     $target = if ($null -ne $slotRecord -and $slotRecord.PSObject.Properties.Name -contains 'target') { [string]$slotRecord.target } else { '' }
     if (-not $target) { $target = $StartBranch }
-    # A worktree with a keep record stays: this run kept it (released for an account reason), or
-    # an earlier run did and this one never adopted it (it waited, or its claim was withdrawn).
+    # Only a published success removes its worktree: a blocked, failed or owner-stopped run, one whose
+    # worker asked for it, and an experiment awaiting owner validation retain theirs (AgentQueue.Worktree.ps1).
+    # A run that never claimed (wait) has no worktree of its own to retain.
+    $retainKind = Get-QueueWorktreeRetentionKind -Outcome $outcome -Request ([string]$script:QueueTaskRetainRequest)
+    if ($retainKind -and [string]$outcome.Outcome -ne 'wait') {
+        $why = if ($script:QueueTaskRetainRequest) { [string]$script:QueueTaskRetainRequest } else { "$([string]$outcome.Outcome): $([string]$outcome.Reason)" }
+        try {
+            $retained = Save-QueueRetainedWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -RunId $RunId -Target $target -Kind $retainKind -Reason $why -Recovery ([string]$script:QueueTaskRetainRecovery) -NoPublish:$NoPublish
+            if ($null -ne $retained -and (Get-QueueKeptRetention -Kept $retained)) {
+                $retainedUntil = $(if ([string]$retained.retain_until) { [string]$retained.retain_until } else { 'the owner resolves the issue' })
+                Write-Host ("Worktree of #{0} retained for the owner ({1}) until {2}: {3}" -f $IssueNumber, $retainKind, $retainedUntil, (Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber))
+            }
+        }
+        catch { Write-Warning "Could not retain the worktree of #${IssueNumber}; it is cleaned up as usual: $($_.Exception.Message)" }
+    }
+    # A worktree with a keep record stays: this run kept it (released for an account reason, or
+    # retained above), or an earlier run did and this one never adopted it (it waited, or its claim was withdrawn).
     $end = Complete-QueueSlotWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $target
     $keep = [bool]$end.Kept
     $cleanup = $end.Cleanup
-    if ($keep) { Write-Host "Worktree of #$IssueNumber kept for the next claim (its keep record is in .agent-run\kept.json; its work is also on its recovery ref)." }
+    if ($keep -and -not $retainedUntil) { Write-Host "Worktree of #$IssueNumber kept for the next claim (its keep record is in .agent-run\kept.json; its work is also on its recovery ref)." }
     elseif ($null -ne $cleanup -and -not $cleanup.removed) { Write-Warning "Worktree of #$IssueNumber kept: $($cleanup.detail)" }
 }
 catch { Write-Warning "Worktree cleanup of #$IssueNumber failed: $($_.Exception.Message)" }
+# The evidence the issue comments named must have outlived the cleanup.
+$evidenceMissing = @(Test-QueueTaskEvidenceIntact -Listed @($script:QueueTaskEvidenceListed))
+if ($evidenceMissing.Count) { Write-Warning ("#{0}: {1} evidence file(s) named in its comments are gone after cleanup: {2}" -f $IssueNumber, $evidenceMissing.Count, ($evidenceMissing -join ', ')) }
 $fields = @{ phase = 'finished'; outcome = [string]$outcome.Outcome; reason = [string]$outcome.Reason; finished = (Get-Date).ToString('o')
-    worktree_removed = $(if ($null -ne $cleanup) { [bool]$cleanup.removed } else { $false }); worktree_kept = $keep }
+    worktree_removed = $(if ($null -ne $cleanup) { [bool]$cleanup.removed } else { $false }); worktree_kept = $keep
+    worktree_retained_until = $(if ($retainedUntil) { $retainedUntil } else { '' }); evidence_missing = @($evidenceMissing) }
 if ($outcome.PSObject.Properties.Name -contains 'RetryAt' -and $outcome.RetryAt) { $fields['retry_at'] = ([datetime]$outcome.RetryAt).ToString('o') }
 if ($outcome.PSObject.Properties.Name -contains 'LocalOnly') { $fields['local_only'] = [bool]$outcome.LocalOnly }
 if ($outcome.PSObject.Properties.Name -contains 'Mode') { $fields['handover_mode'] = [string]$outcome.Mode; $fields['handover_provider'] = [string]$outcome.Provider }

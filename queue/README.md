@@ -54,6 +54,7 @@ The full field list, decisions and follow-up issues are under "Writing tasks" in
 | ✅ **Published** | Completion comment, `agent:done`, issue closed, dependent tasks unlock |
 | ⏳ **Capacity, login or retryable permission failure** | Back to `agent:ready` with the edits kept; the account cools down |
 | ✋ **Needs your decision** | `agent:blocked`, with the question in the issue |
+| 👀 **Stopped for your review** | `agent:blocked` (`owner_review`): nothing merged or requeued, the worktree retained for inspection |
 | ❌ **A gate failed** | A fix round, then `agent:source-failed` with the work kept |
 | 🔧 **Machine or infrastructure error** | `agent:infra-blocked`, with logs and a recovery ref |
 
@@ -120,6 +121,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Gates` | The checks run on a change: `Name`, `Scope` (`game`, `queue` or none = always), `Command`, `Arguments`, `TimeoutMinutes`. A gate with `Kind: check` is a project check run by `afkmode check` (it also takes `Requires`, `MaxAttempts`), see "Project checks". |
 | `NonGamePaths`, `GameInputPaths`, `QueuePaths` | Which paths skip the `game` gates, which documents still count as game input, and which paths trigger the `queue` gates. Empty by default: every change runs every gate. |
 | `Models`, `AutoOrder`, `HeadroomFloor`, `MandatoryReservePercent`, `Parallel`, `Judgment`, `Review`, `GeminiReview`, `RunBudget` and others | Engine settings; see the comments in `queue.defaults.psd1`. |
+| `WorktreeRetentionDays`, `EvidenceUpload` | How long a blocked, failed or owner-stopped run's worktree is retained (days, default 7; 0 = none) and whether evidence images are also attached to GitHub (`none`, the default, or `release`). See "Worktree lifecycle and review evidence". |
 | `UsageReadDisableMcpServers` | Names of tool servers (MCP) switched off while a Codex account's usage is read, besides those its own `config.toml` lists. Empty by default. |
 | `Patterns` | What the engine recognises in the project's own tooling; see "Patterns" below. |
 | `Project.LinkedFolders` | In `Project` (list, empty by default): ignored folders of the host checkout, relative to the project root (a game engine's editor folder, a package cache), that every task worktree gets as a junction instead of a copy. Cleanup unlinks them and never touches the shared folder. |
@@ -192,6 +194,23 @@ Selection ranks the accounts that are not cooling down by how much unspent capac
 
 Tasks run at once, each in `.agent-scratch\worktrees\<issue>`; `Parallel` sets how many (default 5; `/parallel:<n>` overrides it), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
 
+### Worktree lifecycle and review evidence
+
+One worktree per issue, whatever the number of attempts. What happens to it when a run ends:
+
+| Run ended | Worktree |
+|---|---|
+| Published (merged) | Removed at once |
+| Released for capacity, login or a missing result | Kept for the next claim, which continues in it (24 h; the edits are also on a recovery ref) |
+| Blocked, failed, crashed, stopped by the owner (stop-issue park, or `owner_review`), or the worker returned `preserve_worktree: true` | Retained as it is for `WorktreeRetentionDays` (default 7; 0 = remove at once), or until the issue is closed |
+| Experiment published for owner validation (`requires_human_test_after: true`) | Retained until the issue is closed or loses `agent:needs-human-validation` |
+
+A retained worktree carries `.agent-run\kept.json` with `retention` and `retain_until`. It is for inspection, not continuation: when the issue is claimed again, the queue keeps anything no ref holds on an `agent-recovery/<n>/<run>-orphan` ref, removes it and starts from the issue's recovery ref. The hourly sweep removes expired ones the same way, so a worktree with unrecovered changes is never deleted. A stop-issue `discard` still deletes at once.
+
+**Review evidence.** Every task gets `.agent-run\evidence\<issue>` in the host checkout, outside the worktree: its absolute path is in the task packet and in `AGENT_QUEUE_EVIDENCE_DIR` (Codex gets it as an extra writable sandbox root). Workers save screenshots, videos, contact sheets and other review artifacts there; it is per issue, so retries add to it. Files a worker could only leave inside the worktree are listed in its result's `evidence` (worktree-relative); those, and untracked files under `Patterns.EvidenceDirs`, are copied to `<evidence>\worktree\` when the result arrives and again before any worktree removal, whatever the outcome. The host's issue comments list the evidence files that exist, by absolute path, and the slot warns (`evidence_missing` in its record) if one is gone after cleanup. The folder is never cleaned automatically; delete old issue folders by hand when you no longer need them.
+
+**Images on GitHub without committing them.** GitHub has no API for issue-comment attachments (the web editor's upload is not available to tokens). With `EvidenceUpload: release` the host uploads each evidence image (up to 20 per result, 25 MB each) as an asset of one pre-release, tag `agent-evidence`, with `gh release upload --clobber`, and shows it inline in the issue comment: nothing enters git history or Git LFS, but a tag and a pre-release appear in the repository, and anyone who can read the repository can open the assets. In a private repository, inline images render only for signed-in readers with access. The default `none` uploads nothing; the local folder is always the reference.
+
 ### Which gates run
 
 `run_tests: true` asks the host to run the gates selected by the changed paths before committing. Without it (`run_tests: false`, or no `run_tests` line) the build and test gates are skipped before the commit, but a `Kind: check` gate and the gates it `Requires` still run (see "Project checks"), and a merged publication candidate is gated before it is pushed whatever `run_tests` says. A gate with `Scope: game` is skipped when every changed path is under `NonGamePaths` and none is a `GameInputPaths` file; a `Scope: queue` gate runs when a changed path is under `QueuePaths`; a gate with no scope always runs. An integrated publication candidate (the task merged onto a branch that moved) is gated again either way. The gate runner refuses a program or argument that matches `Project.RefusedGateCommands` before a process starts.
@@ -246,6 +265,7 @@ What kind of failure a gate had decides the next step: a timeout, a missing comm
 | Published | Completion comment with gate evidence, `agent:done`, issue closed; dependent tasks become admissible |
 | Capacity, login or retryable permission failure | `agent:ready`, preserved edits, account cooldown |
 | Missing prerequisite or owner decision | `agent:blocked`, the question in the issue |
+| Stopped for owner review (`blocker_class: owner_review`) | `agent:blocked`; no fix round, judgment, requeue or merge; edits stay in the retained worktree and on a recovery ref |
 | A gate fails | Fix round with the gate output, then `agent:source-failed` with the work preserved |
 | Infrastructure or transport failure | `agent:infra-blocked`, logs and recovery ref |
 

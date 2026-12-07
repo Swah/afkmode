@@ -2,9 +2,14 @@ Set-StrictMode -Version Latest
 
 function Get-QueueCodexSandboxArguments {
     param([switch]$ReadOnly, [string]$ResumeSession = '', [string]$Work,
-        [string]$WindowsSandbox = 'unelevated')
+        [string]$WindowsSandbox = 'unelevated', [string[]]$WritableRoots = @())
     $mode = if ($ReadOnly) { 'read-only' } else { 'workspace-write' }
     $launchArgs = if ($ResumeSession) { @('exec', 'resume', $ResumeSession, '--config', "sandbox_mode='$mode'") } else { @('exec', '--cd', $Work, '--sandbox', $mode) }
+    # Extra folders a writing run may write besides the workspace (the task's review evidence folder).
+    $roots = @(@($WritableRoots) | Where-Object { $_ -and ([string]$_).IndexOf("'") -lt 0 })
+    if (-not $ReadOnly -and $roots.Count) {
+        $launchArgs += @('--config', ('sandbox_workspace_write.writable_roots=[{0}]' -f ((@($roots) | ForEach-Object { "'$_'" }) -join ',')))
+    }
     # CLI 0.169.1 silently derives read-only from legacy workspace-write on Windows
     # when no legacy backend is selected. Keep the sandbox; select its supported backend.
     if ($env:OS -eq 'Windows_NT') {

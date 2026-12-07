@@ -19,8 +19,9 @@ function Get-QueueTaskResultError {
     param($Result, [Parameter(Mandatory)][string[]]$Required)
     if ($null -eq $Result) { return 'The agent produced no parseable structured task result.' }
     foreach ($name in $Required) {
-        # Older retained results predate the request array.
-        if ($name -eq 'github_issue_requests') { continue }
+        # Older retained results predate the request array; preserve_worktree and evidence are optional
+        # to the host (listed as required only because strict structured-output schemas demand it).
+        if ($name -in @('github_issue_requests', 'preserve_worktree', 'evidence')) { continue }
         if ($Result.PSObject.Properties.Name -notcontains $name) { return "Structured task result is missing $name." }
     }
     $status = ([string]$Result.status).Trim()
@@ -40,6 +41,7 @@ function Get-QueueBlockedLabel {
     switch ($BlockerClass) {
         'infrastructure_blocked' { return 'agent:infra-blocked' }
         'source_failed' { return 'agent:source-failed' }
+        # owner_review, task_blocked: the owner acts next.
         default { return 'agent:blocked' }
     }
 }
@@ -277,7 +279,9 @@ function Format-QueueReport {
             @{ Title = 'Deviations'; Items = @($Result.deviations) },
             @{ Title = 'Limitations'; Items = @($Result.limitations) },
             @{ Title = 'Defect findings'; Items = $FindingUrls },
-            @{ Title = 'Notes'; Items = @(Get-QueueFindingNotes -Result $Result) }) + @($ExtraSections)) {
+            @{ Title = 'Notes'; Items = @(Get-QueueFindingNotes -Result $Result) },
+            # The task's durable evidence folder (AgentQueue.Evidence.ps1): only files that exist now.
+            @{ Title = 'Review evidence'; Items = @(if ($script:QueueTaskEvidenceDir) { Format-QueueTaskEvidenceItems -Dir $script:QueueTaskEvidenceDir }) }) + @($ExtraSections)) {
         $items = @($section.Items | Where-Object { $_ })
         if ($items.Count -eq 0) { continue }
         $lines.Add('')
@@ -448,7 +452,11 @@ function Invoke-QueueTask {
         [string]$RunId = ''
     )
     $stateRoot = if ($StateRoot) { $StateRoot } else { Get-QueueRunRoot -RepoRoot $RepoRoot }
-    $requestJournal = Get-QueueIssueRequestJournalPath -StateRoot $stateRoot -Repository $Repository -Number $IssueNumber
+    $script:QueueTaskEvidenceDir = ''
+    $script:QueueTaskEvidenceListed = @()
+    $script:QueueTaskRetainRequest = ''
+    $script:QueueTaskRetainRecovery = ''
+    $requestJournal =Get-QueueIssueRequestJournalPath -StateRoot $stateRoot -Repository $Repository -Number $IssueNumber
     $savedRequests = Read-QueueJson -Path $requestJournal
     if ($null -ne $savedRequests -and -not $savedRequests.done) {
         try {
@@ -692,6 +700,11 @@ function Invoke-QueueTask {
     if (-not $reviewResume) { Register-QueueAccountUse -RunRoot $stateRoot -Account $account }
     $taskRoot = Join-Path $stateRoot ("task-{0}-{1}" -f $IssueNumber, $runId)
     New-Item -ItemType Directory -Force -Path $taskRoot | Out-Null
+    # The issue's durable evidence folder, outside the worktree (AgentQueue.Evidence.ps1). The agent
+    # inherits its path; Codex also gets it as a writable root of its sandbox (Invoke-AgentRunner.ps1).
+    $evidenceDir = Get-QueueTaskEvidenceDir -StateRoot $stateRoot -IssueNumber $IssueNumber -Create
+    $script:QueueTaskEvidenceDir = $evidenceDir
+    $env:AGENT_QUEUE_EVIDENCE_DIR = $evidenceDir
     $currentTask = Join-Path $workRunRoot 'current-task.md'
     # Every process the run stops or spares, and why (AgentQueue.Process.ps1).
     $processLog = Join-Path $taskRoot 'processes.log'
@@ -802,6 +815,10 @@ function Invoke-QueueTask {
             if ($reuse.orphan) { $carried += "An earlier worktree of this issue was left behind; its content is kept on ``$($reuse.orphan)`` (compare with it if the restored work looks incomplete)." }
             if ($carried.Count) { $packet += "`n## Carried over from earlier attempts`n`n" + (($carried | ForEach-Object { "- $_" }) -join "`n") + "`n" }
         }
+        $earlierEvidence = @(Get-QueueTaskEvidenceFiles -Dir $evidenceDir).Count
+        $packet += "`n## Review evidence folder`n`n``$evidenceDir`` (also in the environment variable ``AGENT_QUEUE_EVIDENCE_DIR``)." +
+            " Save screenshots, videos, contact sheets and other review artifacts for the owner there, not only in the worktree: this folder is outside your worktree, survives its removal whatever the outcome, and its files are listed in the host's issue comment." +
+            " It is this issue's folder across attempts$(if ($earlierEvidence) { " and already holds $earlierEvidence file(s) from earlier attempts" }): use descriptive file names, overwrite your own earlier captures rather than duplicating them, and do not delete others. Never put secrets or credentials in it.`n"
         [IO.File]::WriteAllText($currentTask, $packet, [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText((Join-Path $taskRoot 'task.md'), $packet, [Text.UTF8Encoding]::new($false))
         $basePrompt = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'task-prompt.md')
@@ -1118,6 +1135,12 @@ function Invoke-QueueTask {
                     break
                 }
 
+                # Review evidence and the worker's own retention request, whatever the result says next.
+                $null = Save-QueueTaskEvidence -Worktree $work -StateRoot $stateRoot -IssueNumber $IssueNumber -Declared @(Get-QueueResultField $result 'evidence' | Where-Object { $_ })
+                if (-not $NoPublish) { $null = Publish-QueueTaskEvidenceImages -Repository $Repository -IssueNumber $IssueNumber -Config $Config -Dir $evidenceDir }
+                if ([string]$result.blocker_class -eq 'owner_review') { $script:QueueTaskRetainRequest = 'the worker stopped for owner review' }
+                elseif ([bool](Get-QueueResultField $result 'preserve_worktree')) { $script:QueueTaskRetainRequest = 'the worker asked to preserve its worktree (preserve_worktree)' }
+
                 if (-not $findingsFiled) {
                     Write-QueueStep -Step 'filing findings' -Detail 'GitHub'
                     $findingUrls = @(Publish-QueueFindings -Repository $Repository -Result $result -ParentNumber $IssueNumber -RepoRoot $RepoRoot -StateRoot $stateRoot -Config $Config)
@@ -1142,9 +1165,21 @@ function Invoke-QueueTask {
                         Allowed = $(if ($owner) { @() } else { @('resume_worker', 'rerun_fresh', 'rerun_other_runtime', 'park_ready', 'park_blocked', 'file_infra_issue', 'escalate_repair') })
                         Default = {
                             $label = Get-QueueBlockedLabel -BlockerClass ([string]$result.blocker_class)
-                            $text = "**Blocked ($($result.blocker_class)).**`n`n$($result.blocking_reason)`n`n**Safest resume:** $($result.blocker_resolution)`n`n" +
+                            # owner_review: the worker stopped on purpose for the owner to look; nothing is
+                            # merged, requeued or cleaned up, and the worktree is retained (Invoke-QueueSlot.ps1).
+                            $head = "**Blocked ($($result.blocker_class)).**"
+                            if ([string]$result.blocker_class -eq 'owner_review') {
+                                $where = if ($Worktree) { '; the worktree is retained for inspection, with the edits in place, at `' + $work + '`' } else { '' }
+                                $head = "**Stopped for owner review.** Nothing was merged and the task is not requeued$where. Return the issue to ``agent:ready`` (with any instructions as a comment) to continue."
+                            }
+                            $text = "$head`n`n$($result.blocking_reason)`n`n**Safest resume:** $($result.blocker_resolution)`n`n" +
                                 (Format-QueueReport -Result $result -FindingUrls $findingUrls -RefinementLines $refinementLines)
-                            $recovery = Save-QueuePreservedWork -RepoRoot $work -Branch $branch -IssueNumber $IssueNumber -RunId $runId -Push:(-not $NoPublish)
+                            if ($Worktree -and $script:QueueTaskRetainRequest) {
+                                # The owner inspects the worktree as the worker left it: snapshot without touching it.
+                                $recovery = [string](Save-QueueWorkSnapshot -RepoRoot $work -IssueNumber $IssueNumber -RunId $runId -Push:(-not $NoPublish) -Always:([bool]$preserved)).Recovery
+                                $script:QueueTaskRetainRecovery = $recovery
+                            }
+                            else { $recovery = Save-QueuePreservedWork -RepoRoot $work -Branch $branch -IssueNumber $IssueNumber -RunId $runId -Push:(-not $NoPublish) }
                             if ($recovery) { $text = "<!-- $script:QueueMarkerPrefix-preserved branch=$recovery -->`n" + $text + "`n`nPartial work is kept on ``$recovery``." }
                             Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $text
                             Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @($label) -Remove @('agent:running')
@@ -1965,6 +2000,8 @@ function Invoke-QueueTask {
         # and the file is what lets the next start (Resolve-QueueStaleClaim) preserve the work and
         # requeue the issue. The watcher removes it once this function returns an outcome
         # (Complete-QueueActiveClaim). A parallel slot's claim is its slot record instead.
+        $script:QueueTaskEvidenceDir = ''
+        $env:AGENT_QUEUE_EVIDENCE_DIR = $null
         if (-not $stopClaimed) {
             if ($channelOpen) { try { $null = Complete-QueueRefinementChannel -StatePath $refinementState -Repository $Repository -IssueNumber $IssueNumber -Watcher $refinementWatcher } catch { } }
             Remove-Item -LiteralPath $currentTask -Force -ErrorAction SilentlyContinue

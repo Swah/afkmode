@@ -377,10 +377,20 @@ function Complete-QueueIssueStop {
     $kept = $true
     if ($mode -eq 'park') {
         if ($registered) { $recovery = Save-QueueSlotWork -Worktree $worktree -Record $Record -Suffix 'stopped' -NoPublish:$NoPublish }
-        $cleanup = Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $n -Target (& $get 'target')
+        # An owner stop retains the worktree (its ignored evidence and caches) for review; removed
+        # only when retention is off or fails. Its work is on $recovery either way.
+        $retained = $null
+        if ($registered) {
+            try { $retained = Save-QueueRetainedWorktree -RepoRoot $RepoRoot -IssueNumber $n -RunId $(if ($runId) { $runId } else { 'slot' }) -Target (& $get 'target') -Kind review -Reason 'stopped by the owner (stop-issue)' -NoPublish:$NoPublish }
+            catch { Write-Warning "Could not retain the stopped worktree of #${n}: $($_.Exception.Message)" }
+        }
+        $retainedUntil = if ($null -ne $retained -and (Get-QueueKeptRetention -Kept $retained)) { [string]$retained.retain_until } else { '' }
+        $cleanup = if ($retainedUntil) { [pscustomobject]@{ removed = $true; detail = '' } } else { Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $n -Target (& $get 'target') }
         $kept = [bool]$cleanup.removed
         $text = "<!-- $script:QueueMarkerPrefix-claim-withdrawn run=$runId -->`n<!-- $script:QueueMarkerPrefix-stopped run=$runId mode=park -->`n**Stopped by the owner (stop-issue)** $who.`n`n" +
             $(if ($recovery) { "Its work is kept on ``$recovery`` and is restored on the next attempt." } else { 'It had no uncommitted work to keep.' }) +
+            $(if ($retainedUntil) { " The worktree ``$worktree`` is retained for review until $retainedUntil (ignored files such as screenshots included)." } else { '' }) +
+            $(if (@(Get-QueueTaskEvidenceFiles -Dir (Get-QueueTaskEvidenceDir -StateRoot $StateRoot -IssueNumber $n)).Count) { " Review evidence: ``$(Get-QueueTaskEvidenceDir -StateRoot $StateRoot -IssueNumber $n)``." } else { '' }) +
             "`n`nParked as ``agent:blocked`` so no watcher claims it again. To requeue it (after fixing what made you stop it, e.g. the account policy): ``START_AGENT_QUEUE.cmd /resume-issue:$n`` or ``Supervise-AgentQueue.ps1 resume-issue -Issue $n``." +
             $(if (-not $kept) { "`n`nThe worktree ``$worktree`` could not be removed and is left as it is: $($cleanup.detail)" } else { '' })
         if ($recovery) { $text = "<!-- $script:QueueMarkerPrefix-preserved branch=$recovery -->`n" + $text }

@@ -352,7 +352,9 @@ function Invoke-CodexRun {
     $windowsSandbox = if ($env:OS -eq 'Windows_NT') {
         if ($env:AGENT_QUEUE_WINDOWS_SANDBOX) { $env:AGENT_QUEUE_WINDOWS_SANDBOX } else { 'unelevated' }
     } else { '' }
-    $arguments = @(Get-QueueCodexSandboxArguments -WindowsSandbox $windowsSandbox -ReadOnly:$ReadOnly -ResumeSession $ResumeSession -Work $RepoRoot)
+    # A writing run may also write the task's review evidence folder (AGENT_QUEUE_EVIDENCE_DIR, outside the worktree).
+    $evidenceRoots = @(if (-not $NoEdits -and $env:AGENT_QUEUE_EVIDENCE_DIR) { $env:AGENT_QUEUE_EVIDENCE_DIR })
+    $arguments = @(Get-QueueCodexSandboxArguments -WindowsSandbox $windowsSandbox -ReadOnly:$ReadOnly -ResumeSession $ResumeSession -Work $RepoRoot -WritableRoots $evidenceRoots)
     if ($Model) { $arguments += @('--model', $Model) }
     if ($ReasoningEffort) { $arguments += @('--config', ("model_reasoning_effort='{0}'" -f $ReasoningEffort)) }
     # Let model metadata decide capability. Recent Codex rejects the former

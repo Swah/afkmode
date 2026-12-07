@@ -79,6 +79,15 @@
     # Host gate runs at once on this machine, across all slots, whatever Parallel is (four parallel
     # suites once took 45 minutes each).
     GateConcurrency = 2
+    # Worktree retention (README.md, "Worktree lifecycle and review evidence"). A published success
+    # removes its worktree; a blocked, failed or owner-stopped run, or one whose worker asked
+    # (preserve_worktree, owner_review), keeps it this many days (0 = remove at once). An experiment
+    # awaiting owner validation keeps it until the issue is closed or loses the validation label.
+    WorktreeRetentionDays = 7
+    # Review evidence (screenshots, videos) always stays in .agent-run\evidence\<issue> on this machine.
+    # 'release' also attaches its images to a pre-release `agent-evidence` of the repository (never
+    # committed, no Git LFS) and shows them inline in the issue comments; 'none' (default) does not.
+    EvidenceUpload = 'none'
     # Each run already in flight on an account is charged this much of its windows before ranking.
     InFlightCost   = @{ FiveHour = 15.0; Weekly = 3.0 }
     # Default: no independent code review. Keep model capacity for implementation.
