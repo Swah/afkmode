@@ -7,18 +7,19 @@
 #                                             already had are debt (exit 0); an unknown session is a
 #                                             'baseline' error (exit 2)
 #   check list --project P --json             one stub check plus the project's config file (a digest input)
-#   check forget --project P --session S      deletes the stored baseline of S
 #   version                                   AFKMODE_STUB_VERSION (default 1.0)
 #   config --section check --json --project P   one check per `command: [..]` line of config.yml (and local.yml unless AFKMODE_IGNORE_PROJECT_LOCAL=1)
-# Environment: AFKMODE_STUB_STATE (a folder; calls.log records every call), AFKMODE_STUB_MODE=error (every run
-# is a setup failure of kind AFKMODE_STUB_KIND, default setup; AFKMODE_STUB_MODE=timeout is a 'timeout' error),
-# AFKMODE_STUB_SNAPSHOT=fail (the snapshot fails). env.log records the environment each call saw.
+# AFKMODE_STUB_STATE holds the session files and logs. AFKMODE_STUB_MODE=error simulates a failed
+# check, and AFKMODE_STUB_CONFIG=fail simulates unreadable policy.
 
 $ErrorActionPreference = 'Stop'
 $state = $env:AFKMODE_STUB_STATE
 $words = @($args | ForEach-Object { [string]$_ })
-[IO.File]::AppendAllText((Join-Path $state 'calls.log'), (($words -join ' ') + "`n"))
-[IO.File]::AppendAllText((Join-Path $state 'env.log'), ((($words -join ' ') + " | ignore_local=$($env:AFKMODE_IGNORE_PROJECT_LOCAL) | nodefcwd=$($env:NoDefaultCurrentDirectoryInExePath) | nobytecode=$($env:PYTHONDONTWRITEBYTECODE) | pycache=$($env:PYTHONPYCACHEPREFIX) | cwd=$((Get-Location).Path)") + "`n"))
+$command = $words -join ' '
+if ($command -match '^check (run|snapshot) ') {
+    [IO.File]::AppendAllText((Join-Path $state 'calls.log'), "$command`n")
+}
+[IO.File]::AppendAllText((Join-Path $state 'env.log'), "$($env:AFKMODE_IGNORE_PROJECT_LOCAL)|$($env:NoDefaultCurrentDirectoryInExePath)|$((Get-Location).Path)`n")
 function Get-Option([string]$Name) {
     $i = [array]::IndexOf($words, $Name)
     if ($i -ge 0 -and $i + 1 -lt $words.Count) { return $words[$i + 1] }
@@ -75,7 +76,6 @@ $null = New-Item -ItemType Directory -Force -Path $sessions
 switch ($words[1]) {
     'snapshot' {
         $session = Get-Option '--session'
-        if ($env:AFKMODE_STUB_SNAPSHOT -eq 'fail') { Write-Report @{ schema = 'afkmode.findings/1'; check = 'all'; status = 'error'; kind = 'setup'; message = 'stub snapshot failure'; findings = @() } 2 }
         $file = Join-Path $sessions "$session.json"
         $created = -not (Test-Path -LiteralPath $file)
         if ($created) { [IO.File]::WriteAllText($file, (@{ session = $session; violations = @(Get-Violations $project) } | ConvertTo-Json -Depth 6 -Compress)) }
@@ -85,15 +85,8 @@ switch ($words[1]) {
         Write-Output (@{ checks = @(@{ name = 'stub'; command = @('stub'); config = (Get-ConfigText) }) } | ConvertTo-Json -Depth 6 -Compress)
         exit 0
     }
-    'forget' {
-        $file = Join-Path $sessions ("$(Get-Option '--session').json")
-        $existed = Test-Path -LiteralPath $file
-        if ($existed) { [IO.File]::Delete($file) }
-        Write-Report @{ schema = 'afkmode.findings/1'; check = 'all'; status = 'forgotten'; findings = @(); existed = $existed } 0
-    }
     'run' {
-        if ($env:AFKMODE_STUB_MODE -eq 'error') { Write-Report @{ schema = 'afkmode.findings/1'; check = 'all'; status = 'error'; kind = $(if ($env:AFKMODE_STUB_KIND) { $env:AFKMODE_STUB_KIND } else { 'setup' }); message = 'stub setup failure'; findings = @() } 2 }
-        if ($env:AFKMODE_STUB_MODE -eq 'timeout') { Write-Report @{ schema = 'afkmode.findings/1'; check = 'all'; status = 'error'; kind = 'timeout'; message = 'stub check exceeded its time'; findings = @() } 2 }
+        if ($env:AFKMODE_STUB_MODE -eq 'error') { Write-Report @{ schema = 'afkmode.findings/1'; status = 'error'; kind = 'setup'; findings = @() } 2 }
         $session = Get-Option '--session'
         $base = Get-Option '--base'
         if ($session) {
