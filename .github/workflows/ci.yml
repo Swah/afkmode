@@ -42,7 +42,8 @@ jobs:
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
           OWNER: ${{ github.repository_owner }}
-        run: python tools/privacy_scan.py --commits "${BEFORE_SHA}..${HEAD_SHA}" --require-login "$OWNER"
+          ACTOR: ${{ github.actor }}
+        run: python tools/privacy_scan.py --commits "${BEFORE_SHA}..${HEAD_SHA}" --require-login "${OWNER},${ACTOR}"
 
   gitleaks:
     runs-on: ubuntu-latest
