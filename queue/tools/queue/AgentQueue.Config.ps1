@@ -239,7 +239,7 @@ function Test-QueueSettings {
         }
     }
     # A project check (Kind: check) is a gate whose command the engine builds (AgentQueue.Checks.ps1).
-    $checkKnown = @('Name', 'Kind', 'Command', 'TimeoutMinutes', 'SnapshotTimeoutSeconds', 'MaxAttempts', 'Requires', 'ProtectedPaths')
+    $checkKnown = @('Name', 'Kind', 'Command', 'TimeoutMinutes', 'SnapshotTimeoutSeconds', 'MaxAttempts', 'Requires', 'ProtectedPaths', 'AlwaysRun')
     $allGates = @($(if ($Section.ContainsKey('Gates')) { $Section['Gates'] }))
     $checkGateCount = 0
     foreach ($gate in $allGates) {

@@ -24,9 +24,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-foreach ($module in 'Common', 'Accounts', 'Git', 'LiveRefinement', 'Task', 'Process', 'Worktree', 'Slots', 'Review', 'Judgment', 'Checkin', 'Budget', 'Handover') {
-    . (Join-Path $PSScriptRoot "AgentQueue.$module.ps1")
-}
+. (Join-Path $PSScriptRoot 'AgentQueue.Modules.ps1')
+foreach ($modulePath in @(Get-QueueModulePaths -Profile 'supervise')) { . $modulePath }
 $repoRoot = Get-QueueRepoRoot
 $config = Get-QueueConfig -RepoRoot $repoRoot
 $stateRoot = Get-QueueRunRoot -RepoRoot $repoRoot

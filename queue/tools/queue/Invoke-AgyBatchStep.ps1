@@ -33,9 +33,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # Load Windows process supervision at the gate and proof entry points so batch bookkeeping starts without compiling it.
-foreach ($module in @('Common', 'Git', 'NativeArguments', 'Worktree', 'Task', 'AgyValidation')) {
-    . (Join-Path $PSScriptRoot "AgentQueue.$module.ps1")
-}
+. (Join-Path $PSScriptRoot 'AgentQueue.Modules.ps1')
+foreach ($modulePath in @(Get-QueueModulePaths -Profile 'batch')) { . $modulePath }
 
 $repoRoot = if ($Root) { [IO.Path]::GetFullPath($Root) } else { Get-QueueRepoRoot }
 $configRoot = if (Test-Path -LiteralPath (Join-Path $repoRoot '.afkmode\config.yml') -PathType Leaf) { $repoRoot } else { Get-QueueRepoRoot }
@@ -218,14 +217,14 @@ function Remove-BatchWorktreeSafe {
 }
 
 function Invoke-BatchGatesForDir {
-    param([string]$Dir, [string]$BaseSha, [string]$RunId, [int]$IssueNumber, [string]$Where, [switch]$OnlyChecks)
-    . (Join-Path $PSScriptRoot 'AgentQueue.Process.ps1')
-    $changed = @(Get-QueueChangedPaths -RepoRoot $Dir -Base $BaseSha)
-    $selection = Select-QueueGates -Config $config -ChangedPaths $changed
-    # A project check (Kind: check) compares with the base commit; OnlyChecks runs just those (a fast-forward).
+    param([string]$Dir, [string]$BaseSha, [string]$RunId, [int]$IssueNumber, [string]$Where, [switch]$OnlyChecks, [string]$Head = '', [switch]$SkipCheckGates)
+    foreach ($modulePath in @(Get-QueueModulePaths -Profile 'process')) { . $modulePath }
+    $changed = @(Get-QueueChangedPaths -RepoRoot $Dir -Base $BaseSha -Head $Head)
+    $selection = Select-QueueGates -Config $config -ChangedPaths $changed -SkipCheckGates:$SkipCheckGates
+    # A project check (Kind: check) compares with the base commit (or Base..Head at publication); OnlyChecks runs just those.
     $selected = @($selection.Gates)
     if ($OnlyChecks) { $selected = @(Select-QueueCheckRunGates -Gates $selected) }
-    $selected = @(Set-QueueCheckBaseline -Gates $selected -Baseline (New-QueueCheckBaseline -Mode base -Base $BaseSha))
+    $selected = @(Set-QueueCheckBaseline -Gates $selected -Baseline (New-QueueCheckBaseline -Mode base -Base $BaseSha -Head $Head))
     # A project check that already passed on this tree against this upstream (the pre-lease verification) is not run again.
     $checkPlan = $null
     $selectedChecks = @(Select-QueueCheckRunGates -Gates $selected)
@@ -514,7 +513,7 @@ switch ($Command) {
             throw "Issue #$Issue is not actively claimed with a worktree in batch '$BatchId'."
         }
         $logDir = Join-Path $batchRoot ("verify-$Issue-$([string]$item.run_id)-$verb")
-        . (Join-Path $PSScriptRoot 'AgentQueue.Process.ps1')
+        foreach ($modulePath in @(Get-QueueModulePaths -Profile 'process')) { . $modulePath }
         $v = Invoke-AgyValidationVerb -Verb $verb -Worktree ([string]$item.worktree) -BaseSha ([string]$item.base_sha) -LogDir $logDir -RunId ([string]$item.run_id) -Config $config
         $line = if ($v.Refused) { "${verb}: refused (changed host tooling)" } elseif ($v.Passed) { "${verb}: passed" } else { "${verb}: FAILED" }
         $previous = if ($item.PSObject.Properties['verified']) { @($item.verified | Where-Object { -not ([string]$_).StartsWith("${verb}:") }) } else { @() }
@@ -536,15 +535,18 @@ switch ($Command) {
             throw "Issue #$Issue is not actively claimed with a worktree in batch '$BatchId'."
         }
         $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
-        $runTests = Test-QueueFlag -Body ([string]$issueObj.body) -Name 'run_tests' -Default $false
-        if (-not $runTests -and -not $ForceGates) {
+        $issueBody = [string]$issueObj.body
+        $runTests = Test-QueueFlag -Body $issueBody -Name 'run_tests' -Default $false
+        $gateTarget = if ($item.target_branch) { [string]$item.target_branch } else { Get-BatchTargetBranch -Body $issueBody }
+        $runCheckGates = Test-QueueShouldRunCheckGates -Config $config -Body $issueBody -TargetBranch $gateTarget -RunTests ($runTests -or $ForceGates)
+        if (-not $runTests -and -not $ForceGates -and -not $runCheckGates) {
             $item.gate_lines = @('Host gates skipped (run_tests: false)')
             $item.updated_utc = [DateTime]::UtcNow.ToString('o')
             Save-BatchManifest -Manifest $manifest
             Out-BatchJson ([ordered]@{ issue = $Issue; passed = $true; skipped = $true; lines = @($item.gate_lines) })
             exit 0
         }
-        $g = Invoke-BatchGatesForDir -Dir ([string]$item.worktree) -BaseSha ([string]$item.base_sha) -RunId ([string]$item.run_id) -IssueNumber $Issue -Where "agy-batch-$BatchId"
+        $g = Invoke-BatchGatesForDir -Dir ([string]$item.worktree) -BaseSha ([string]$item.base_sha) -RunId ([string]$item.run_id) -IssueNumber $Issue -Where "agy-batch-$BatchId" -OnlyChecks:(-not $runTests -and -not $ForceGates) -SkipCheckGates:(-not $runCheckGates)
         $item.gate_lines = @($g.Lines)
         $item.updated_utc = [DateTime]::UtcNow.ToString('o')
         Save-BatchManifest -Manifest $manifest
@@ -634,16 +636,19 @@ switch ($Command) {
                 exit 0
             }
         }
+        $issueBody = [string]$issueObj.body
+        $runTests = Test-QueueFlag -Body $issueBody -Name 'run_tests' -Default $false
+        $runCheckGates = Test-QueueShouldRunCheckGates -Config $config -Body $issueBody -TargetBranch $target -RunTests $runTests
         $verifyBlock = {
             param([string]$UpstreamSha, [string]$CandidateSha)
             if (Test-QueueCandidateNeedsGates -RepoRoot $wt -Upstream $UpstreamSha -Head $CandidateSha) {
-                $g = Invoke-BatchGatesForDir -Dir $wt -BaseSha $UpstreamSha -RunId $runId -IssueNumber $Issue -Where "agy-merge-$BatchId"
+                $g = Invoke-BatchGatesForDir -Dir $wt -BaseSha $UpstreamSha -Head 'HEAD' -RunId $runId -IssueNumber $Issue -Where "agy-merge-$BatchId" -SkipCheckGates:(-not $runCheckGates)
                 # Typed, so a source failure and a machine failure stay distinct (README.md, "Gate classes at publication").
                 if (-not $g.Passed) { throw (New-QueuePublicationGateError -Gate $g.GateName -Outcome $g.Outcome -Upstream $UpstreamSha -Candidate $CandidateSha) }
             }
-            elseif (@(Get-QueueCheckGates -Config $config).Count -gt 0) {
-                # A fast-forward of the task's commits: the project's checks still judge it against the upstream.
-                $g = Invoke-BatchGatesForDir -Dir $wt -BaseSha $UpstreamSha -RunId $runId -IssueNumber $Issue -Where "agy-check-$BatchId" -OnlyChecks
+            elseif ($runCheckGates) {
+                # A fast-forward of the task's commits: the project's checks still judge it against the upstream (Base..HEAD).
+                $g = Invoke-BatchGatesForDir -Dir $wt -BaseSha $UpstreamSha -Head 'HEAD' -RunId $runId -IssueNumber $Issue -Where "agy-check-$BatchId" -OnlyChecks
                 if (-not $g.Passed) { throw (New-QueuePublicationGateError -Gate $g.GateName -Outcome $g.Outcome -Upstream $UpstreamSha -Candidate $CandidateSha) }
             }
         }
@@ -654,7 +659,7 @@ switch ($Command) {
             param([string]$UpstreamSha, $Settled)
             $need = Test-QueueHostArtifactNeeded -Config $config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $wt -Base $UpstreamSha -Head 'HEAD') -Request (Get-QueueHostArtifactRequest -Body ([string]$issueObj.body))
             if (-not $need.Needed -and @($Settled).Count -eq 0) { return }
-            . (Join-Path $PSScriptRoot 'AgentQueue.Process.ps1')
+            foreach ($modulePath in @(Get-QueueModulePaths -Profile 'process')) { . $modulePath }
             $o = Invoke-QueueHostArtifact -RepoRoot $wt -Config $config -StateRoot $runRoot -LogDir (Join-Path $batchRoot "map-proof-$Issue-$runId") -RunId $runId -IssueNumber $Issue
             if (-not $o.Passed) { throw (New-QueuePublicationGateError -Gate 'Map proof' -Outcome $o -Upstream $UpstreamSha -Candidate (Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('rev-parse', 'HEAD'))) }
             if (-not (Test-QueueWorkingTreeClean -RepoRoot $wt)) {
@@ -662,7 +667,7 @@ switch ($Command) {
                 $null = Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('commit', '--no-verify', '-q', '-m', "Regenerate the map proof for #$Issue`n`nRefs #$Issue")
             }
         }
-        $pub = Publish-QueueBranch -RepoRoot $wt -Branch $target -RecoveryBranch "agent-recovery/$Issue/$runId" -Verify $verifyBlock -VerifiedSha $localHead -AlwaysVerify:(@(Get-QueueCheckGates -Config $config).Count -gt 0) `
+        $pub = Publish-QueueBranch -RepoRoot $wt -Branch $target -RecoveryBranch "agent-recovery/$Issue/$runId" -Verify $verifyBlock -VerifiedSha $localHead -AlwaysVerify:$runCheckGates `
             -Prepare $(if ([bool]$mapSettings.Enabled) { $prepareBlock }) -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ })
         if (-not $pub.Ok) {
             $statusName = if ($pub.Conflict) { 'conflict' } elseif ($pub.GateFailure) { 'gate-failed' } else { 'publish-failed' }

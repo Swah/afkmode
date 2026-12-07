@@ -703,11 +703,19 @@ function Set-QueueIssueLabels {
 }
 
 function Get-QueueTrustedLogins {
-    <# Whose issue comments count as task instructions: the repository owner plus TrustedAuthors. #>
+    <# Whose issues, comments and decision verdicts count as maintainer instructions:
+       the repository owner plus TrustedAuthors (trimmed, optional leading '@' stripped,
+       deduplicated case-insensitively to match GitHub logins). #>
     param([Parameter(Mandatory)][string]$Repository, $Config = $null)
     $logins = @(($Repository -split '/', 2)[0])
     if ($null -ne $Config -and $Config.ContainsKey('TrustedAuthors')) { $logins += @($Config.TrustedAuthors) }
-    return @($logins | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    $result = New-Object System.Collections.Generic.List[string]
+    foreach ($raw in $logins) {
+        $clean = ([string]$raw).Trim().TrimStart('@')
+        if ($clean -and $seen.Add($clean)) { [void]$result.Add($clean) }
+    }
+    return @($result.ToArray())
 }
 
 function Get-QueueCommentKey {
@@ -850,8 +858,7 @@ function Get-NextQueueIssue {
         [string]$RunnerAgent = 'auto',
         [scriptblock]$IsClosed = $null
     )
-    $owner = ($Repository -split '/', 2)[0]
-    $trusted = @($owner) + @($Config.TrustedAuthors)
+    $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
     if (-not $IsClosed) { $IsClosed = { param($n) Test-QueueIssueClosed -Repository $Repository -Number $n } }
     $eligible = @()
     foreach ($issue in @(Get-QueueIssueSummaries -Repository $Repository)) {

@@ -159,6 +159,37 @@ function Write-EngineChoice([string]$Sha, [string]$How, [string]$Previous) {
     Write-Host ("ENGINE: {0} ({1}; {2}){3}" -f $Sha.Substring(0, 7), $How, $change, $(if ($subject) { " - $subject" } else { '' })) -ForegroundColor Cyan
 }
 
+function Remove-OldEngineCopies([string[]]$Keep = @(), [string[]]$Failed = @(), [int]$MaxCopies = 2) {
+    <# Prunes stale .agent-run\engine\<old-sha> snapshot directories (and failed or incomplete leftovers)
+       so engine upgrades do not accumulate old snapshots. Always keeps the active/pinned/last-good SHAs
+       and up to MaxCopies most-recently-written valid snapshots. Best-effort: locked folders are skipped. #>
+    $keepSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($sha in @($Keep)) { if ($sha) { $null = $keepSet.Add($sha.Trim()) } }
+    $failedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($sha in @($Failed)) { if ($sha -and -not $keepSet.Contains($sha.Trim())) { $null = $failedSet.Add($sha.Trim()) } }
+    $dirs = @(Get-ChildItem -LiteralPath $copies -Directory -ErrorAction SilentlyContinue)
+    $extraValid = @()
+    foreach ($dir in $dirs) {
+        $name = $dir.Name
+        if ($name -match '^[0-9a-f]{40}\.(changed|incomplete)-') {
+            try { Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop } catch { }
+            continue
+        }
+        if ($name -cnotmatch '^[0-9a-f]{40}$') { continue }
+        if ($keepSet.Contains($name)) { continue }
+        if ($failedSet.Contains($name) -or -not (Test-OwnEngineCopy $dir.FullName)) {
+            try { Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop } catch { }
+            continue
+        }
+        $extraValid += $dir
+    }
+    $slotsLeft = [Math]::Max(0, $MaxCopies - $keepSet.Count)
+    $toDrop = @($extraValid | Sort-Object LastWriteTimeUtc -Descending | Select-Object -Skip $slotsLeft)
+    foreach ($dir in $toDrop) {
+        try { Remove-Item -LiteralPath $dir.FullName -Recurse -Force -ErrorAction Stop } catch { }
+    }
+}
+
 $env:AGENT_QUEUE_PROJECT_ROOT = $projectRoot
 if (-not $env:AGENT_QUEUE_SHARED_STATE) { $env:AGENT_QUEUE_SHARED_STATE = Get-QueueDefaultSharedState -Section $section }
 
@@ -226,6 +257,7 @@ else {
 if ($wanted -cnotmatch '^[0-9a-f]{40}$') { throw "-Pin must be a full commit sha (got '$wanted')." }
 Write-EngineChoice $wanted $how $good
 
+$failedShas = @()
 if ($toolCopy) {
     $toolPath = Find-EngineTool $toolCopy
 }
@@ -240,6 +272,7 @@ catch { $why = "could not be prepared ($($_.Exception.Message))" }
 if ($why) {
     if (-not $good -or $good -eq $wanted) { throw "Engine $wanted $why, and there is no earlier engine to fall back to." }
     $usedRollback = $true
+    $failedShas += $wanted
     Write-Rollback $wanted $good $why
     $copy = Get-EngineCopy $good
     if (-not (Test-EngineCopy $copy)) { throw "The previous engine $good failed too: the problem is probably the project config, the hooks or this machine." }
@@ -269,9 +302,16 @@ while ($true) {
     # takes this launcher with it, so the watcher records itself after that minute too).
     # A helper command (/status, /stop, /dry-run...) never makes an engine good: only a watcher run does.
     $healthy = $reached -and -not $action -and ($code -eq 0 -or $clock.Elapsed.TotalSeconds -ge 60)
-    if ($healthy) { [IO.File]::WriteAllText($goodPath, $wanted) }
-    if ($action -or $code -eq 0 -or $healthy -or $usedRollback -or -not $good -or $good -eq $wanted -or $clock.Elapsed.TotalSeconds -ge 60) { exit $code }
+    if ($healthy) {
+        [IO.File]::WriteAllText($goodPath, $wanted)
+        $good = $wanted
+    }
+    if ($action -or $code -eq 0 -or $healthy -or $usedRollback -or -not $good -or $good -eq $wanted -or $clock.Elapsed.TotalSeconds -ge 60) {
+        if (-not $action -and $code -eq 0) { Remove-OldEngineCopies -Keep @($wanted, $good, (Read-Sha $currentPath), $pinSetting) -Failed $failedShas }
+        exit $code
+    }
     $usedRollback = $true
+    $failedShas += $wanted
     Write-Rollback $wanted $good "stopped with exit code $code during startup"
     $copy = Get-EngineCopy $good
     $wanted = $good

@@ -17,10 +17,8 @@ param(
 # never run this in a watcher's checkout. No model; issue state changes only with -IssueNumber.
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'AgentQueue.Common.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.Git.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.Process.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.Completion.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.Modules.ps1')
+foreach ($modulePath in @(Get-QueueModulePaths -Profile 'publication')) { . $modulePath }
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 # The account comes from this script's checkout; the recovery checkout may be older than the setting.
 $queueRepository = Connect-QueueBoundGitHub -Config (Get-QueueConfig) -GitHubUser $GitHubUser -RepoRoot $RepoRoot -Write -Git
@@ -49,13 +47,19 @@ try {
     $run = 'publication-resume-' + [guid]::NewGuid().ToString('N')
     $logs = Join-Path $RepoRoot ".agent-scratch/$run"
     $null = New-Item -ItemType Directory -Path $logs
+    $runCheckGates = if ($null -ne $issue) {
+        $issueBody = [string]$issue.body
+        Test-QueueShouldRunCheckGates -Config $config -Body $issueBody -TargetBranch $Branch -RunTests (Test-QueueFlag -Body $issueBody -Name 'run_tests' -Default $false)
+    }
+    else { Test-QueueShouldRunCheckGates -Config $config -TargetBranch $Branch -RunTests $true }
     $verify = {
         param($upstream, $candidate)
         $index = 0
         # Only the gates the recovered change needs (a queue-tooling or docs change skips the game gates).
-        $gates = @((Select-QueueGates -Config $config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $upstream -Head $candidate)).Gates)
-        # A project check (Kind: check) compares with the upstream the candidate lands on.
-        $gates = @(Set-QueueCheckBaseline -Gates $gates -Baseline (New-QueueCheckBaseline -Mode base -Base $upstream))
+        $gates = @((Select-QueueGates -Config $config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $upstream -Head $candidate) -SkipCheckGates:(-not $runCheckGates)).Gates)
+        if (-not $runCheckGates) { $gates = @($gates | Where-Object { -not (Test-QueueCheckGate $_) }) }
+        # A project check (Kind: check) compares with the upstream the candidate lands on (Base..HEAD).
+        $gates = @(Set-QueueCheckBaseline -Gates $gates -Baseline (New-QueueCheckBaseline -Mode base -Base $upstream -Head 'HEAD'))
         foreach ($gate in $gates) {
             $index++
             $outcome = Invoke-QueueGate -RepoRoot $RepoRoot -Gate $gate -LogPath (Join-Path $logs "gate-$candidate-$index") -RunId $run -ProcessLogPath (Join-Path $logs 'processes.log')

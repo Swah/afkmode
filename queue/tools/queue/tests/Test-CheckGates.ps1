@@ -180,7 +180,7 @@ check:
     $env:AGENT_QUEUE_FAKE_GITHUB = Join-Path $root 'gh'
     $env:AGENT_QUEUE_RUNNER = Join-Path $QueueDir 'tests\Stub-AgentRunner.ps1'
     $env:AGENT_QUEUE_DISABLE_LIVE_REFINEMENT = '1'
-    $meta = { param([string]$Extra = '') "``````yaml`nqueue_schema: 1`npriority: 5`ndifficulty: low`nrun_tests: false`ntarget_branch: main`n``````n$Extra" }
+    $meta = { param([string]$Extra = '') "``````yaml`nqueue_schema: 1`npriority: 5`ndifficulty: low`nrun_tests: false`nrun_checks: true`ntarget_branch: main`n``````n$Extra" }
     $importCmd = Join-Path $root 'import.cmd'
     [IO.File]::WriteAllText($importCmd, "@echo import>>`"$stubState\calls.log`"`r`n@exit /b 0`r`n")
     $hostCfg = {

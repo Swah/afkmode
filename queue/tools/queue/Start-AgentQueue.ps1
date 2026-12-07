@@ -33,15 +33,8 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'AgentQueue.Common.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.Accounts.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.Git.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.LiveRefinement.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.Task.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.DecisionVerdicts.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.Judgment.ps1')
-. (Join-Path $PSScriptRoot 'AgentQueue.Process.ps1')
-foreach ($module in 'Slots', 'Review', 'Judgment') { . (Join-Path $PSScriptRoot "AgentQueue.$module.ps1") }
+. (Join-Path $PSScriptRoot 'AgentQueue.Modules.ps1')
+foreach ($modulePath in @(Get-QueueModulePaths -Profile 'watcher')) { . $modulePath }
 Write-Host 'Queue publication protocol: remote-fenced-v1 (atomic push; restart every watcher after queue script updates).'
 
 if (Disable-QueueConsoleQuickEdit) { Write-Host 'Text selection is off in this window, so a click cannot pause the queue.' }
@@ -67,7 +60,7 @@ if (-not $startBranch) { $startBranch = Get-QueueCurrentBranch -RepoRoot $repoRo
 if ($Parallel -le 0) { $Parallel = [int](Get-QueueConfigValue -Config $config -Name 'Parallel' -Default 1) }
 $useSlots = $Parallel -gt 1 -or (Get-QueueRunBudgetPolicy -Config $config).Enabled
 if ($useSlots) {
-    foreach ($module in 'Worktree', 'Checkin', 'Budget', 'Handover', 'Host') { . (Join-Path $PSScriptRoot "AgentQueue.$module.ps1") }
+    foreach ($modulePath in @(Get-QueueModulePaths -Profile 'watcher-slots')) { . $modulePath }
 }
 
 if ($DryRun -and $useSlots) {

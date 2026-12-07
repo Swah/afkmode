@@ -59,11 +59,17 @@ function Initialize-QueueWorktreeLinks {
         $link = Join-Path $Worktree $folder
         if (-not (Test-Path -LiteralPath $target)) { continue }
         if (-not (Test-Path -LiteralPath $link)) {
-            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $link) | Out-Null
-            New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+            try {
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $link) | Out-Null
+                New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+            }
+            catch {
+                Write-Warning "Could not link folder '$folder' into worktree '$Worktree': $($_.Exception.Message)"
+                continue
+            }
         }
-        $links += $link
-        $targets += $target
+        $links += [IO.Path]::GetFullPath($link)
+        $targets += [IO.Path]::GetFullPath($target)
     }
     $runRoot = Get-QueueRunRoot -RepoRoot $Worktree   # created even with nothing linked: later records live in it
     if ($links.Count -eq 0) { return @() }
@@ -109,9 +115,13 @@ function Remove-QueueWorktreeLinks {
     $paths = @()
     if ($null -ne $record) { $paths += @($record.links) }
     if (Test-Path -LiteralPath $Worktree) { $paths += @(Find-QueueReparseDirectories -Root $Worktree) }
-    foreach ($path in @($paths | Select-Object -Unique)) {
-        try { if (Remove-QueueReparseDirectory -Path $path) { $removed += $path } }
-        catch { Write-Warning "Could not unlink ${path}: $($_.Exception.Message)" }
+    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($rawPath in @($paths)) {
+        if ([string]::IsNullOrWhiteSpace([string]$rawPath)) { continue }
+        $normalized = try { [IO.Path]::GetFullPath([string]$rawPath).TrimEnd('\') } catch { ([string]$rawPath).TrimEnd('\') }
+        if (-not $seen.Add($normalized)) { continue }
+        try { if (Remove-QueueReparseDirectory -Path $normalized) { $removed += $normalized } }
+        catch { Write-Warning "Could not unlink ${normalized}: $($_.Exception.Message)" }
     }
     return $removed
 }

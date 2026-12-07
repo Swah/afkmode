@@ -563,7 +563,7 @@ function Invoke-QueueTask {
                     $latest = Get-QueueIssue -Repository $Repository -Number $IssueNumber
                     if ($latest.state -ne 'OPEN' -or (Get-LabelNames -Issue $latest) -notcontains 'agent:ready' -or
                         $latest.title -notmatch '^\[agent-task\] ' -or $latest.author.login -notin $trustedLogins -or
-                        $latest.body -cne $body -or (Get-MetadataValue -Body $body -Name 'queue_schema') -ne '1') { return $false }
+                        $latest.body -cne $body -or (Get-MetadataValue -Body $body -Name 'queue_schema') -notin @('1', '2')) { return $false }
                     foreach ($dependency in @(Get-QueueDependencies -Body $body)) {
                         if (-not (Test-QueueIssueClosed -Repository $Repository -Number $dependency)) { return $false }
                     }
@@ -713,7 +713,9 @@ function Invoke-QueueTask {
         # baseline is taken now: before preserved work is restored and before any worker edit, the worktree
         # holds exactly its base commit. A worktree that already holds edits with no snapshot of this base
         # compares with the base commit instead.
-        $checkGates = @(Get-QueueCheckGates -Config $Config)
+        $taskRunTests = Test-QueueFlag -Body $body -Name 'run_tests' -Default $false
+        $runCheckGates = Test-QueueShouldRunCheckGates -Config $Config -Body $body -TargetBranch $target -RunTests $taskRunTests
+        $checkGates = @(if ($runCheckGates) { Get-QueueCheckGates -Config $Config })
         $checkBaseline = $null
         $checkLimit = 0
         if ($checkGates.Count -gt 0) {
@@ -948,9 +950,12 @@ function Invoke-QueueTask {
         # A gate or review step comment on the issue (history of every round). Best-effort: a
         # comment that cannot be posted never changes the task's outcome.
         $postStep = {
-            param([string]$Text)
-            try { Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $Text }
-            catch { Write-Warning "Could not post the step comment on #${IssueNumber}: $($_.Exception.Message)" }
+            param($TextOrBuilder)
+            try {
+                $bodyText = if ($TextOrBuilder -is [scriptblock]) { [string](& $TextOrBuilder) } else { [string]$TextOrBuilder }
+                if (-not [string]::IsNullOrWhiteSpace($bodyText)) { Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $bodyText }
+            }
+            catch { Write-Warning "Could not format or post the step comment on #${IssueNumber}: $($_.Exception.Message)" }
         }
 
         $costBefore = $null
@@ -1157,21 +1162,22 @@ function Invoke-QueueTask {
                 $runTests = Test-QueueFlag -Body $body -Name 'run_tests' -Default $false
                 if ($dirty -and ($runTests -or $checkGates.Count -gt 0)) {
                     & $phase 'gates' @{}
+                    # Once the worktree holds a merge with upstream, the checks and gate selection compare with that
+                    # upstream (so upstream maintainer commits are never counted as this task's own change).
+                    $activeBaseline = if ($null -ne $loop.checkBaseline) { $loop.checkBaseline } else { $checkBaseline }
+                    $diffBase = if ($null -ne $activeBaseline -and $activeBaseline['Base']) { [string]$activeBaseline['Base'] } else { $baseSha }
                     # Only the gates this change needs: a queue-tooling or docs change skips the game gates.
                     $taskGates = @(Get-QueueAllGatesOrdered -Config $Config)
                     $selectionLines = @()
                     try {
-                        $selection = Select-QueueGates -Config $Config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $work -Base $baseSha)
+                        $selection = Select-QueueGates -Config $Config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $work -Base $diffBase) -SkipCheckGates:(-not $runCheckGates)
                         $taskGates = @($selection.Gates)
                         $selectionLines = @($selection.Skipped)
                     }
                     catch { Write-Warning "Could not list the changed paths; running every gate: $($_.Exception.Message)" }
-                    # run_tests: false asks for no build or test gates, but a project check judges every
-                    # publishable completion (the same rule gates a fast-forward at publication).
+                    if (-not $runCheckGates) { $taskGates = @($taskGates | Where-Object { -not (Test-QueueCheckGate $_) }) }
+                    # run_tests: false asks for no build or test gates; project checks run only when opted in.
                     if (-not $runTests) { $taskGates = @(Select-QueueCheckRunGates -Gates $taskGates); $selectionLines = @() }
-                    # Once the worktree holds a merge with upstream, the checks compare with that upstream (a snapshot of
-                    # the task's own base would count everything upstream changed as this task's).
-                    $activeBaseline = if ($null -ne $loop.checkBaseline) { $loop.checkBaseline } else { $checkBaseline }
                     if ($null -ne $activeBaseline) { $taskGates = @(Set-QueueCheckBaseline -Gates $taskGates -Baseline $activeBaseline) }
                     # The same tree gives the same gate results: a round that changed no file (or a
                     # review round answered without edits) reuses the last run instead of paying for the
@@ -1250,7 +1256,7 @@ function Invoke-QueueTask {
                         # for a decision), and no blind fix round that would only buy an identical run.
                         $class = switch ($gateClass) { 'infra' { 'agent:infra-blocked' } 'stall' { 'agent:blocked' } 'policy' { 'agent:blocked' } default { 'agent:source-failed' } }
                         $detail = (Format-QueueGateDiagnosis -Outcome $outcome -Class $gateClass -Unchanged:$unchanged) + "`n`n" + [string]$outcome.Detail
-                        & $postStep (Format-QueueGateStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Lines $gateLines -FailureDetail $detail -Reused:$unchanged)
+                        & $postStep { Format-QueueGateStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Lines $gateLines -FailureDetail $detail -Reused:$unchanged }
                         $failedGate = $gateName
                         # A project check may send the worker back at most $checkLimit times in this run, counting
                         # completion and integration together: the stricter of its MaxAttempts and the task's own
@@ -1278,7 +1284,7 @@ function Invoke-QueueTask {
                         }
                         break
                     }
-                    & $postStep (Format-QueueGateStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Lines $gateLines -Reused:$unchanged)
+                    & $postStep { Format-QueueGateStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Lines $gateLines -Reused:$unchanged }
                 }
 
                 # ---- A project limited to some folders (the engine's own repairs) publishes nothing else.
@@ -1321,7 +1327,7 @@ function Invoke-QueueTask {
                             $mapClass = Get-QueueHostArtifactClass -Outcome $mapOutcome
                             $mapLabel = switch ($mapClass) { 'infra' { 'agent:infra-blocked' } 'proof' { 'agent:blocked' } default { 'agent:source-failed' } }
                             $mapDetail = (Format-QueueHostArtifactDiagnosis -Outcome $mapOutcome) + "`n`n" + [string]$mapOutcome.Detail
-                            & $postStep (Format-QueueGateStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Lines $gateLines -FailureDetail $mapDetail)
+                            & $postStep { Format-QueueGateStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Lines $gateLines -FailureDetail $mapDetail }
                             $failure = [pscustomobject]@{
                                 # Only a recorder that crashed is the worker's to fix. No proof, missing Live
                                 # answers or a timeout never send the worker back to implement again.
@@ -1388,7 +1394,7 @@ function Invoke-QueueTask {
                         if (Test-QueueReviewBlocks -Verdict $r.Verdict -Review $r.Review) { return 'Blocks publication: the host decides between a fix round and parking the task.' }
                         return ''
                     }
-                    & $postStep (Format-QueueReviewStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Review $rv -Note (& $reviewNote $rv))
+                    & $postStep { Format-QueueReviewStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Review $rv -Note (& $reviewNote $rv) }
                     if (& $canRetryReview $rv) {
                         # A reviewer that produced nothing gets one more try, on whatever account is best now.
                         $loop.reviewRetry++
@@ -1396,7 +1402,7 @@ function Invoke-QueueTask {
                         $reviewLines += (Format-QueueReviewLine -Review $second)
                         # A capacity wait on the retry does not explain the original technical failure.
                         if (-not (Test-QueueReviewDeferred $second)) { $rv = $second }
-                        & $postStep (Format-QueueReviewStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Review $second)
+                        & $postStep { Format-QueueReviewStepComment -IssueNumber $IssueNumber -Round $loop.attempt -RunId $runId -Review $second }
                     }
                     if ($Worktree -and (Test-QueueReviewDeferred $rv)) {
                         & $phase 'preserve' @{}
@@ -1570,15 +1576,16 @@ function Invoke-QueueTask {
                         $i = 0
                         # The task's own contribution on top of the new upstream decides, as above.
                         $publishGates = @(Get-QueueAllGatesOrdered -Config $Config)
-                        try { $publishGates = @((Select-QueueGates -Config $Config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $work -Base $upstream -Head $candidate)).Gates) }
+                        try { $publishGates = @((Select-QueueGates -Config $Config -ChangedPaths @(Get-QueueChangedPaths -RepoRoot $work -Base $upstream -Head $candidate) -SkipCheckGates:(-not $runCheckGates)).Gates) }
                         catch { Write-Warning "Could not list the integrated change; running every gate: $($_.Exception.Message)" }
+                        if (-not $runCheckGates) { $publishGates = @($publishGates | Where-Object { -not (Test-QueueCheckGate $_) }) }
                         # The task's own commit, fast-forwarded as it is (nothing merged), was gated before it was
                         # committed, or run_tests asked for no gates: only the project checks judge it again, against
                         # the upstream it lands on. An integrated candidate runs every selected gate, checks included.
                         # run_tests: false keeps that filter after an earlier publication failure too: without tests there is nothing
                         # else to run again.
                         $publishGates = @(Select-QueuePublicationGates -Gates $publishGates -HasCheckGates ($checkGates.Count -gt 0) -IsTaskCommit ($candidate -eq $taskCommit) -AfterPublicationFailure ($null -ne $loop.publicationGate) -RunTests ([bool]$runTests))
-                        $publishGates = @(Set-QueueCheckBaseline -Gates $publishGates -Baseline (New-QueueCheckBaseline -Mode base -Base $upstream))
+                        $publishGates = @(Set-QueueCheckBaseline -Gates $publishGates -Baseline (New-QueueCheckBaseline -Mode base -Base $upstream -Head 'HEAD'))
                         # an upstream that moved only queue tooling or docs leaves a game gate's input
                         # as the task's own gated tree, so its pass is reused instead of run again.
                         $candidateTree = ''

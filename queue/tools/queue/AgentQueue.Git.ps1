@@ -460,8 +460,9 @@ function Get-QueueChangedPaths {
 
 function Select-QueueGates {
     <# The configured gates this change needs, and one line per skipped gate saying why.
-       ChangedPaths $null = unknown: every gate runs. #>
-    param([Parameter(Mandatory)]$Config, [AllowNull()][string[]]$ChangedPaths)
+       ChangedPaths $null = unknown: every gate runs. -SkipCheckGates omits Kind: check gates
+       and their check-only prerequisites (e.g. run_tests: false or experiment/* without opt-in). #>
+    param([Parameter(Mandatory)]$Config, [AllowNull()][string[]]$ChangedPaths, [switch]$SkipCheckGates)
     $setting = {
         param($name, $default)
         if ($Config -is [System.Collections.IDictionary] -and $Config.Contains($name) -and $null -ne $Config[$name]) { return @($Config[$name]) }
@@ -478,10 +479,13 @@ function Select-QueueGates {
     $selected = @()
     $skipped = @()
     foreach ($gate in @($Config.Gates)) {
-        # A project check (Kind: check) judges the task's own change on every publishable completion: it has
-        # no scope to skip by and does not depend on run_tests (AgentQueue.Checks.ps1). The gates it Requires
-        # (the engine's asset import, say) are added below, ahead of it.
-        if (Test-QueueCheckGate $gate) { $selected += $gate; continue }
+        # A project check (Kind: check) judges the task's own change when enabled for the task
+        # (Test-QueueShouldRunCheckGates). The gates it Requires are added below, ahead of it.
+        if (Test-QueueCheckGate $gate) {
+            if ($SkipCheckGates) { continue }
+            $selected += $gate
+            continue
+        }
         switch (Get-QueueGateScope $gate) {
             'game' {
                 if ($gameChange) { $selected += $gate }
@@ -538,10 +542,16 @@ function Invoke-QueueGate {
     # Before any afkmode process starts: a task that changed the check's own configuration or what its commands run is not
     # judged by them (it is parked for the owner). Computed from git objects, never by running the worktree's code.
     if ($isCheck -and -not $CheckFallback) {
-        $policyPaths = @()
-        try { $policyPaths = @(Get-QueueCheckPolicyChanges -RepoRoot $RepoRoot -Base ([string]$Gate['CheckBaseline']['Base']) -Gate $Gate -Program $command) }
+        $baseline = $Gate['CheckBaseline']
+        $policyBase = [string]$baseline['Base']
+        $policyHead = if ($baseline -is [System.Collections.IDictionary] -and $baseline.Contains('Head')) { [string]$baseline['Head'] } else { '' }
+        $policyCheck = $null
+        try { $policyCheck = Get-QueueCheckPolicyChanges -RepoRoot $RepoRoot -Base $policyBase -Head $policyHead -Gate $Gate -Program $command -Detailed }
         catch { return (New-QueueCheckGateResult -Outcome (New-QueueGateOutcome -Name $gateName -Kind 'check-error' -Signature 'check-error:policy' -Detail "Project check not run: the protected paths could not be determined ($($_.Exception.Message))") -ErrorKind 'policy') }
-        if ($policyPaths.Count -gt 0) { return (New-QueueCheckPolicyOutcome -Gate $Gate -Paths $policyPaths) }
+        if ($null -ne $policyCheck -and @($policyCheck.Paths).Count -gt 0) {
+            Write-Host ("Project check policy-changed ({0}): base={1} head={2} changed_paths={3} protected_hits={4}" -f $gateName, $policyCheck.Base, $policyCheck.Head, $policyCheck.TotalChangedCount, @($policyCheck.Paths).Count)
+            return (New-QueueCheckPolicyOutcome -Gate $Gate -Paths @($policyCheck.Paths) -Base ([string]$policyCheck.Base) -Head ([string]$policyCheck.Head) -TotalChangedCount ([int]$policyCheck.TotalChangedCount))
+        }
     }
     $psi = New-Object Diagnostics.ProcessStartInfo
     $gateArguments = @($Gate.Arguments)

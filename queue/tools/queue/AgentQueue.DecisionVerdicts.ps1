@@ -3,15 +3,15 @@
 $script:QueueDecisionLabels = @('decision:accept', 'decision:alt-1', 'decision:alt-2', 'decision:alt-3', 'decision:amend', 'decision:reject')
 
 function Get-QueueDecisionPlan {
-    param($Issue, [object[]]$Events, [string]$Repository, [scriptblock]$GetParent, [object[]]$Comments = @())
-    $owner = ($Repository -split '/', 2)[0]
-    if ($Issue.state -ne 'OPEN' -or $Issue.title -notmatch '^\[decision\] .+' -or $Issue.author.login -ne $owner) { return $null }
+    param($Issue, [object[]]$Events, [string]$Repository, [scriptblock]$GetParent, [object[]]$Comments = @(), $Config = $null, [string[]]$TrustedLogins = @())
+    $trusted = if ($TrustedLogins.Count -gt 0) { @($TrustedLogins) } else { @(Get-QueueTrustedLogins -Repository $Repository -Config $Config) }
+    if ($Issue.state -ne 'OPEN' -or $Issue.title -notmatch '^\[decision\] .+' -or $trusted -notcontains [string]$Issue.author.login) { return $null }
     $labels = @(Get-LabelNames -Issue $Issue | Where-Object { $_ -in $script:QueueDecisionLabels })
     if (-not $labels.Count) { return $null }
     if ($labels.Count -ne 1) { throw 'Apply exactly one decision verdict label.' }
     $verdict = $labels[0]
     $last = $Events | Where-Object { $_.event -in @('labeled', 'unlabeled') -and $_.label.name -eq $verdict } | Select-Object -Last 1
-    if ($null -eq $last -or $last.event -ne 'labeled' -or $last.actor.login -ne $owner) { throw 'The repository owner must apply the verdict label.' }
+    if ($null -eq $last -or $last.event -ne 'labeled' -or $trusted -notcontains [string]$last.actor.login) { throw 'A trusted maintainer must apply the verdict label.' }
     if ($verdict -eq 'decision:reject') { return [pscustomobject]@{ verdict = $verdict; packet = $null; admitted = $false } }
     $body = [string]$Issue.body
     $metadata = Get-QueueMetadataBlock -Body $body
@@ -22,7 +22,7 @@ function Get-QueueDecisionPlan {
             throw 'Parent investigation must identify one issue in this repository.'
         }
         $parent = & $GetParent ([int]$link.Groups[1].Value)
-        if ($null -eq $parent -or $parent.author.login -ne $owner) { throw 'Parent investigation must be written by the repository owner.' }
+        if ($null -eq $parent -or $trusted -notcontains [string]$parent.author.login) { throw 'Parent investigation must be written by a trusted maintainer.' }
         $metadata = Get-QueueMetadataBlock -Body ([string]$parent.body)
     }
     $branches = [regex]::Matches($metadata, '(?m)^target_branch:[^\r\n]*')
@@ -37,9 +37,9 @@ function Get-QueueDecisionPlan {
     }
     if ($verdict -eq 'decision:accept' -and $body -notmatch '(?im)^#{2,3}\s+Recommendation\b') { throw 'Add a Recommendation section before accepting.' }
     if ($verdict -eq 'decision:amend') {
-        $comment = $Comments | Where-Object { $_.author.login -eq $owner -and $_.body -and
+        $comment = $Comments | Where-Object { $trusted -contains [string]$_.author.login -and $_.body -and
             $_.body -notmatch ('<!--\s*' + $script:QueueMarkerPrefix + '') } | Select-Object -Last 1
-        if ($null -eq $comment) { throw 'Add an owner comment with the binding amendment.' }
+        if ($null -eq $comment) { throw 'Add a maintainer comment with the binding amendment.' }
         $choice = "Implement the owner amendment in comment $($comment.id).`n`n> " + (([string]$comment.body).Trim() -replace '\r?\n', "`n> ")
     }
     $marker = "<!-- $($script:QueueMarkerPrefix)-decision:$($Issue.number) -->"
@@ -86,7 +86,9 @@ function Get-QueueDecisionEvents {
 }
 
 function Invoke-QueueDecisionVerdicts {
-    param([string]$StateRoot, [string]$Repository, [switch]$Idle)
+    param([string]$StateRoot, [string]$Repository, $Config = $null, [switch]$Idle)
+    $effectiveConfig = if ($null -ne $Config) { $Config } else { Get-QueueConfig }
+    $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config $effectiveConfig)
     $root = Join-Path $StateRoot 'decision-verdicts'
     $clock = Join-Path $root 'last-pass.json'
     $last = Read-QueueJson -Path $clock
@@ -103,7 +105,7 @@ function Invoke-QueueDecisionVerdicts {
                     @(Get-QueueAllIssueComments -Repository $Repository -Number $number)
                 } else { @() }
                 $plan = Get-QueueDecisionPlan -Issue $issue -Events @(Get-QueueDecisionEvents -Repository $Repository -Number $number) `
-                    -Repository $Repository -Comments $comments -GetParent { param($n) Get-QueueIssue -Repository $Repository -Number $n }
+                    -Repository $Repository -Comments $comments -TrustedLogins $trusted -GetParent { param($n) Get-QueueIssue -Repository $Repository -Number $n }
                 if ($null -eq $plan) { return }
                 $path = Join-Path $root (($Repository -replace '/', '-') + "-$number.json")
                 $journal = Read-QueueJson -Path $path
@@ -120,7 +122,7 @@ function Invoke-QueueDecisionVerdicts {
                 }
                 $issues = @(Get-QueueRepositoryIssues -Repository $Repository)
                 $login = Get-QueuePublishingLogin
-                if ((Get-QueueTrustedLogins -Repository $Repository -Config (Get-QueueConfig)) -notcontains $login) {
+                if ($trusted -notcontains $login) {
                     throw 'The queue publishing login must be a trusted task author.'
                 }
                 $child = Publish-QueueJournalIssue -Entry $journal.packet -Body $journal.packet.body -Repository $Repository `
@@ -134,7 +136,7 @@ function Invoke-QueueDecisionVerdicts {
                     if ($labels -notcontains 'agent:ready') {
                         $fresh = Get-QueueIssue -Repository $Repository -Number $number
                         $current = Get-QueueDecisionPlan -Issue $fresh -Events @(Get-QueueDecisionEvents -Repository $Repository -Number $number) `
-                            -Repository $Repository -Comments $comments -GetParent { param($n) Get-QueueIssue -Repository $Repository -Number $n }
+                            -Repository $Repository -Comments $comments -TrustedLogins $trusted -GetParent { param($n) Get-QueueIssue -Repository $Repository -Number $n }
                         if ($null -eq $current -or $current.verdict -ne $journal.verdict) { throw 'The owner changed the verdict before admission.' }
                         Set-QueueIssueLabels -Repository $Repository -Number $child.number -Add @('agent:ready')
                     }
@@ -158,7 +160,7 @@ function Invoke-QueueAddonMaintenance {
     param([string]$StateRoot, [string]$Repository, $Config, [switch]$Idle, [switch]$NoPublish)
     Resume-QueueIssueRequests -StateRoot $StateRoot -Repository $Repository
     if ($NoPublish) { return }
-    try { Invoke-QueueDecisionVerdicts -StateRoot $StateRoot -Repository $Repository -Idle:$Idle }
+    try { Invoke-QueueDecisionVerdicts -StateRoot $StateRoot -Repository $Repository -Config $Config -Idle:$Idle }
     catch { Write-Warning "Decision verdict scan will retry: $($_.Exception.Message)" }
     $master = Get-QueueConfigValue -Config $Config -Name 'MasterIssue' -Default ''
     if ($master) {

@@ -76,6 +76,30 @@ function Get-QueueAllGatesOrdered {
     return @($Config.Gates)
 }
 
+function Test-QueueShouldRunCheckGates {
+    <# True when Kind: check gates (and their ProtectedPaths policy guard) should run for a task.
+       By default, Kind: check gates run on default-branch tasks with run_tests: true, and are skipped
+       on run_tests: false tasks or non-default experiment/* (and requires_human_test_after: true)
+       branches unless explicitly opted in via issue metadata (`run_checks: true`) or gate setting
+       (`AlwaysRun: true`). #>
+    param(
+        [Parameter(Mandatory)]$Config,
+        [AllowEmptyString()][string]$Body = '',
+        [AllowEmptyString()][string]$TargetBranch = '',
+        [bool]$RunTests = $true
+    )
+    $checkGates = @(Get-QueueCheckGates -Config $Config)
+    if ($checkGates.Count -eq 0) { return $false }
+    if ($Body -and (Get-Command Test-QueueFlag -ErrorAction SilentlyContinue) -and (Test-QueueFlag -Body $Body -Name 'run_checks' -Default $false)) { return $true }
+    foreach ($gate in $checkGates) {
+        if ([bool](Get-QueueCheckGateSetting -Gate $gate -Name 'AlwaysRun' -Default $false)) { return $true }
+    }
+    if (-not $RunTests) { return $false }
+    if ($Body -and (Get-Command Test-QueueRequiresHumanValidation -ErrorAction SilentlyContinue) -and (Test-QueueRequiresHumanValidation -Body $Body)) { return $false }
+    if ($TargetBranch -match '(?i)^experiment/') { return $false }
+    return $true
+}
+
 function Select-QueueCheckRunGates {
     <# Only the project checks of Gates and the gates they Require: what runs when run_tests asks for no build or test
        gates, and for a task commit that was already fully gated (a fast-forward at publication). #>
@@ -190,9 +214,10 @@ function Get-QueueCheckSessionId {
 function New-QueueCheckBaseline {
     <# Mode 'session': compare with the snapshot Session (taken in the worktree, on Base, before the worker
        started). Mode 'base': compare with the commit Base. Base is always the commit the comparison point
-       was taken at: it identifies the baseline in the reuse key. #>
-    param([Parameter(Mandatory)][ValidateSet('session', 'base')][string]$Mode, [string]$Session = '', [Parameter(Mandatory)][string]$Base, [string]$Note = '')
-    return @{ Mode = $Mode; Session = $Session; Base = $Base; Note = $Note }
+       was taken at: it identifies the baseline in the reuse key. Head (optional, e.g. 'HEAD') restricts
+       policy-change checks to the committed range Base..Head instead of the live working tree. #>
+    param([Parameter(Mandatory)][ValidateSet('session', 'base')][string]$Mode, [string]$Session = '', [Parameter(Mandatory)][string]$Base, [string]$Note = '', [string]$Head = '')
+    return @{ Mode = $Mode; Session = $Session; Base = $Base; Note = $Note; Head = $Head }
 }
 
 function Set-QueueCheckBaseline {
@@ -558,24 +583,42 @@ function Test-QueueCheckPathProtected {
 function Get-QueueCheckPolicyChanges {
     <# The paths the task changed since Base that the check trusts, found BEFORE any check process starts (git only): anything
        under .afkmode/, the gate's explicit ProtectedPaths, and the folder of every file or folder the base configuration's
-       check commands run (Get-QueueCheckAutoProtected). The cheap sets are tested first; the configuration is read only
-       when something else changed. Throws when the changed paths or the configuration cannot be read. #>
-    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Base, [Parameter(Mandatory)]$Gate, [Parameter(Mandatory)][string]$Program)
-    $changed = @(Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $Base)
-    if ($changed.Count -eq 0) { return @() }
-    $explicit = @('.afkmode/**', '.afkmode') + @(Get-QueueCheckGateSetting -Gate $Gate -Name 'ProtectedPaths' -Default @() | ForEach-Object { [string]$_ })
-    $hits = @($changed | Where-Object { Test-QueueCheckPathProtected -Path ([string]$_).Replace('\', '/') -Patterns $explicit })
-    if ($hits.Count -gt 0) { return $hits }
-    $auto = @(Get-QueueCheckAutoProtected -RepoRoot $RepoRoot -Base $Base -Program $Program)
-    return @($changed | Where-Object { Test-QueueCheckPathProtected -Path ([string]$_).Replace('\', '/') -Patterns $auto })
+       check commands run (Get-QueueCheckAutoProtected). When Head is supplied (e.g. 'HEAD' during publication), compares
+       commit-to-commit (Base..Head) instead of the live working tree. The cheap sets are tested first; the configuration
+       is read only when something else changed. Throws when the changed paths or the configuration cannot be read. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Base, [Parameter(Mandatory)]$Gate, [Parameter(Mandatory)][string]$Program, [string]$Head = '', [switch]$Detailed)
+    $changed = @(Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $Base -Head $Head)
+    $hits = @()
+    if ($changed.Count -gt 0) {
+        $explicit = @('.afkmode/**', '.afkmode') + @(Get-QueueCheckGateSetting -Gate $Gate -Name 'ProtectedPaths' -Default @() | ForEach-Object { [string]$_ })
+        $hits = @($changed | Where-Object { Test-QueueCheckPathProtected -Path ([string]$_).Replace('\', '/') -Patterns $explicit })
+        if ($hits.Count -eq 0) {
+            $auto = @(Get-QueueCheckAutoProtected -RepoRoot $RepoRoot -Base $Base -Program $Program)
+            $hits = @($changed | Where-Object { Test-QueueCheckPathProtected -Path ([string]$_).Replace('\', '/') -Patterns $auto })
+        }
+    }
+    if ($Detailed) {
+        return [pscustomobject]@{
+            Paths = @($hits)
+            Base = $Base
+            Head = $(if ($Head) { $Head } else { '<working-tree>' })
+            TotalChangedCount = $changed.Count
+        }
+    }
+    return @($hits)
 }
 
 function New-QueueCheckPolicyOutcome {
     <# policy-changed: the task changed the check's own configuration or a file it names, so a pass proves nothing.
        Parked for the owner (agent:blocked), never a fix round. #>
-    param([Parameter(Mandatory)]$Gate, [Parameter(Mandatory)][string[]]$Paths, [int]$Seconds = 0)
+    param([Parameter(Mandatory)]$Gate, [Parameter(Mandatory)][string[]]$Paths, [int]$Seconds = 0, [string]$Base = '', [string]$Head = '', [int]$TotalChangedCount = -1)
+    $context = @()
+    if ($Base) { $context += "base=$Base" }
+    if ($Head) { $context += "head=$Head" }
+    if ($TotalChangedCount -ge 0) { $context += "changed_paths=$TotalChangedCount" }
+    $contextLine = if ($context.Count -gt 0) { "`nComparison: $($context -join ', ')" } else { '' }
     $detail = "The project check's own policy changed in this task, so the check was not run:`n" + (@($Paths | Select-Object -First 20 | ForEach-Object { "  $_" }) -join "`n") +
-        $(if (@($Paths).Count -gt 20) { "`n  ... and $(@($Paths).Count - 20) more" } else { '' }) +
+        $(if (@($Paths).Count -gt 20) { "`n  ... and $(@($Paths).Count - 20) more" } else { '' }) + $contextLine +
         "`nThese paths are the check's own configuration or what its commands run (.afkmode/, the gate's ProtectedPaths, the folders of the programs the base configuration runs): a change to them needs the owner's review and its own task."
     $outcome = New-QueueGateOutcome -Name ([string]$Gate['Name']) -Kind 'policy-changed' -ExitCode 0 -Seconds $Seconds -Signature ('policy-changed:' + ((@($Paths | Sort-Object) | Select-Object -First 5) -join ';')) -Detail $detail
     return (New-QueueCheckGateResult -Outcome $outcome)
