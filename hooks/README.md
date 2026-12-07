@@ -1,4 +1,55 @@
-# afkmode-hooks
+# 🪝 Session hooks (`afkmode hooks`)
+
+One hook setup for **Claude Code** and **Codex**. It runs your project checks when an agent finishes a turn and steers the agent past stuck permission prompts, without looping.
+
+## ✨ What it does
+
+- 📸 **SessionStart** runs the commands you configure, typically a snapshot of your working tree so edits you made before the session aren't blamed on the agent.
+- 🛑 **Stop (block once)** runs your checks when the agent finishes a turn. A turn with blocking findings is blocked **once** so the agent can fix them; the continuation only reports what is still wrong, so it can't loop forever.
+- 🔐 **Permission recovery** (off by default) declines the first few shell permission prompts with a nudge toward a simpler command. It only declines; it never approves anything.
+
+> 🛡️ **Errors don't stop the session.** A hook that fails unexpectedly shows a non-blocking message and exits 0.
+
+Nothing runs until you configure commands: with no `session_start.commands` or `stop.commands`, and permission recovery off, there is nothing to install.
+
+## ⚡ Install
+
+```
+afkmode hooks install --project <path>
+```
+
+This adds afkmode's entries to the project's `.claude/settings.json` and `.codex/hooks.json` and leaves your other hooks alone.
+
+- `afkmode hooks status --project <path>` shows what is installed.
+- `afkmode hooks uninstall --project <path>` removes only afkmode's entries.
+
+> 🔄 Restart your agent session after installing. In Codex, trust the changed hooks in `/hooks`.
+
+## ⚙️ Basic config
+
+Add this under `hooks:` in `.afkmode/config.yml`:
+
+```yaml
+hooks:
+  opt_out_env: []              # env vars that switch every hook off (set for unattended queue workers)
+  session_start:
+    commands:
+      - ["afkmode", "check", "snapshot", "--session", "{session_id}"]
+  stop:
+    commands:
+      - ["afkmode", "check", "run", "--session", "{session_id}", "--json"]
+    block_once: true           # default true
+  permission_recovery:
+    enabled: true              # default false
+    declines: 2                # nudges before you are prompted as usual
+    tools: [Bash, PowerShell]
+```
+
+Placeholders, timeouts, the exact blocking rules and the installed entries are in the reference below.
+
+---
+
+## Reference
 
 One hook dispatcher for Claude Code and Codex: session snapshot, a Stop check that blocks once per turn and then only reports, permission recovery, and an installer that registers it all without disturbing other hooks. Depends only on `afkmode-core`. It runs commands; it does not import `afkmode-check`.
 
@@ -16,7 +67,7 @@ The client is auto-detected when `--client` is omitted (Codex payloads carry `tu
 
 A hook never crashes the session: any unexpected error becomes a non-blocking `systemMessage` and exit code 0. Answers are `{}` (nothing to say), `{"systemMessage": ...}` (report), or `{"decision": "block", "reason": ...}` (Stop only), which both clients understand.
 
-## Configuration
+### Configuration
 
 Section `hooks` (defaults in `afkmode_hooks/defaults.yml`):
 
@@ -38,7 +89,7 @@ hooks:
 
 Placeholders in command arguments: `{session_id}`, `{project_root}`, `{client}`, `{transcript_path}`. Commands run with the project root as working directory and stdin closed. `timeout_seconds` is the budget for all commands of that event; a command that exceeds it is killed with its process tree. Commands also see `AFKMODE_CLIENT`, `AFKMODE_HOOK_EVENT` and `AFKMODE_SESSION_ID`.
 
-## Handlers
+### Handlers
 
 **SessionStart** runs the `session_start` commands (for example a snapshot). It never blocks; a failing command is reported as a message.
 
@@ -52,7 +103,7 @@ Placeholders in command arguments: `{session_id}`, `{project_root}`, `{client}`,
 
 **Permission recovery** (`permission_recovery.enabled`) declines the first `declines` consecutive permission requests for the listed tools with a nudge toward a simpler command, once each; a repeated command, the next request in a row, or more than three times `declines` per ten-minute window prompts normally. A successful tool call (`PostToolUse`) resets the consecutive count. In Claude Code auto mode, a `Classifier unavailable` denial gets one retry signal per window. It only declines; it never approves anything. State is counters and command hashes in the afkmode state folder.
 
-## Installing the hooks into a project
+### Installing the hooks into a project
 
 ```
 afkmode hooks install --project <path>      # writes .claude/settings.json and .codex/hooks.json entries
@@ -74,7 +125,7 @@ Codex entry (`.codex/hooks.json`):
 
 Permission recovery adds `PermissionRequest` (and for Claude Code `PermissionDenied`) with a `matcher` of the configured tools, and `PostToolUse` with the tools plus `Read|Glob|Grep`.
 
-## Tests
+### Tests
 
 ```
 pip install -e ../core -e . pytest

@@ -12,7 +12,7 @@ afkmode is a set of separately installable tools that let coding agents keep wor
 | `point-and-talk/` | `afkmode-point-and-talk` | `afkmode_talk` | Point and Talk: record the screen while you point and talk, transcribe, extract frames, turn the session into findings. Command `afkmode talk`. |
 | `queue/` | PowerShell module folder | — | The agent queue engine (Windows PowerShell 5.1 compatible; new code also runs on PowerShell 7). Reads its settings as JSON from `afkmode config --json --section queue`. |
 | `packs/godot/` | `afkmode-godot` | `afkmode_godot` | Godot checks (resource paths, parser warnings, engine version, import cache), launcher helpers. |
-| `skills/` | — | — | Generic agent procedures that projects adopt through thin adapters. |
+| `point-and-talk/skills/` | — | — | Agent skills that review Point and Talk recordings (`point-and-talk-review`) and triage the findings into issues (`point-and-talk-triage`). |
 | `examples/` | — | — | A sample profile, project config and plugin. |
 
 Rules:
