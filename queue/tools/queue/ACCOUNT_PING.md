@@ -137,9 +137,8 @@ pwsh -NoProfile -File tools/queue/Sync-QueueAccountQuota.ps1 -Account claude:wor
 pwsh -NoProfile -File tools/queue/Sync-QueueAccountQuota.ps1 -Account claude:work
 ```
 
-From a project, copy the engine's `templates/QueueEngineShim.ps1` to
-`tools/queue/Sync-QueueAccountQuota.ps1`, as for the other engine scripts, so it runs the pinned
-engine. The command touches only the named account's entry in the machine-wide `SharedState`,
+From a project, run it through the project's launcher, with no forwarding script:
+`tools\queue\START_AGENT_QUEUE.cmd /tool:Sync-QueueAccountQuota -Account <provider:name> [-WhatIf]`. The command touches only the named account's entry in the machine-wide `SharedState`,
 needs no watcher restart, sends no model request, redeems no banked reset and never uses API
 credits. Watchers apply the same rules on their own:
 

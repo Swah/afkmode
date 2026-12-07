@@ -2,7 +2,7 @@
 # engine script's name) and by its START_AGENT_QUEUE.cmd. Points the shared engine at this checkout as its
 # project, the way Launch-AgentQueue.ps1 does, and finds the engine to run:
 #   - START_AGENT_QUEUE.cmd always runs Launch-AgentQueue.ps1 of the engine checkout named by
-#     queue.Engine.Checkout in `afkmode config` (machine layer): the launcher itself picks and copies the pinned
+#     queue.Engine.Checkout in `afkmode config` (machine layer): the launcher itself selects and copies the
 #     engine, so a launcher fix applies at once and a broken copy is never what starts the queue;
 #   - an engine-script shim (Get-QueueEngineDir) runs the script of the pinned copy the running watcher uses
 #     (<project>\.agent-run\engine\current) when there is one that this engine made (its engine-snapshot.json

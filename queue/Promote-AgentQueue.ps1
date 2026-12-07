@@ -9,8 +9,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Runs the engine's fast and smoke checks on one pushed commit and prints its sha: the value of
-# queue.Engine.Pin. With -ProfilePath the Pin line of that YAML file is rewritten for you to commit.
+# Optional. Watchers run the latest origin/main by default, so nothing needs promoting. This runs the engine's
+# fast and smoke checks on one pushed commit and prints its sha; with -ProfilePath that sha is written as the
+# queue.Engine.Pin troubleshooting override (remove the line, or set it to latest, to go back to the default).
 # Running watchers keep their engine until they are restarted. Run it from a short checkout path: the
 # suites build nested test repositories near Windows' 260-character limit.
 $repo = (& git -C $PSScriptRoot rev-parse --show-toplevel)
@@ -70,6 +71,6 @@ try {
 finally { & git -C $repo worktree remove $work }
 if ($ProfilePath) {
     Set-QueueProfilePin -Path $ProfilePath -Sha $sha
-    Write-Host "Engine.Pin in $ProfilePath is now $sha. Commit that file; each watcher takes it at its next start."
+    Write-Host "Engine.Pin in $ProfilePath is now $sha (an override of the latest-engine default). Each watcher takes it at its next start."
 }
 Write-Host $sha

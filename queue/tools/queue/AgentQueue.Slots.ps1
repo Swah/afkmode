@@ -657,7 +657,7 @@ function Update-QueueHolds {
         if (-not $loaded -or -not $releasable) {
             if (-not $script:QueueRestartAnnounced.ContainsKey($announce)) {
                 $script:QueueRestartAnnounced[$announce] = $true
-                if ($foreign) { Write-Host ("Engine repair {0} is closed, but this watcher still runs the engine it was held under: update Engine.Pin, then restart the watcher so #{1} runs." -f $announce, $entry.Key) }
+                if ($foreign) { Write-Host ("Engine repair {0} is closed, but this watcher still runs the engine it was held under: restart the watcher (it starts on the latest engine) so #{1} runs." -f $announce, $entry.Key) }
                 else { Write-Host ("Repair #{0} landed after this watcher started: restart the watcher (stop, pull, start) so #{1} runs with the repaired config." -f $repair, $entry.Key) }
             }
             continue

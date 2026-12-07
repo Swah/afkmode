@@ -61,7 +61,7 @@ The full field list, decisions and follow-up issues are under "Writing tasks" in
 
 These live under `queue:`. Keys keep their PascalCase.
 
-- 👤 **Profile (`profile.yml`):** `Accounts` (in fallback order), `GitHubUser`, `Engine.Pin` (the engine commit watchers run)
+- 👤 **Profile (`profile.yml`):** `Accounts` (in fallback order), `GitHubUser`, `Engine.Pin` (optional: a troubleshooting override of the engine commit; by default watchers run the latest `origin/main`)
 - 💻 **Machine (`machine.yml`):** `Engine.Checkout` (your clone of this repository)
 - 📦 **Project (`.afkmode/config.yml`):** `Project`, `Repository`, `DefaultBranch`, `TrustedAuthors`, `Gates`
 
@@ -90,14 +90,14 @@ The engine is Windows PowerShell 5.1 compatible (the `.cmd` launchers start `pow
 | Here (the engine) | In each project or in the profile |
 |---|---|
 | `tools/queue`: the engine, base prompts, schemas, the worker guard, the engine's checks | `.afkmode/config.yml`: a `queue:` section with the project's identity, gates, path scopes and trusted authors |
-| `tools/accounts`: the account registry and usage readers | the profile (afkmode's private layer): `queue.Accounts`, `GitHubUser`, `Engine.Pin` |
+| `tools/accounts`: the account registry and usage readers | the profile (afkmode's private layer): `queue.Accounts`, `GitHubUser`, optional `Engine.Pin` |
 | `templates/`: a project's start and stop scripts, `Use-QueueEngine.ps1` and `QueueEngineShim.ps1` | optional `tools/queue/queue.hooks.ps1` (host-artifact and merge hooks) and `queue.prompt.md` |
 | `Launch-AgentQueue.ps1`, `Promote-AgentQueue.ps1` | issues and the git-ignored `.agent-run/` state |
 | `tests/fixtures/`: generic projects for the engine's own checks | |
 
 ### Settings
 
-The engine reads no per-project settings file. `afkmode config --json --section queue --project <root>` merges the layers (defaults, the profile, the project's `.afkmode/config.yml`, `machine.yml`, `local.yml`). The engine starts from its own `tools/queue/queue.defaults.psd1` and merges the resolved section over it with the same rule afkmode uses: **mappings merge key by key, lists and scalars replace, and a null value (an empty YAML key) never overrides a default.** So `GeminiReview: { Enabled: true }` keeps the other `GeminiReview` defaults, and `Accounts` or `Gates` lists are replaced whole. Keys keep their PascalCase under `queue:`. A missing `afkmode` command, or a resolver error, stops the engine with a message: it never runs on guessed settings. A setting the engine requires and cannot find stops it with a message that names the key and the layer it belongs in: `Project` and `Gates` in the project's `.afkmode/config.yml`; `Accounts`, `GitHubUser` and `Engine.Pin` in the profile; `Engine.Checkout` in `machine.yml`.
+The engine reads no per-project settings file. `afkmode config --json --section queue --project <root>` merges the layers (defaults, the profile, the project's `.afkmode/config.yml`, `machine.yml`, `local.yml`). The engine starts from its own `tools/queue/queue.defaults.psd1` and merges the resolved section over it with the same rule afkmode uses: **mappings merge key by key, lists and scalars replace, and a null value (an empty YAML key) never overrides a default.** So `GeminiReview: { Enabled: true }` keeps the other `GeminiReview` defaults, and `Accounts` or `Gates` lists are replaced whole. Keys keep their PascalCase under `queue:`. A missing `afkmode` command, or a resolver error, stops the engine with a message: it never runs on guessed settings. A setting the engine requires and cannot find stops it with a message that names the key and the layer it belongs in: `Project` and `Gates` in the project's `.afkmode/config.yml`; `Accounts` and `GitHubUser` in the profile (and `Engine.Pin`, when it is used); `Engine.Checkout` in `machine.yml`.
 
 Order of precedence for what the engine sees:
 
@@ -125,7 +125,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Project.LinkedFolders` | In `Project` (list, empty by default): ignored folders of the host checkout, relative to the project root (a game engine's editor folder, a package cache), that every task worktree gets as a junction instead of a copy. Cleanup unlinks them and never touches the shared folder. |
 | `Repair` | `Enabled`, `MaxOpen`, `EngineRepository` (none by default), `EngineAutoQueue` (false), `EngineIssueDetail` (`structured`, or `full`), `EvidenceInProject` (false). See "Self-repair". |
 | `Resets` | `RedeemCommand`: an optional argv that spends a banked usage reset. |
-| `Engine` | `Checkout` (this machine's clone of the engine repository) and `Pin` (the commit watchers run). |
+| `Engine` | `Checkout` (this machine's clone of the engine repository) and `Pin` (empty or `latest`, the default: the latest `origin/main`; a full sha: a troubleshooting override). See "Engine selection". |
 | `SharedState` | The machine-wide account state folder. Empty means `%LOCALAPPDATA%\AgentQueue` (the name is kept so state written by earlier engines carries over). |
 | `AgyVerbs`, `PingAccounts`, `MapProof`, `WorkerDeniedPaths`, `MasterIssue` | Optional features, below. |
 
@@ -144,13 +144,20 @@ The engine recognises a few things in a project's own tooling by pattern. All ar
 
 The map-proof messages name the file in `MapProof.Artifact`.
 
-### Pinned engine
+### Engine selection
 
-`Launch-AgentQueue.ps1 -Project <root>` runs a copy of the engine, never the checkout being edited. The wanted commit is `-Pin`, else (for a command about a running watcher, such as `/stop` or `/status`) the engine recorded in `<project>\.agent-run\engine\current`, else `queue.Engine.Pin`. The commit must be an ancestor of `origin/main` in `queue.Engine.Checkout`; when the checkout lacks it (a pin bumped since the last fetch) the launcher fetches `origin main` once and asks again. The launcher copies it with `git archive <sha> queue` into `<project>\.agent-run\engine\<sha>`, records `engine-snapshot.json` (the engine's identity `source: afkmode/queue`, the commit, and a hash of `tools` and of the launcher), and makes the copy again if either changed since. A folder without that identity (a leftover copy of an earlier engine) is not a copy of this engine: it is ignored, and `current` and `last-good` pointing at one count as absent. The copy must pass `Test-EngineStartup.ps1`; if that fails, or the watcher dies during startup, the launcher goes back once to `last-good` and logs it in `rollbacks.log`. A watcher that got going and ran for a minute (or exited cleanly) becomes `last-good`.
+`Launch-AgentQueue.ps1 -Project <root>` runs a copy of the engine, never the checkout being edited. Which commit:
 
-`Promote-AgentQueue.ps1 [-Commit <ref>] [-ProfilePath <yml>]` runs the fast and smoke suites on a detached worktree of an `origin/main` commit and prints its sha. With `-ProfilePath` it rewrites the `Pin:` line under `Engine:` of that YAML file, for you to commit. Run it from a short checkout path: the suites build nested test repositories near Windows' 260-character limit. Watchers take the new pin at their next start.
+1. `-Pin <sha>`, when given.
+2. For a command about the running watcher (`/status`, `/pause`, `/resume`, `/stop`, `/stop-now`, `/stop-issue`), the engine that watcher runs, recorded in `<project>\.agent-run\engine\current`. A watcher is never handed a newer engine underneath it.
+3. `queue.Engine.Pin`, when it holds a full sha: a troubleshooting override (to hold a project on a known commit, or to try one). Remove it, or set it to `latest`, to go back to the default.
+4. Otherwise (the default) the **latest `origin/main`** of `queue.Engine.Checkout`: the launcher fetches `origin main` once, then reads `refs/remotes/origin/main`. When the fetch fails (offline, GitHub down) it uses the `origin/main` the checkout already knows and says so. A merged engine fix therefore reaches every project at its next start; nothing needs promoting.
 
-The start and stop scripts of a project (`templates/`) always run the launcher of `Engine.Checkout`, which picks and copies the pinned engine, so a launcher fix applies at once and a damaged copy is never what starts the queue. Only the engine-script shims (`QueueEngineShim.ps1` under an engine script's name, such as `Supervise-AgentQueue.ps1`) use the `current` copy of a running watcher, when it carries the engine's identity, else the checkout. A shim resolves the settings afresh on every call, while the watcher keeps the settings it started with.
+Every launch prints one `ENGINE:` line: the commit, how it was chosen, and whether it is unchanged or `updated from` the last good engine. The commit must be an ancestor of `origin/main`; for a pin the checkout lacks, the launcher fetches once and asks again. The launcher copies the commit with `git archive <sha> queue` into `<project>\.agent-run\engine\<sha>` once, records `engine-snapshot.json` (the engine's identity `source: afkmode/queue`, the commit, and a hash of `tools` and of the launcher), and makes the copy again only if either changed since. A folder without that identity (a leftover copy of an earlier engine) is not a copy of this engine: it is ignored, and `current` and `last-good` pointing at one count as absent. The copy must pass `Test-EngineStartup.ps1`; if that fails, or the watcher dies during startup, the launcher goes back once to `last-good`, prints `ENGINE ROLLBACK` and logs it in `rollbacks.log`. A watcher that got going and ran for a minute (or exited cleanly) becomes `last-good`. A running watcher never fetches or copies an engine: selection happens only at launch.
+
+`Promote-AgentQueue.ps1 [-Commit <ref>] [-ProfilePath <yml>]` is optional: it runs the fast and smoke suites on a detached worktree of an `origin/main` commit and prints its sha; with `-ProfilePath` it writes that sha as the `Pin:` override. Run it from a short checkout path: the suites build nested test repositories near Windows' 260-character limit.
+
+The start and stop scripts of a project (`templates/`) always run the launcher of `Engine.Checkout`, which selects and copies the engine, so a launcher fix applies at once and a damaged copy is never what starts the queue. Any engine script runs through it as `START_AGENT_QUEUE.cmd /tool:<Name> [arguments]` (for example `/tool:Sync-QueueAccountQuota -Account codex:personal -WhatIf`): the script of the running watcher's engine when that engine has it, else of the selected engine. A project therefore needs no forwarding script for a new engine command. The older engine-script shims (`QueueEngineShim.ps1` under an engine script's name, such as `Supervise-AgentQueue.ps1`) keep working: they use the `current` copy of a running watcher, when it carries the engine's identity, else the checkout. A shim resolves the settings afresh on every call, while the watcher keeps the settings it started with.
 
 ### Commands
 
@@ -168,7 +175,8 @@ From the project root, `START_AGENT_QUEUE.cmd` forwards to the launcher.
 | `/stop-now` | Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and parked. |
 | `/stop-issue:N` and `/resume-issue:N` | Stops one task and keeps its work, and makes it ready again. |
 | `/usage` | Each account's 5-hour and weekly usage. |
-| `/test` and `/smoke` | The engine's offline checks and integration smoke on the pinned engine. |
+| `/test` and `/smoke` | The engine's offline checks and integration smoke on the selected engine. |
+| `/tool:<Name> [arguments]` | Runs the engine script `tools/queue/<Name>.ps1` (or `.cmd`) for this project. See "Engine selection". |
 
 `tools\queue\Supervise-AgentQueue.ps1` (`status`, `ready`, `inspect -Issue N`, `events`, `nudge`, `pause`, `resume`, `stop`, `stop-issue`, `resume-issue`, `stop-now`, `park`, `cleanup`) supervises a running watcher and prints one JSON line per row.
 
@@ -257,7 +265,7 @@ The judgment step names the target of a repair. `game` (the default) files it in
 
 **What an engine repair publishes.** `Repair.EngineIssueDetail: structured` (the default) files only fixed fields: the failure class (the first part of the signature, from a fixed list of classes such as `gate`, `loop`, `quiet`, `long-process`, `review`, `no-result`; anything else is `other`), a short hash of the full signature (it dedupes repairs across projects and machines and matches the issue marker), the engine file, the engine commit, a generic title built from them and a count of held tasks. The raw signature can hold an agent's command, a path or a gate name, so it never leaves the machine either: it stays in the local evidence file and the ledger. Nothing the judgment model wrote and no log text leaves the machine, and it names no project repository or task. The full evidence is kept under `<project>\.agent-run\engine-repairs\`, and with `Repair.EvidenceInProject: true` also filed as an issue in the project's own repository. `EngineIssueDetail: full` publishes the model's title and text upstream: use it only when the engine repository is as private as the project, never for a public one.
 
-A held task is released when its repair issue is closed as not planned, or closed as completed while the running engine commit is a strict descendant of the commit recorded when the task was held (a fix lives upstream, so it cannot be recognised by a commit message; a rollback to an older engine releases nothing): update `Engine.Pin`, then restart the watcher.
+A held task is released when its repair issue is closed as not planned, or closed as completed while the running engine commit is a strict descendant of the commit recorded when the task was held (a fix lives upstream, so it cannot be recognised by a commit message; a rollback to an older engine releases nothing): restart the watcher once the fix is merged, and it starts on the latest engine.
 
 ### Optional features
 
@@ -302,7 +310,7 @@ Never ask a worker to wait for the owner: split the work so the queued task buil
 
 ### Supervising
 
-Let the watcher work: check-ins, time budgets and judgment runs already handle stuck and slow runs. Step in when `status` shows something it cannot see: a cause outside the repository, an owner decision, a pattern across tasks, preferring `nudge` and owner comments on the issue (they reach the worker live). Never apply `agent:ready` to an issue the owner did not ask to queue, edit a worker's worktree or the queue's state files, run a second watcher on a repository, or promote an engine.
+Let the watcher work: check-ins, time budgets and judgment runs already handle stuck and slow runs. Step in when `status` shows something it cannot see: a cause outside the repository, an owner decision, a pattern across tasks, preferring `nudge` and owner comments on the issue (they reach the worker live). Never apply `agent:ready` to an issue the owner did not ask to queue, edit a worker's worktree or the queue's state files, run a second watcher on a repository, or pin an engine.
 
 ### Checks
 

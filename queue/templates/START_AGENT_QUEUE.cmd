@@ -1,6 +1,6 @@
 @echo off
 rem A project's tools\queue\START_AGENT_QUEUE.cmd: runs the shared engine's launcher. The engine is found by
-rem Use-QueueEngine.ps1 (beside this file): always the launcher of queue.Engine.Checkout, which picks and copies the pinned engine.
+rem Use-QueueEngine.ps1 (beside this file): always the launcher of queue.Engine.Checkout, which selects (by default the latest origin/main) and copies the engine.
 setlocal
 rem A PowerShell 7 parent leaves its PSModulePath behind, and Windows PowerShell 5.1 would load PS7 modules.
 set "PSModulePath="

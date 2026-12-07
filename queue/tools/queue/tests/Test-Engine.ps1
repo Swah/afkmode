@@ -184,13 +184,20 @@ try {
     Copy-Item -LiteralPath (Join-Path $QueueDir 'queue.defaults.psd1') -Destination $q
     $git = { $r = Invoke-TestNative git (@('-C', $engRepo, '-c', 'user.name=t', '-c', 'user.email=t@t') + $args); if ($r.ExitCode -ne 0) { throw $r.Output }; $r.Output.Trim() }
     $null = Invoke-TestNative git @('init', '-q', '-b', 'main', $engRepo)
+    # The engine's origin: a local bare repository, so the launcher's fetch of the latest engine is real.
+    $engOrigin = Join-Path $root 'engine-origin.git'
+    $null = Invoke-TestNative git @('init', '-q', '--bare', '-b', 'main', $engOrigin)
+    $null = & $git remote add origin $engOrigin
     $commit = {
-        param([string]$Label, [int]$CheckExit, [int]$RunExit, [string]$Message)
+        param([string]$Label, [int]$CheckExit, [int]$RunExit, [string]$Message, [string]$NewTool = '')
         [IO.File]::WriteAllText((Join-Path $q 'Test-EngineStartup.ps1'), "exit $CheckExit")
+        [IO.File]::WriteAllText((Join-Path $q 'Show-Label.ps1'), "Write-Host ""TOOL-$Label `$args""")
+        if ($NewTool) { [IO.File]::WriteAllText((Join-Path $q "$NewTool.ps1"), "Write-Host ""NEWTOOL-$Label""") }
         $run = if ($RunExit -eq 0) { "echo $Label>""%AGENT_QUEUE_STARTED_FILE%""`r`n" } else { '' }
         [IO.File]::WriteAllText((Join-Path $q 'START_AGENT_QUEUE.cmd'), "@echo off`r`necho RAN-$Label %*`r`necho CFGFILE=%AGENT_QUEUE_CONFIG_JSON%`r`necho CFGROOT=%AGENT_QUEUE_CONFIG_JSON_ROOT%`r`nif exist ""%AGENT_QUEUE_CONFIG_JSON%"" (echo CFGEXISTS=yes) else (echo CFGEXISTS=no)`r`n$($run)exit /b $RunExit`r`n")
         $null = & $git add -A; $null = & $git commit -q -m $Message
         $sha = & $git rev-parse HEAD
+        $null = & $git push -q origin HEAD:main
         $null = & $git update-ref refs/remotes/origin/main $sha
         $sha
     }
@@ -251,6 +258,38 @@ try {
     Assert-That ($leftover.ExitCode -eq 0 -and $leftover.Output.Contains('RAN-one') -and ($leftover.Output -replace '\s+', ' ') -match 'does not hold a full commit sha') 'a leftover pin file that holds no sha is treated as absent: the start goes on and says so'
     $leftoverStop = & $launch $one @('/stop')
     Assert-That ($leftoverStop.ExitCode -eq 0 -and $leftoverStop.Output.Contains('RAN-one /stop')) 'a command about a running watcher also survives a garbled current pin'
+
+    Write-Host 'Shared engine: latest-engine selection'
+    Remove-Item -LiteralPath (Join-Path $copies 'current')
+    $launchAuto = { param([string[]]$More = @())
+        Invoke-TestNative powershell.exe (@('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $eng 'Launch-AgentQueue.ps1'), '-Project', $project) + $More) -Seconds 60 }
+    $two = & $commit 'two' 0 0 'second good engine' 'New-Tool'
+    $null = & $git update-ref refs/remotes/origin/main $one   # this machine has not seen 'two' yet: only the launcher's fetch finds it
+    $auto = & $launchAuto @('/once')
+    Assert-That ($auto.ExitCode -eq 0 -and $auto.Output.Contains('RAN-two /once') -and $auto.Output.Contains("ENGINE: $($two.Substring(0, 7)) (latest origin/main; updated from $($one.Substring(0, 7)))") -and
+        [IO.File]::ReadAllText((Join-Path $copies 'last-good')).Trim() -eq $two) 'with no pin a start fetches and runs the latest origin/main, and says it updated'
+    $null = & $commit 'three' 0 0 'third engine'
+    $null = & $git update-ref refs/remotes/origin/main $two
+    $null = & $git remote set-url origin (Join-Path $root 'no-such-origin.git')
+    $offline = & $launchAuto @('/once')
+    $null = & $git remote set-url origin $engOrigin
+    Assert-That ($offline.ExitCode -eq 0 -and $offline.Output.Contains('RAN-two /once') -and ($offline.Output -replace '\s+', ' ') -match 'could not fetch origin/main' -and $offline.Output.Contains('unchanged')) 'when the fetch fails the start runs the latest engine this machine has and reports the fallback'
+    $null = & $commit 'bad' 1 0 'latest fails its check'
+    $rolled = & $launchAuto @('/once')
+    Assert-That ($rolled.ExitCode -eq 0 -and $rolled.Output.Contains('ENGINE ROLLBACK') -and $rolled.Output.Contains('RAN-two /once') -and -not $rolled.Output.Contains('RAN-bad')) 'a latest engine that fails its startup check rolls back to the last good one'
+    [IO.File]::WriteAllText((Join-Path $copies 'current'), "$one`n")
+    $watcherCommands = @('/status', '/pause', '/stop') | ForEach-Object { [pscustomobject]@{ Argument = $_; Result = (& $launchAuto @($_)) } }
+    Assert-That (@($watcherCommands | Where-Object { $_.Result.ExitCode -ne 0 -or -not $_.Result.Output.Contains("RAN-one $($_.Argument)") }).Count -eq 0 -and
+        [IO.File]::ReadAllText((Join-Path $copies 'last-good')).Trim() -eq $two) 'commands about the running watcher keep its engine when a newer one is the latest, and never make it last-good'
+    $tool = & $launchAuto @('/tool:Show-Label', 'a')
+    $newTool = & $launchAuto @('/tool:New-Tool')
+    $noTool = & $launchAuto @('/tool:No-Such-Tool')
+    Assert-That ($tool.ExitCode -eq 0 -and $tool.Output.Contains('TOOL-one a') -and $newTool.Output.Contains('NEWTOOL-two') -and $noTool.ExitCode -ne 0 -and $noTool.Output.Contains('No-Such-Tool')) '/tool:<Name> runs a script of the running engine, a newer one from the selected engine, and refuses an unknown name'
+    Remove-Item -LiteralPath (Join-Path $copies 'current')
+    & $setPin $one
+    $override = & $launchAuto @('/once')
+    Assert-That ($override.ExitCode -eq 0 -and $override.Output.Contains('RAN-one /once') -and $override.Output.Contains('queue.Engine.Pin')) 'queue.Engine.Pin overrides the latest engine and says so'
+    & $setPin ''
 
     # Stale project settings: a clone that is behind its origin's settings is refused at a start, never for a helper command.
     $staleProject = Join-Path $root 'stale project'

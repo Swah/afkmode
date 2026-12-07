@@ -116,8 +116,9 @@
     # usage reset on an account, with the account's provider, name and home as the last three arguments.
     # It stays out of the engine because it is provider-specific. Used only with RedeemBankedResets.
     Resets = @{ RedeemCommand = @() }
-    # Engine: Checkout is this machine's clone of the engine repository, Pin the commit watchers run
-    # (a launcher copies it to <project>\.agent-run\engine\<sha>); see README.md, "Pinned engine".
+    # Engine: Checkout is this machine's clone of the engine repository. Each start runs the latest origin/main
+    # (fetched then; copied to <project>\.agent-run\engine\<sha>). Pin, a full sha, is a troubleshooting override
+    # that runs that commit instead; empty or 'latest' is the default. See README.md, "Engine selection".
     Engine = @{ Checkout = ''; Pin = '' }
     # Machine-wide account state (cooldowns, usage, in-flight runs). Empty = %LOCALAPPDATA%\AgentQueue.
     SharedState = ''

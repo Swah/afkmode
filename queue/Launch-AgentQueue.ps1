@@ -2,7 +2,8 @@
 param(
     # The project's main checkout (the one that holds .afkmode\config.yml and .agent-run).
     [Parameter(Mandatory)][string]$Project,
-    # Run this engine commit instead of queue.Engine.Pin (or, for a command about a running watcher, the engine it runs).
+    # Run this engine commit instead of the selected one (the latest origin/main, or queue.Engine.Pin when that
+    # troubleshooting override is set; for a command about a running watcher, the engine it runs).
     [string]$Pin = '',
     # Start even when the checkout's .afkmode differs from origin's default branch (also /allow-stale-settings).
     [switch]$AllowStaleSettings,
@@ -13,8 +14,9 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# Starts a project's queue from a pinned copy of the engine, so editing the engine checkout (or an upstream
-# repair landing) never changes a running watcher. See README.md, "Pinned engine".
+# Starts a project's queue from a copy of one engine commit (by default the latest origin/main, fetched at each
+# launch), so editing the engine checkout (or an upstream repair landing) never changes a running watcher.
+# See README.md, "Engine selection".
 # Windows PowerShell 5.1 compatible: the cmd launchers start powershell.exe.
 
 . (Join-Path $PSScriptRoot 'tools\queue\AgentQueue.Config.ps1')
@@ -32,7 +34,10 @@ $section = Start-QueueSettingsSession -ProjectRoot $projectRoot
 try {
 $engineSettings = if ($section.ContainsKey('Engine') -and $section['Engine'] -is [hashtable]) { $section['Engine'] } else { @{} }
 $checkoutSetting = if ($engineSettings.ContainsKey('Checkout')) { [Environment]::ExpandEnvironmentVariables([string]$engineSettings['Checkout']) } else { '' }
-$pinSetting = if ($engineSettings.ContainsKey('Pin')) { ([string]$engineSettings['Pin']).Trim() } else { '' }
+# queue.Engine.Pin: empty or 'latest' (the default) runs the latest origin/main; a full sha is a troubleshooting override.
+$pinSetting = if ($engineSettings.ContainsKey('Pin') -and $null -ne $engineSettings['Pin']) { ([string]$engineSettings['Pin']).Trim() } else { '' }
+if ($pinSetting -ieq 'latest') { $pinSetting = '' }
+if ($pinSetting -and $pinSetting -cnotmatch '^[0-9a-f]{40}$') { throw "queue.Engine.Pin is '$pinSetting': leave it out (or set it to latest) to run the latest origin/main, or set a full commit sha to run that one." }
 if ([string]::IsNullOrWhiteSpace($checkoutSetting)) { throw 'queue.Engine.Checkout is not set. Set it in the machine layer of the afkmode configuration (machine.yml: queue: / Engine: / Checkout: <this machine''s clone of the engine repository>).' }
 $engineRepo = (& git -C $checkoutSetting rev-parse --show-toplevel)
 if ($LASTEXITCODE -ne 0) { throw "queue.Engine.Checkout ($checkoutSetting, set in the machine layer: machine.yml) is not a git checkout of the engine repository." }
@@ -121,6 +126,39 @@ function Write-Rollback([string]$From, [string]$To, [string]$Why) {
     [IO.File]::AppendAllText((Join-Path $copies 'rollbacks.log'), "$((Get-Date).ToString('o')) $From -> $To ($Why)`r`n")
 }
 
+function Get-LatestEngineCommit {
+    <# The latest merged engine: origin/main of the checkout, fetched now. When the fetch fails (offline, GitHub
+       down) the origin/main this checkout already knows is used, and the fallback is reported. One fetch per launch;
+       a running watcher never fetches the engine. #>
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $savedPrompt = $env:GIT_TERMINAL_PROMPT
+    $env:GIT_TERMINAL_PROMPT = '0'   # never wait on a credential prompt
+    try { $output = @(& git -C $engineRepo -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch -q origin main 2>&1); $fetchCode = $LASTEXITCODE }
+    finally { $ErrorActionPreference = $previous; $env:GIT_TERMINAL_PROMPT = $savedPrompt }
+    $sha = (& git -C $engineRepo rev-parse -q --verify 'refs/remotes/origin/main^{commit}' 2>$null)
+    if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "The engine checkout $engineRepo has no origin/main, and fetching it failed: $(($output | Out-String).Trim())" }
+    $note = ''
+    if ($fetchCode -ne 0) {
+        $line = @($output | ForEach-Object { "$_".Trim() } | Where-Object { $_ }) | Select-Object -First 1
+        $note = "could not fetch origin/main ($line); using the latest engine this machine already has"
+    }
+    return [pscustomobject]@{ Sha = ([string]$sha).Trim(); Note = $note }
+}
+
+function Get-EngineSubject([string]$Sha) {
+    $subject = (& git -C $engineRepo log -1 --format=%s $Sha 2>$null)
+    if ($LASTEXITCODE -ne 0) { return '' }
+    return [string]$subject
+}
+
+function Write-EngineChoice([string]$Sha, [string]$How, [string]$Previous) {
+    <# One line at every launch: the engine commit, how it was chosen, and whether it changed since the last good one. #>
+    $change = if (-not $Previous) { 'first engine for this project' } elseif ($Previous -eq $Sha) { 'unchanged' } else { "updated from $($Previous.Substring(0, 7))" }
+    $subject = Get-EngineSubject $Sha
+    Write-Host ("ENGINE: {0} ({1}; {2}){3}" -f $Sha.Substring(0, 7), $How, $change, $(if ($subject) { " - $subject" } else { '' })) -ForegroundColor Cyan
+}
+
 $env:AGENT_QUEUE_PROJECT_ROOT = $projectRoot
 if (-not $env:AGENT_QUEUE_SHARED_STATE) { $env:AGENT_QUEUE_SHARED_STATE = Get-QueueDefaultSharedState -Section $section }
 
@@ -129,7 +167,26 @@ $currentPath = Join-Path $copies 'current'
 $good = Read-Sha $goodPath
 $allowStale = $AllowStaleSettings.IsPresent -or @($QueueArguments | Where-Object { $_ -ieq '/allow-stale-settings' }).Count -gt 0
 $QueueArguments = @($QueueArguments | Where-Object { $_ -ine '/allow-stale-settings' })   # the engine's own launcher does not know it
-$action = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|help)\b|^[/-]\?$' }).Count -gt 0
+$action = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|help|tool)\b|^[/-]\?$' }).Count -gt 0
+# A command about the running watcher (or its slots): it keeps talking to the engine that watcher runs.
+$watcherCommand = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(stop|pause|resume|status)\b' }).Count -gt 0
+# /tool:<Name> [arguments]: runs one script of the engine's tools\queue folder for this project, so a project
+# reaches every engine command through START_AGENT_QUEUE.cmd without a forwarding script of its own.
+$toolName = ''
+$toolArguments = @()
+if ($QueueArguments.Count -gt 0 -and $QueueArguments[0] -match '^(/|-|--)?tool(:(.*))?$') {
+    $toolName = if ($Matches[3]) { $Matches[3] } elseif ($QueueArguments.Count -gt 1) { $QueueArguments[1] } else { '' }
+    $toolArguments = @($QueueArguments | Select-Object -Skip $(if ($Matches[3]) { 1 } else { 2 }))
+    if ($toolName -notmatch '^[A-Za-z][A-Za-z0-9_.-]*$' -or $toolName -match '\.\.') { throw "/tool needs the name of an engine script, such as /tool:Sync-QueueAccountQuota (got '$toolName')." }
+}
+function Find-EngineTool([string]$Copy) {
+    $folder = Join-Path $Copy 'tools\queue'
+    foreach ($name in @($toolName, "$toolName.ps1", "$toolName.cmd")) {
+        $path = Join-Path $folder $name
+        if ($name -match '\.(ps1|cmd)$' -and (Test-Path -LiteralPath $path -PathType Leaf)) { return $path }
+    }
+    return ''
+}
 
 # A start (not a helper command) refuses settings that are behind the remote: the engine reads this checkout's .afkmode.
 if (-not $action) {
@@ -139,10 +196,40 @@ if (-not $action) {
     Assert-QueueProjectSettingsCurrent -ProjectRoot $projectRoot -Branch $defaultBranch -ExtraPaths $extraPaths -Allow:$allowStale
 }
 
-# Commands about a running watcher use the engine that watcher runs; a start uses queue.Engine.Pin.
-$wanted = if ($Pin) { $Pin } elseif ($action -and (Read-Sha $currentPath)) { Read-Sha $currentPath } else { $pinSetting }
-if ($wanted -cnotmatch '^[0-9a-f]{40}$') { throw "queue.Engine.Pin is not set to a full commit sha. Set it in the profile (the afkmode profile file: queue: / Engine: / Pin: `"<sha>`"; Promote-AgentQueue.ps1 prints one), or pass -Pin <full sha>." }
+# Which engine: -Pin; else, for a command about the running watcher, the engine it runs; else the latest origin/main
+# (fetched now), unless queue.Engine.Pin names a commit (a troubleshooting override).
+$current = Read-Sha $currentPath
+$toolCopy = ''
+if ($toolName -and -not $Pin -and $current) {
+    # A tool uses the running watcher's engine when that engine has it; a newer tool comes from the selected engine.
+    $toolCopy = Get-EngineCopy $current
+    if (-not (Find-EngineTool $toolCopy)) { Write-Host "The running engine $($current.Substring(0, 7)) has no tool '$toolName'; using the selected engine."; $toolCopy = '' }
+}
+if ($Pin) {
+    $wanted = $Pin
+    $how = 'pinned by -Pin'
+}
+elseif (($watcherCommand -and $current) -or $toolCopy) {
+    $wanted = $current
+    $how = 'the engine of the running watcher'
+}
+elseif ($pinSetting) {
+    $wanted = $pinSetting
+    $how = 'pinned by queue.Engine.Pin, a troubleshooting override; remove it to run the latest engine'
+}
+else {
+    $latest = Get-LatestEngineCommit
+    $wanted = $latest.Sha
+    $how = 'latest origin/main'
+    if ($latest.Note) { Write-Host "ENGINE: $($latest.Note)." -ForegroundColor Yellow; $how = 'latest origin/main known offline' }
+}
+if ($wanted -cnotmatch '^[0-9a-f]{40}$') { throw "-Pin must be a full commit sha (got '$wanted')." }
+Write-EngineChoice $wanted $how $good
 
+if ($toolCopy) {
+    $toolPath = Find-EngineTool $toolCopy
+}
+else {
 $usedRollback = $false
 $why = ''
 try {
@@ -158,6 +245,16 @@ if ($why) {
     if (-not (Test-EngineCopy $copy)) { throw "The previous engine $good failed too: the problem is probably the project config, the hooks or this machine." }
     $wanted = $good
 }
+if ($toolName) { $toolPath = Find-EngineTool $copy }
+}
+
+if ($toolName) {
+    if (-not $toolPath) { throw "Engine $($wanted.Substring(0, 7)) has no tool '$toolName' in tools\queue." }
+    $global:LASTEXITCODE = 0
+    if ($toolPath -match '\.cmd$') { & $toolPath @toolArguments }
+    else { & powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File $toolPath @toolArguments }
+    exit $LASTEXITCODE
+}
 
 while ($true) {
     $started = Join-Path $copies "started-$PID"   # written by the watcher once it owns the checkout, with 'current'
@@ -170,7 +267,8 @@ while ($true) {
     if ($reached) { Remove-Item -LiteralPath $started }
     # "Good" needs a watcher that got going and did not die in its first minute (one stopped with Ctrl+C
     # takes this launcher with it, so the watcher records itself after that minute too).
-    $healthy = $reached -and ($code -eq 0 -or $clock.Elapsed.TotalSeconds -ge 60)
+    # A helper command (/status, /stop, /dry-run...) never makes an engine good: only a watcher run does.
+    $healthy = $reached -and -not $action -and ($code -eq 0 -or $clock.Elapsed.TotalSeconds -ge 60)
     if ($healthy) { [IO.File]::WriteAllText($goodPath, $wanted) }
     if ($action -or $code -eq 0 -or $healthy -or $usedRollback -or -not $good -or $good -eq $wanted -or $clock.Elapsed.TotalSeconds -ge 60) { exit $code }
     $usedRollback = $true
