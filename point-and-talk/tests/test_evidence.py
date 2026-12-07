@@ -97,8 +97,12 @@ class GitHub:
             for url in evidence.ATTACHMENT.findall(item["body"]):
                 asset_id = url.rsplit("/", 1)[-1]
                 is_clip = self.attachments[int(asset_id.split("-")[0], 16) - 1].endswith(".mp4")
-                tag = "video" if is_clip else "img"
-                rendered.append(f'<{tag} src="https://private-user-images.githubusercontent.com/123/{asset_id}">')
+                if is_clip:
+                    rendered.append(f'<video src="https://private-user-images.githubusercontent.com/123/{asset_id}">')
+                elif any(ref[2] == url and ref[1].startswith("!") for ref in evidence.REFERENCE.finditer(item["body"])):
+                    rendered.append(f'<img src="https://private-user-images.githubusercontent.com/123/{asset_id}">')
+                else:
+                    rendered.append(f'<a href="{url}">')
             return ok({**item, "body_html": "".join(rendered)})
         pytest.fail(f"Unexpected GitHub command: {args}")
 
@@ -186,7 +190,7 @@ def test_migration_keeps_originals_until_uploads_succeed(github, monkeypatch, tm
         18: {"number": 18, "body": f"![Closed caption]({two})", "state": "closed", "html_url": "issue18"},
         19: {"number": 19, "body": "", "title": evidence_migration.STAGING_TITLE, "html_url": "issue19"},
     }
-    github.comments = [{"id": 42, "body": f"![Comment caption]({one})", "html_url": "comment42"}]
+    github.comments = [{"id": 42, "body": f"[Comment caption]({one})", "html_url": "comment42"}]
     monkeypatch.setattr(evidence_migration.subprocess, "check_output", lambda *a, **kw: f"https://github.com/{REPO}.git")
     monkeypatch.setattr(evidence_migration.subprocess, "run",
                         lambda *a, **kw: CompletedProcess(a, 0, "HEAD:docs/report.md\n", ""))
@@ -203,5 +207,5 @@ def test_migration_keeps_originals_until_uploads_succeed(github, monkeypatch, tm
     result = evidence_migration.migrate(REPO, tmp_path, state, 19, retry_missing=True)
     assert result["verified"] == 3 and github.issues[18]["state"] == "closed"
     mapping = json.loads(state.read_text(encoding="utf-8"))["mapping"]
-    assert github.comments[0]["body"] == f"![Comment caption]({mapping[one]})"
+    assert github.comments[0]["body"] == f"[Comment caption]({mapping[one]})"
     assert github.attachments == ["evidence-1.jpg", "evidence-2.png"] and len(github.downloads) == 3

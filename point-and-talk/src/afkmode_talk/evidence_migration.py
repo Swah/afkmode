@@ -157,7 +157,7 @@ def migrate(repo, checkout, state_file, staging_issue=None, retry_missing=False)
         failures = []
         for target in plan["targets"]:
             endpoint = target["endpoint"]
-            if not endpoint:
+            if not endpoint or endpoint in plan["verified"]:
                 continue
             mapping = {old: plan["mapping"][old] for old in target["references"] if old in plan["mapping"]}
             if not mapping:
@@ -171,14 +171,20 @@ def migrate(repo, checkout, state_file, staging_issue=None, retry_missing=False)
                     evidence.api(endpoint, env, body=expected)
                 item = evidence.api(endpoint, env, headers=evidence.FULL_BODY)
                 rendered = item.get("body_html") or ""
-                if item["body"] != expected or not all(evidence.rendered_attachment(
-                        rendered, new, tag="img" if any(ref[1].startswith("!") and ref[2] == new
-                                                        for ref in evidence.REFERENCE.finditer(expected)) else "(?:a|video)")
-                        for new in mapping.values()):
-                    raise RuntimeError("The rewritten body or its rendered links could not be verified.")
-                if endpoint not in plan["verified"]:
-                    plan["verified"].append(endpoint)
-                    write_json(state_file, plan)
+                images = {ref[2] for ref in evidence.REFERENCE.finditer(expected) if ref[1].startswith("!")}
+                for url in mapping.values():
+                    if url in images:
+                        visible = evidence.rendered_attachment(rendered, url, tag="img")
+                    else:
+                        # GitHub leaves a clickable attachment URL on ordinary Markdown links.
+                        link = re.search(rf'<a\b[^>]*\bhref="{re.escape(url)}"', rendered)
+                        visible = link or evidence.rendered_attachment(rendered, url, tag="(?:a|video)")
+                    if not visible:
+                        raise RuntimeError("A migrated attachment did not render in the saved body.")
+                if item["body"] != expected:
+                    raise RuntimeError("The rewritten body could not be verified.")
+                plan["verified"].append(endpoint)
+                write_json(state_file, plan)
             except RuntimeError as exc:
                 failures.append(f"{target['url']}: {exc}")
         if failures:
