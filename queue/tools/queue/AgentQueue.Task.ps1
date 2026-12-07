@@ -463,7 +463,7 @@ function Invoke-QueueTask {
     $target = Get-MetadataValue -Body $body -Name 'target_branch'
     if (-not $target) { $target = $StartBranch }
     $branch = $target
-    if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target $target)) {
+    if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target $target -Body $body)) {
         return [pscustomobject]@{ Outcome = 'wait'; Reason = "target_branch '$target' is not the bound branch $(Get-QueueBoundBranch -Config $Config); nothing claimed."; RetryAt = (Get-Date).AddHours(1) }
     }
     # An engine repair filed in this repository publishes only under the engine folder.

@@ -25,7 +25,7 @@ function Get-QueueReadyRows {
             $body = [string]$i.body
             if (-not ([string]$i.title).StartsWith([string]$Config.TitlePrefix)) { continue }
             if ($trusted -notcontains [string]$i.author.login) { continue }
-            if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target (Get-MetadataValue -Body $body -Name 'target_branch'))) { continue }
+            if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target (Get-MetadataValue -Body $body -Name 'target_branch') -Body $body)) { continue }
             $labels = @(Get-LabelNames -Issue $i)
             # An unknown schema or a finished experiment is not queue work at all; an experiment whose
             # metadata is unsafe stays listed, so the idle report says why it is not claimed.

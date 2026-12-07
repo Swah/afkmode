@@ -867,8 +867,8 @@ function Get-NextQueueIssue {
             Write-Warning ("Skipping ready issue #{0}: {1}." -f $issue.number, $problem)
             continue
         }
-        if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target (Get-MetadataValue -Body $issue.body -Name 'target_branch'))) {
-            Write-Warning ("Skipping ready issue #{0}: target_branch must be {1} for this queue." -f $issue.number, (Get-QueueBoundBranch -Config $Config))
+        if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target (Get-MetadataValue -Body $issue.body -Name 'target_branch') -Body ([string]$issue.body))) {
+            Write-Warning ("Skipping ready issue #{0}: target_branch must be {1} for this queue (or, for a visual experiment, a branch of its own)." -f $issue.number, (Get-QueueBoundBranch -Config $Config))
             continue
         }
         $affinity = Get-QueueTaskAgent -Body $issue.body

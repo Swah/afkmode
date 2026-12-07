@@ -4,7 +4,8 @@ Set-StrictMode -Version Latest
 # opt in through its configuration:
 #   Repository        'owner/name': every entry point refuses another repository, a checkout whose
 #                     origin is not that repository, a RepoRoot that is not the work tree root, and
-#                     tasks whose target_branch is not DefaultBranch (which then must be set).
+#                     tasks whose target_branch is not DefaultBranch (which then must be set), except a
+#                     visual experiment's own isolated branch (Get-QueueExperimentTargetProblem).
 #                     Without it the queue keeps the unbound behaviour (the repository comes from
 #                     -Repository or the checkout's origin; any target_branch is admitted).
 #   WorkerDeniedPaths paths the worker guard hook refuses ('~' = user profile, '{checkout}' = the
@@ -78,11 +79,16 @@ function Assert-QueueRepoBinding {
 }
 
 function Test-QueueTargetBranchAllowed {
-    <# A bound queue admits only tasks for its branch (an empty target_branch means that branch). An
-       unbound queue admits any target. #>
-    param([Parameter(Mandatory)]$Config, [AllowEmptyString()][string]$Target = '')
+    <# A bound queue admits only tasks for its branch (an empty target_branch means that branch), and a
+       visual experiment (requires_human_test_after: true, given -Body) for its own isolated branch: the
+       experiment rule already refuses the default branch and the queue's namespaces. An unbound queue
+       admits any target. #>
+    param([Parameter(Mandatory)]$Config, [AllowEmptyString()][string]$Target = '', [AllowEmptyString()][string]$Body = '')
     if (-not $Target -or -not (Test-QueueRepoBound -Config $Config)) { return $true }
-    return [string]::Equals($Target, (Get-QueueBoundBranch -Config $Config), [StringComparison]::Ordinal)
+    if ([string]::Equals($Target, (Get-QueueBoundBranch -Config $Config), [StringComparison]::Ordinal)) { return $true }
+    return ($Body -and (Test-QueueRequiresHumanValidation -Body $Body) -and
+        [string]::Equals($Target, (Get-MetadataValue -Body $Body -Name 'target_branch'), [StringComparison]::Ordinal) -and
+        -not (Get-QueueExperimentTargetProblem -Body $Body -Config $Config))
 }
 
 function Get-QueueWorkerDeniedPaths {

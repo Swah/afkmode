@@ -243,9 +243,11 @@ if ($Part -eq 'fast') {
             New-QueueFakeIssue -Number 301 -Title '[agent-task] feature branch' -Body (& $meta 1 "target_branch: feature/x`n")
             New-QueueFakeIssue -Number 302 -Title '[agent-task] main branch' -Body (& $meta 5 "target_branch: main`n")
             New-QueueFakeIssue -Number 303 -Title '[agent-task] no target' -Body (& $meta 6)
+            # A visual experiment publishes only to its own branch: a bound queue admits that, never the default branch's namesake.
+            New-QueueFakeIssue -Number 304 -Title '[agent-task] experiment' -Body (& $meta 7 "requires_human_test_after: true`ntarget_branch: experiment/x`n")
             $branchRows = @(Get-QueueReadyRows -Repository 'owner/repo' -Config $boundCfg | ForEach-Object { $_.n } | Sort-Object)
             $branchNext = Get-NextQueueIssue -Repository 'owner/repo' -Config $boundCfg -WarningAction SilentlyContinue
-            Assert-That (($branchRows -join ',') -eq '302,303' -and $null -ne $branchNext -and $branchNext.Number -eq 302) 'an agent:ready issue targeting another branch is admitted by neither Get-NextQueueIssue nor Get-QueueReadyRows; "main" and an empty target are'
+            Assert-That (($branchRows -join ',') -eq '302,303,304' -and $null -ne $branchNext -and $branchNext.Number -eq 302) 'an agent:ready issue targeting another branch is admitted by neither Get-NextQueueIssue nor Get-QueueReadyRows; "main", an empty target and an experiment''s own branch are'
             Assert-That ((Test-QueueTargetBranchAllowed -Config $boundCfg -Target '') -and (Test-QueueTargetBranchAllowed -Config $boundCfg -Target 'main') -and
                 -not (Test-QueueTargetBranchAllowed -Config $boundCfg -Target 'Main') -and -not (Test-QueueTargetBranchAllowed -Config $boundCfg -Target 'feature/x')) 'only the bound branch (exactly) or no target is allowed'
             $branchState = Join-Path $Scratch 'branch-state'
@@ -259,7 +261,7 @@ if ($Part -eq 'fast') {
             New-QueueFakeIssue -Number 311 -Title '[agent-task] A' -Body (& $meta 10)
             New-QueueFakeIssue -Number 312 -Title '[agent-task] B needs A' -Body (& $meta 1 "depends_on: [311]`n")
             New-QueueFakeIssue -Number 313 -Title '[agent-task] C needs B' -Body (& $meta 1 "depends_on: [312]`n")
-            foreach ($n in 301, 302, 303) { Close-QueueIssue -Repository 'owner/repo' -Number $n }
+            foreach ($n in 301, 302, 303, 304) { Close-QueueIssue -Repository 'owner/repo' -Number $n }
             $depRows = @{}
             foreach ($r in @(Get-QueueReadyRows -Repository 'owner/repo' -Config $boundCfg)) { $depRows[$r.n] = $r }
             $depPicks = @(Select-QueueSlotPicks -Rows @($depRows.Values) -Count 5 | ForEach-Object { $_.n })
