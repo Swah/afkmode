@@ -130,7 +130,31 @@ afkmode talk list                      # sessions, newest first
 afkmode talk review [SESSION]          # open the agent review
 ```
 
-Other commands mirror what the review needs: `status`, `process`, `import` (a video from any screen recorder), `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `glitches`, `clip`, `publish-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
+### File an issue with evidence
+
+Issue filing needs the latest patched GitHub CLI (at least 2.106.1). On Windows run `winget upgrade --id GitHub.cli --exact`, or install the current version from the [GitHub CLI releases](https://github.com/cli/cli/releases). If needed, sign in with `gh auth login --hostname github.com --web` using an account with push access to the private project repository. OAuth from the GitHub CLI login supports uploads. Some token types can read and file issues but lack attachment access. `afkmode talk doctor` reports attachment CLI support as an optional check.
+
+Put a caption and local image reference under `## Reference images` in the draft, for example `![00:42 Offset hit target](./target.jpg)`. Repeat `--attach` for the selected files. Give each finding its own state path, kept with the local draft.
+
+```text
+afkmode talk file-issue --repo owner/project --title "Fix the hit target" --body-file draft.md --attach target.jpg --state finding.json
+```
+
+Resume with the same draft and state path if the result is unclear. The state and the issue's marker let the command recover an issue number after an interrupted creation and recover verified uploads after a partial edit. Inspect the issue before retrying unresolved uploads with `--retry-missing`. For queue tasks, add `agent:ready` after verifying evidence. Update any copied review and triage skills from this checkout or replace them with links. The old `publish-evidence` command has been removed.
+
+### Migrate existing evidence links
+
+Start with a dry run against a fresh checkout of the project default branch. Keep the state file private and outside the repository. The dry run inventories open and closed issues, pull request bodies, issue comments, pull request review comments, release bodies and matching tracked files. No assets are downloaded at this stage.
+
+```text
+afkmode talk migrate-evidence --repo owner/project --checkout ../project --state evidence-inventory.json
+```
+
+Review the inventory. Create an empty issue titled `Point and Talk evidence migration` in the same private repository, then rerun the command with `--apply <issue-number>`. Apply pins the source branch SHA, downloads only referenced media, records the old-to-new URL mapping, and updates only the relevant body fields. Keep the staging issue and state file so a retry can recover existing uploads. Reconcile failures in the staging issue before using `--retry-missing`. Use the same state file and issue number when resuming.
+
+Use a new dry run to verify the result. Open representative issues and comments as an authorized viewer to verify inline media. Resolve directory links and other manual references, including tracked reports, draft packets, wikis, discussions, cross-repository links and commit-pinned URLs. Approve cleanup separately only after the inventory is clear and access is verified. Branch deletion can leave historical objects in GitHub storage. The migration command leaves the branch and history intact.
+
+Other commands mirror what the review needs: `status`, `process`, `import` (a video from any screen recorder), `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `glitches`, `clip`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
 
 A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata), `mouse.csv` and, when configured, `events.jsonl` and `artifacts/`. Times everywhere are seconds on the recording file's timeline.
 

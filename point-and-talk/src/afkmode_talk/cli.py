@@ -256,14 +256,14 @@ def cmd_review(cfg, a):
     return review.run(session, cfgmod.load(name) if name else cfg, pause=a.pause)
 
 
-def cmd_publish(cfg, a):
+def cmd_file_issue(cfg, a):
     from . import evidence
-    s = _session(cfg, a.session)
-    files = [Path(f) if Path(f).is_absolute() else (s / "frames" / f) for f in a.files]
-    for f in files:
-        if not f.exists():
-            raise FileNotFoundError(f)
-    _print(evidence.publish(a.repo, s.name, files, branch=a.branch))
+    _print(evidence.file_issue(a.repo, a.title, a.body_file, a.attach, a.state, a.label, a.retry_missing))
+
+
+def cmd_migrate_evidence(cfg, a):
+    from . import evidence_migration
+    _print(evidence_migration.migrate(a.repo, a.checkout, a.state, a.apply, a.retry_missing))
 
 
 # --- setup and diagnostics ----------------------------------------------------------------------------------
@@ -277,6 +277,8 @@ def _fail(msg):
 
 
 def cmd_doctor(cfg, a):
+    from .evidence import check_cli
+
     checks = {}
 
     def check(name, fn):
@@ -290,6 +292,7 @@ def cmd_doctor(cfg, a):
           _fail(f"{backend.name}: not supported yet (Windows only)"))
     check("ffmpeg", lambda: media.tool("ffmpeg"))
     check("ffprobe", lambda: media.tool("ffprobe"))
+    check("GitHub CLI (optional issue attachments)", check_cli)
     if backend.is_supported:
         for name, fn in backend.capture.doctor_checks(cfg).items():
             check(name, fn)
@@ -503,13 +506,23 @@ def add_commands(sub) -> None:
     sp.add_argument("--pause", action="store_true", help="wait for Enter before closing when the review fails")
     sp.set_defaults(fn=cmd_review)
 
-    sp = sub.add_parser("publish-evidence", help="upload selected frames to the repository's qa-evidence branch "
-                                                 "(writes to GitHub; only after the user approved it)")
-    sp.add_argument("session")
-    sp.add_argument("--repo", required=True, help="owner/name of the GitHub repository")
-    sp.add_argument("--branch", default="qa-evidence")
-    sp.add_argument("files", nargs="+", help="paths, or names inside the session's frames folder")
-    sp.set_defaults(fn=cmd_publish)
+    sp = sub.add_parser("file-issue", help="file an approved private GitHub issue with verified native attachments")
+    sp.add_argument("--repo", required=True, help="owner/name of the private GitHub repository")
+    sp.add_argument("--title", required=True)
+    sp.add_argument("--body-file", type=Path, required=True, help="draft with local links under ## Reference images")
+    sp.add_argument("--attach", type=Path, action="append", required=True, help="selected file, relative to the draft or absolute")
+    sp.add_argument("--label", action="append", default=[], help="optional label; apply agent:ready separately")
+    sp.add_argument("--state", type=Path, required=True, help="durable per-issue JSON path in an existing local directory")
+    sp.add_argument("--retry-missing", action="store_true", help="retry missing files after reconciling the remote issue")
+    sp.set_defaults(fn=cmd_file_issue)
+
+    sp = sub.add_parser("migrate-evidence", help="inventory or resume migration of legacy qa-evidence links")
+    sp.add_argument("--repo", required=True)
+    sp.add_argument("--checkout", type=Path, default=Path.cwd(), help="project checkout for the tracked reference inventory")
+    sp.add_argument("--state", required=True, type=Path, help="durable local inventory and mapping JSON path")
+    sp.add_argument("--apply", type=int, metavar="STAGING_ISSUE", help="apply a reviewed dry run using a dedicated issue")
+    sp.add_argument("--retry-missing", action="store_true", help="retry missing files after reconciling the staging issue")
+    sp.set_defaults(fn=cmd_migrate_evidence)
 
     sub.add_parser("devices", help="audio and video capture devices").set_defaults(fn=cmd_devices)
     sub.add_parser("doctor", help="check dependencies and configuration").set_defaults(fn=cmd_doctor)

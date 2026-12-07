@@ -10,8 +10,16 @@ from afkmode_core import cli as core_cli
 from afkmode_talk import cli
 from afkmode_talk import config as cfgmod
 
-SUBCOMMANDS = ["start", "stop", "toggle", "process", "review", "import", "publish-evidence", "doctor", "hotkeys",
+SUBCOMMANDS = ["start", "stop", "toggle", "process", "review", "import", "file-issue", "migrate-evidence", "doctor", "hotkeys",
                "setup", "list", "skill-path"]
+
+
+COMMAND_ARGS = {
+    "import": ["video.mp4"],
+    "file-issue": ["--repo", "o/n", "--title", "A title", "--body-file", "body.md", "--attach", "f.png",
+                   "--state", "issue.json"],
+    "migrate-evidence": ["--repo", "o/n", "--state", "migration.json"],
+}
 
 
 def entry_point_installed():
@@ -24,16 +32,14 @@ def test_commands_are_registered_with_afkmode():
         pytest.skip("afkmode-point-and-talk is not installed with its entry points")
     parser = core_cli.build_parser()
     for sub in SUBCOMMANDS:
-        args = parser.parse_args(["talk", sub] + (["x"] if sub in ("import", "publish-evidence") else [])
-                                 + (["--repo", "o/n", "f.png"] if sub == "publish-evidence" else []))
+        args = parser.parse_args(["talk", sub, *COMMAND_ARGS.get(sub, [])])
         assert args.cmd == sub
 
 
 def test_standalone_parser_has_the_same_commands():
     parser = cli.build_parser()
     for sub in SUBCOMMANDS:
-        extra = {"import": ["video.mp4"], "publish-evidence": ["s", "--repo", "o/n", "f.png"]}.get(sub, [])
-        assert parser.parse_args([sub] + extra).cmd == sub
+        assert parser.parse_args([sub, *COMMAND_ARGS.get(sub, [])]).cmd == sub
 
 
 def test_skill_path_points_at_the_skill(capsys):
