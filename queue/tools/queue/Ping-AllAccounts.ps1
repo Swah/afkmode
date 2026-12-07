@@ -272,61 +272,22 @@ function Invoke-CodexPingDashboard {
     return [pscustomobject]@{ Status = $status; Failed = $failed; FiveHour = $five; Weekly = $week; Other = $other; Banked = $banked; BankedCount = $bankedCount; Detail = ($details -join ' | ') }
 }
 
-function ConvertFrom-ClaudeOAuthWindow {
-    param([AllowNull()]$Raw)
-    if ($null -eq $Raw) { return $null }
-    $used = Get-CodexRateLimitProperty -Object $Raw -Name 'utilization'
-    if ($null -eq $used) { return $null }
-    $percent = 0.0
-    if (-not [double]::TryParse([string]$used, [Globalization.NumberStyles]::Float,
-        [Globalization.CultureInfo]::InvariantCulture, [ref]$percent)) { return $null }
-    if ($percent -lt 0 -or $percent -gt 200) { return $null }
-    $resetValue = Get-CodexRateLimitProperty -Object $Raw -Name 'resets_at'
-    $resetText = if ($resetValue -is [datetime] -or $resetValue -is [datetimeoffset]) { $resetValue.ToString('o') } else { [string]$resetValue }
-    $parsed = [DateTimeOffset]::MinValue
-    $resetAt = $null
-    if ([DateTimeOffset]::TryParse($resetText, [Globalization.CultureInfo]::InvariantCulture,
-        [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsed)) {
-        $resetAt = $parsed.ToUnixTimeSeconds()
-    }
-    return [pscustomobject]@{ UsedPercent = $percent; ResetsAt = $resetAt }
-}
-
 function Get-ClaudeOAuthWindows {
+    <# The queue's own OAuth usage reader (AgentQueue.Quota.ps1), so the ping and account selection read the
+       same telemetry, plus the best-effort banked reset grants. #>
     param([string]$ProfileHome, [string]$Exe)
-    $file = Join-Path $ProfileHome '.credentials.json'
-    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw 'Missing Claude credentials.' }
-    $doc = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-    $oauth = Get-CodexRateLimitProperty -Object $doc -Name 'claudeAiOauth'
-    $token = [string](Get-CodexRateLimitProperty -Object $oauth -Name 'accessToken')
-    if (-not $token) { throw 'Missing Claude OAuth token.' }
-    $expiry = Get-CodexRateLimitProperty -Object $oauth -Name 'expiresAt'
-    if ($null -ne $expiry -and [long]$expiry -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) { throw 'Token expired.' }
-    $version = '2.1'
-    try {
-        $versionText = ((& $Exe --version 2>$null) | Out-String).Trim()
-        $match = [regex]::Match($versionText, '\d+\.\d+\.\d+')
-        if ($match.Success) { $version = $match.Value }
-    }
-    catch { }
-    # Undocumented, read-only endpoint. No stored response, token logging or automatic retry.
-    $headers = @{
-        Authorization = "Bearer $token"
-        'anthropic-beta' = 'oauth-2025-04-20'
-        Accept = 'application/json'
-    }
-    $usage = Invoke-RestMethod -Method Get -Uri 'https://api.anthropic.com/api/oauth/usage' -Headers $headers -UserAgent "claude-cli/$version (external, cli)" -TimeoutSec 12 -MaximumRedirection 0
+    $windows = Get-ClaudeOAuthUsageWindows -ClaudeConfigDir $ProfileHome -ClaudePath $Exe
     $banked = 'unavailable'; $bankedCount = 'unavailable'
     try {
-        $grantUsage = Invoke-RestMethod -Method Get -Uri 'https://api.anthropic.com/api/oauth/usage?cedar_ember=1&skip_spend=1' -Headers $headers -UserAgent "claude-cli/$version (external, cli)" -TimeoutSec 12 -MaximumRedirection 0
+        $grantUsage = Invoke-ClaudeOAuthUsageRequest -ClaudeConfigDir $ProfileHome -ClaudePath $Exe -Query 'cedar_ember=1&skip_spend=1'
         $grants = ConvertFrom-ClaudeBankedResetJson -Text ($grantUsage | ConvertTo-Json -Depth 20 -Compress)
         $banked = Format-ClaudeBankedResetExpiration $grants
         $bankedCount = Get-ClaudeBankedResetCount $grants
     }
     catch { } # Grant telemetry must not hide ordinary usage.
     return [pscustomobject]@{
-        FiveHour = ConvertFrom-ClaudeOAuthWindow (Get-CodexRateLimitProperty -Object $usage -Name 'five_hour')
-        Weekly   = ConvertFrom-ClaudeOAuthWindow (Get-CodexRateLimitProperty -Object $usage -Name 'seven_day')
+        FiveHour = $windows.FiveHour
+        Weekly   = $windows.Weekly
         Banked = $banked
         BankedCount = $bankedCount
     }
@@ -457,7 +418,7 @@ try {
                 $five = $windows.FiveHour; $week = $windows.Weekly; $banked = $windows.Banked; $bankedCount = $windows.BankedCount
                 if ($null -eq $five -and $null -eq $week) { $details.Add('Quota windows not provided by this account.') }
             }
-            catch { $details.Add('Claude quota read unavailable (OAuth endpoint/token; independent of ping).') }
+            catch { $details.Add(("Claude quota read unavailable ({0}; independent of ping)." -f $_.Exception.Message)) }
         }
         if ($null -ne $other) {
             $details.Add(("Other quota ({0} min): {1}, reset {2}" -f $other.WindowDurationMins, (Format-WindowUsage $other), (Format-WindowReset $other)))

@@ -595,7 +595,7 @@ function Invoke-QueueTask {
             # Waiting for quota: an explicit step with the host's real retry time, and a
             # slot-start row saying what stays kept for the next try.
             Write-QueueStep -Step 'waiting for quota' -Detail ("{0}; {1}{2}" -f $selection.Reason, (Format-QueueNextTry -RetryAt $selection.RetryAt),
-                $(if ($selection.RetryAt) { " (earliest account reset {0:MM-dd HH:mm})" -f [datetime]$selection.RetryAt } else { '' }))
+                $(if ($selection.RetryAt) { " (next account check or reset {0:MM-dd HH:mm})" -f [datetime]$selection.RetryAt } else { '' }))
             & $notStarted "no account: $($selection.Reason)" 'wait' $selection.RetryAt
             return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $selection.RetryAt; Reason = $selection.Reason }
         }

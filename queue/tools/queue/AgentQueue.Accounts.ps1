@@ -50,7 +50,10 @@ function Get-QueueAccountState {
     $state = @{}
     if ($null -ne $raw) {
         foreach ($property in $raw.PSObject.Properties) {
-            $state[$property.Name] = @{ lastUsed = [string]$property.Value.lastUsed; until = [string]$property.Value.until; reason = [string]$property.Value.reason }
+            $value = $property.Value
+            $field = { param($name) if ($null -ne $value -and $value.PSObject.Properties.Name -contains $name) { [string]$value.$name } else { '' } }
+            # since: when the cooldown was set (older engines did not record it).
+            $state[$property.Name] = @{ lastUsed = (& $field 'lastUsed'); until = (& $field 'until'); reason = (& $field 'reason'); since = (& $field 'since') }
         }
     }
     return $state
@@ -69,6 +72,110 @@ function Test-QueueAccountCoolingDown {
     $parsed = [datetime]::MinValue
     if (-not [datetime]::TryParse($until, [ref]$parsed)) { return $false }
     return ($parsed.ToUniversalTime() -gt $Now.ToUniversalTime())
+}
+
+function Get-QueueQuotaCooldownKind {
+    <# What a cooldown rests on, which decides whether fresh usage may end it early:
+         telemetry - the queue's own reading said a window was full ('quota window exhausted');
+         refusal   - the agent or the provider said the account is spent ('capacity stop', 'spent (seen live ...)');
+         ''        - anything else (provider throttle 'capacity', login, model, permission): never rechecked. #>
+    param([AllowEmptyString()][string]$Reason)
+    if ($Reason -eq 'quota window exhausted') { return 'telemetry' }
+    if ($Reason -eq 'capacity stop' -or $Reason -like 'spent (seen live*') { return 'refusal' }
+    return ''
+}
+
+function Test-QueueQuotaCooldownStale {
+    <# Whether a fresh usage reading contradicts a quota cooldown. Conservative: unavailable, incomplete or
+       older-than-the-cooldown telemetry keeps it, and so does any window (a model-only one included) at 100%.
+       A provider refusal also needs structured telemetry (not CLI text), every window below the hard
+       reserve's edge, and to be at least RefusalMinAgeMinutes old. Returns @{ Stale; Why }. #>
+    param([AllowNull()]$Windows, [AllowEmptyString()][string]$Reason, [AllowNull()]$Since, [datetime]$Now = (Get-Date),
+        [double]$Reserve = 10.0, [int]$RefusalMinAgeMinutes = 15)
+    $keep = { param($why) [pscustomobject]@{ Stale = $false; Why = $why } }
+    $kind = Get-QueueQuotaCooldownKind -Reason $Reason
+    if (-not $kind) { return (& $keep 'not a quota cooldown') }
+    if ($null -eq $Windows -or $null -eq $Windows.FiveHour -or $null -eq $Windows.Weekly -or
+        $null -eq $Windows.FiveHour.UsedPercent -or $null -eq $Windows.Weekly.UsedPercent) { return (& $keep 'fresh usage telemetry unavailable or incomplete') }
+    $names = @($Windows.PSObject.Properties.Name)
+    if ($null -ne $Since -and $names -contains 'ObservedAt' -and $null -ne $Windows.ObservedAt -and
+        [long]$Windows.ObservedAt -lt ([DateTimeOffset]$Since).ToUnixTimeSeconds()) { return (& $keep 'the reading predates the cooldown') }
+    $all = @($Windows.FiveHour, $Windows.Weekly)
+    if ($names -contains 'Others') { $all += @($Windows.Others | Where-Object { $null -ne $_ -and $null -ne $_.UsedPercent }) }
+    if (@($all | Where-Object { [double]$_.UsedPercent -ge 100 }).Count -gt 0) { return (& $keep 'a window is still exhausted') }
+    if ($kind -eq 'refusal') {
+        $source = if ($names -contains 'Source') { [string]$Windows.Source } else { '' }
+        if (-not $source -or $source -eq 'cli') { return (& $keep 'a provider refusal is ended only by structured telemetry') }
+        if ($null -ne $Since -and ($Now - [datetime]$Since).TotalMinutes -lt $RefusalMinAgeMinutes) { return (& $keep "a provider refusal is kept at least $RefusalMinAgeMinutes min") }
+        if (@($all | Where-Object { [double]$_.UsedPercent -ge (100 - $Reserve) }).Count -gt 0) { return (& $keep 'a window is within the hard reserve of its limit') }
+    }
+    return [pscustomobject]@{ Stale = $true; Why = 'fresh usage shows headroom' }
+}
+
+function Invoke-QueueQuotaRecheck {
+    <# At most one fresh, read-only usage probe per account every IntervalMinutes, shared by every watcher
+       on the machine (quota-recheck.json, claimed under the state lock before probing). A failed probe
+       backs off, doubling up to an hour. Force (the owner's refresh command) skips the wait.
+       Reader: {param($account, $notBefore)} as Select-QueueAgentAccount's QuotaReader.
+       Returns @{ Probed; Windows; Error; NextAt }. #>
+    param([Parameter(Mandatory)][string]$RunRoot, [Parameter(Mandatory)]$Account, [Parameter(Mandatory)][scriptblock]$Reader,
+        [AllowNull()]$Since, [datetime]$Now = (Get-Date), [double]$IntervalMinutes = 5, [switch]$Force)
+    $path = Join-Path (Get-QueueAccountStateRoot -RunRoot $RunRoot) 'quota-recheck.json'
+    $update = { param([scriptblock]$Change)
+        Invoke-QueueStateLocked -Name $path -Action {
+            $doc = Read-QueueJson -Path $path
+            $store = @{}
+            if ($null -ne $doc) { foreach ($p in $doc.PSObject.Properties) { $store[$p.Name] = $p.Value } }
+            $entry = if ($store.ContainsKey($Account.Key)) { $store[$Account.Key] } else { $null }
+            $result = & $Change $entry
+            if ($null -ne $result.Entry) { $store[$Account.Key] = $result.Entry; $null = Write-QueueJson -Path $path -Value $store }
+            $result
+        } }
+    $failures = 0
+    $claim = & $update { param($entry)
+        $next = $null
+        $failed = 0
+        if ($null -ne $entry) {
+            if ($entry.PSObject.Properties.Name -contains 'failures') { $failed = [int]$entry.failures }
+            if ($entry.PSObject.Properties.Name -contains 'nextAt' -and $entry.nextAt) { try { $next = [datetime]$entry.nextAt } catch { } }
+        }
+        if (-not $Force -and $null -ne $next -and $next -gt $Now) { return [pscustomobject]@{ Go = $false; NextAt = $next; Failures = $failed; Entry = $null } }
+        $next = $Now.AddMinutes($IntervalMinutes)
+        [pscustomobject]@{ Go = $true; NextAt = $next; Failures = $failed; Entry = @{ nextAt = $next.ToString('o'); failures = $failed; probedAt = $Now.ToString('o') } } }
+    if (-not $claim.Go) { return [pscustomobject]@{ Probed = $false; Windows = $null; Error = ''; NextAt = $claim.NextAt } }
+    $failures = [int]$claim.Failures
+    $notBefore = if ($null -ne $Since) { ([DateTimeOffset]$Since).ToUnixTimeSeconds() } else { ([DateTimeOffset]$Now).ToUnixTimeSeconds() - 60 }
+    try { $windows = & $Reader $Account $notBefore }
+    catch {
+        $failures++
+        $next = $Now.AddMinutes([Math]::Min(60.0, $IntervalMinutes * [Math]::Pow(2, $failures)))
+        $null = & $update { param($entry) [pscustomobject]@{ Entry = @{ nextAt = $next.ToString('o'); failures = $failures; probedAt = $Now.ToString('o') } } }
+        return [pscustomobject]@{ Probed = $true; Windows = $null; Error = $_.Exception.Message; NextAt = $next }
+    }
+    if ($failures -gt 0) { $null = & $update { param($entry) [pscustomobject]@{ Entry = @{ nextAt = $claim.NextAt.ToString('o'); failures = 0; probedAt = $Now.ToString('o') } } } }
+    return [pscustomobject]@{ Probed = $true; Windows = $windows; Error = ''; NextAt = $claim.NextAt }
+}
+
+function Clear-QueueStaleQuotaCooldown {
+    <# Ends one account's cooldown, only if it is still the one that was rechecked (same until and reason):
+       a cooldown another run set meanwhile is kept. Touches no other account. Returns whether it cleared. #>
+    param([Parameter(Mandatory)][string]$RunRoot, [Parameter(Mandatory)]$Account, [Parameter(Mandatory)][AllowEmptyString()][string]$Until,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Reason)
+    return [bool](Invoke-QueueStateLocked -Name (Join-Path (Get-QueueAccountStateRoot -RunRoot $RunRoot) 'account-state.json') -Action {
+            $state = Get-QueueAccountState -RunRoot $RunRoot
+            if (-not $state.ContainsKey($Account.Key) -or $state[$Account.Key].until -ne $Until -or $state[$Account.Key].reason -ne $Reason) { return $false }
+            $state[$Account.Key].until = ''; $state[$Account.Key].reason = ''; $state[$Account.Key].since = ''
+            $null = Save-QueueAccountState -RunRoot $RunRoot -State $state
+            return $true
+        })
+}
+
+function Format-QueueCooldownSkip {
+    param([Parameter(Mandatory)][hashtable]$Entry, [string]$Note = '')
+    $until = [DateTimeOffset]::Parse([string]$Entry.until, [Globalization.CultureInfo]::InvariantCulture).ToLocalTime()
+    $since = ''
+    if ($Entry.since) { try { $since = ', set {0:MM-dd HH:mm}' -f [DateTimeOffset]::Parse([string]$Entry.since, [Globalization.CultureInfo]::InvariantCulture).ToLocalTime() } catch { } }
+    return ('persisted cooldown until {0:yyyy-MM-dd HH:mm zzz} ({1}{2}){3}' -f $until, $Entry.reason, $since, $Note)
 }
 
 function Get-QueueConfigValue {
@@ -200,18 +307,67 @@ function Select-QueueAgentAccount {
         if ($null -ne $pick) { return $pick }
         return (& $none 'No subscription account matches this runner/task and the API credits account cannot run it.' $null $skipped)
     }
+    # The usage reader is set before the cooldown pass: a quota cooldown is rechecked from fresh usage.
+    $canRecheck = $true
+    if ($null -eq $QuotaReader -and [Environment]::GetEnvironmentVariable('AGENT_QUEUE_QUOTA_BLIND') -eq '1') {
+        # The offline self-test's slot children: never start a CLI to read usage.
+        $QuotaReader = { param($account) $null }
+        $canRecheck = $false
+    }
+    if ($null -eq $QuotaReader) {
+        $repoRoot = Get-QueueRepoRoot
+        # notBefore (unix s): a fresh read for a recheck; a cached reading counts only if taken since then.
+        $QuotaReader = { param($account, $notBefore = 0)
+            if ($notBefore -gt 0) { Get-QueueAccountUsageWindows -Account $account -RunRoot $RunRoot -RepoRoot $repoRoot -CacheSeconds 60 -NotBefore $notBefore }
+            else { Get-QueueAccountUsageWindows -Account $account -RunRoot $RunRoot -RepoRoot $repoRoot } }
+    }
+    $reserve = [double](Get-QueueConfigValue -Config $Config -Name 'MandatoryReservePercent' -Default 10.0)
+    # The watcher and its slots opt in through their run config. Gates start with ordinary ranking.
+    $drain = [bool](Get-QueueConfigValue -Config $Config -Name 'Drain' -Default $false)
+    if ($drain) {
+        $reserve = [double](Get-QueueConfigValue -Config $Config -Name 'DrainReservePercent' -Default 1.0)
+    }
+    $recheckMinutes = [double](Get-QueueConfigValue -Config $Config -Name 'QuotaRecheckMinutes' -Default 5)
+
     $live = [Collections.Generic.List[object]]::new()
     $resetCandidates = [Collections.Generic.List[object]]::new()
     foreach ($account in $candidates) {
         if (Test-QueueAccountCoolingDown -State $state -Key $account.Key -Now $Now) {
-            $until = [datetime]$state[$account.Key].until
-            $retryTimes.Add($until)
-            $reason = [string]$state[$account.Key].reason
-            $kind = if ($reason -match '^model\b') { 'model' } elseif ($reason -eq 'login') { 'login' } else { 'temporary' }
-            $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = $kind; Reason = ("cooling down until {0:HH:mm} ({1})" -f $until, $reason) })
-            if ($resetEnabled -and $account.Provider -eq 'codex' -and $reason -in @('capacity stop', 'quota window exhausted') -and
-                -not $InFlight[$account.Key]) { $resetCandidates.Add($account) }
-            continue
+            $entry = $state[$account.Key]
+            $until = [datetime]$entry.until
+            $reason = [string]$entry.reason
+            $note = ''
+            $retry = $until
+            # A quota cooldown may rest on a wrong reading or a limit that recovered early: recheck it from
+            # fresh usage (bounded, shared), unless a run is still in flight on the account.
+            if ($canRecheck -and $account.Provider -in @('claude', 'codex') -and (Get-QueueQuotaCooldownKind -Reason $reason) -and
+                -not ($InFlight.ContainsKey($account.Key) -and [int]$InFlight[$account.Key] -gt 0)) {
+                $since = $null
+                if ($entry.since) { try { $since = [datetime]$entry.since } catch { } }
+                $recheck = Invoke-QueueQuotaRecheck -RunRoot $RunRoot -Account $account -Reader $QuotaReader -Since $since -Now $Now -IntervalMinutes $recheckMinutes
+                if ($recheck.Probed -and -not $recheck.Error) {
+                    $verdict = Test-QueueQuotaCooldownStale -Windows $recheck.Windows -Reason $reason -Since $since -Now $Now -Reserve $reserve
+                    if ($verdict.Stale -and (Clear-QueueStaleQuotaCooldown -RunRoot $RunRoot -Account $account -Until ([string]$entry.until) -Reason $reason)) {
+                        Write-Host ("QUEUE_QUOTA_COOLDOWN_CLEARED account={0}: {1} contradicted by a fresh {2}" -f $account.Key,
+                            (Format-QueueCooldownSkip -Entry $entry), (Format-QueueUsageReading -Windows $recheck.Windows -NowUtc $nowUtc))
+                        $entry.until = ''; $entry.reason = ''; $entry.since = ''
+                    }
+                    else { $note = "; fresh recheck kept it: $($verdict.Why) ($(Format-QueueUsageReading -Windows $recheck.Windows -NowUtc $nowUtc))" }
+                }
+                elseif ($recheck.Error) { $note = "; recheck failed: $($recheck.Error)" }
+                if ($entry.until) {
+                    $note += ('; next quota recheck {0:HH:mm}' -f $recheck.NextAt)
+                    if ($recheck.NextAt -lt $retry) { $retry = $recheck.NextAt }
+                }
+            }
+            if ($entry.until) {
+                $retryTimes.Add($retry)
+                $kind = if ($reason -match '^model\b') { 'model' } elseif ($reason -eq 'login') { 'login' } else { 'temporary' }
+                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = $kind; Reason = (Format-QueueCooldownSkip -Entry $entry -Note $note) })
+                if ($resetEnabled -and $account.Provider -eq 'codex' -and $reason -in @('capacity stop', 'quota window exhausted') -and
+                    -not $InFlight[$account.Key]) { $resetCandidates.Add($account) }
+                continue
+            }
         }
         if ($ForReview -and $InFlight.ContainsKey($account.Key) -and [int]$InFlight[$account.Key] -gt 0) {
             $retryTimes.Add($Now.AddMinutes(1))
@@ -231,22 +387,8 @@ function Select-QueueAgentAccount {
         return (& $pinned $live[0])
     }
 
-    if ($null -eq $QuotaReader -and [Environment]::GetEnvironmentVariable('AGENT_QUEUE_QUOTA_BLIND') -eq '1') {
-        # The offline self-test's slot children: never start a CLI to read usage.
-        $QuotaReader = { param($account) $null }
-    }
-    if ($null -eq $QuotaReader) {
-        $repoRoot = Get-QueueRepoRoot
-        $QuotaReader = { param($account) Get-QueueAccountUsageWindows -Account $account -RunRoot $RunRoot -RepoRoot $repoRoot }
-    }
     $defaultFloor = Get-QueueConfigValue -Config $Config -Name 'HeadroomFloor' -Default @{ FiveHour = 40.0; Weekly = 15.0 }
     $floors = @{}
-    $reserve = [double](Get-QueueConfigValue -Config $Config -Name 'MandatoryReservePercent' -Default 10.0)
-    # The watcher and its slots opt in through their run config. Gates start with ordinary ranking.
-    $drain = [bool](Get-QueueConfigValue -Config $Config -Name 'Drain' -Default $false)
-    if ($drain) {
-        $reserve = [double](Get-QueueConfigValue -Config $Config -Name 'DrainReservePercent' -Default 1.0)
-    }
     $maxWait = [int](Get-QueueConfigValue -Config $Config -Name 'MaxReadyWaitSeconds' -Default 1800)
     $order = @($Config.AutoOrder)
 
@@ -311,10 +453,11 @@ function Select-QueueAgentAccount {
         if ($exhausted.Count -gt 0) {
             $resets = @($exhausted | Where-Object { $null -ne $_.ResetsAt } | ForEach-Object { [long]$_.ResetsAt } | Sort-Object -Descending)
             $resumeAt = if ($resets.Count -gt 0) { [DateTimeOffset]::FromUnixTimeSeconds($resets[0]).AddMinutes(1).LocalDateTime } else { $Now.AddMinutes(30) }
-            $minutes = [int][Math]::Max(1, [Math]::Ceiling(($resumeAt - $Now).TotalMinutes))
-            Set-QueueAccountCooldown -RunRoot $RunRoot -Account $account -Minutes $minutes -Reason 'quota window exhausted'
-            $retryTimes.Add($resumeAt)
-            $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = 'rolling or weekly quota exhausted' })
+            Set-QueueAccountCooldown -RunRoot $RunRoot -Account $account -Until $resumeAt -Reason 'quota window exhausted'
+            # The cooldown is rechecked from fresh usage, so the task is reconsidered at the next recheck.
+            $retryTimes.Add($(if ($canRecheck) { @($resumeAt, $Now.AddMinutes($recheckMinutes)) | Sort-Object | Select-Object -First 1 } else { $resumeAt }))
+            $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = ("quota exhausted now ({0}); cooling down until {1:yyyy-MM-dd HH:mm zzz}, rechecked every {2} min" -f
+                        (Format-QueueUsageReading -Windows $windows -NowUtc $nowUtc), [DateTimeOffset]$resumeAt, $recheckMinutes) })
             continue
         }
 
@@ -409,7 +552,11 @@ function Select-QueueAgentAccount {
     if ($null -ne $pick) { return $pick }
     $retry = @($retryTimes | Sort-Object | Select-Object -First 1)
     $retryAt = if ($retry.Count -gt 0) { $retry[0] } else { $Now.AddMinutes(5) }
-    return (& $none 'No account is logged in, within its capacity windows and above the hard reserve.' $retryAt $skipped)
+    # Say what actually holds the accounts back: a cooling-down account is not a login failure.
+    $kinds = @($skipped | ForEach-Object { if ($_.PSObject.Properties.Name -contains 'Kind') { [string]$_.Kind } else { '' } })
+    $reason = if ($kinds.Count -gt 0 -and @($kinds | Where-Object { $_ -ne 'login' }).Count -eq 0) { 'No account is logged in: sign in again to the accounts listed.' }
+    else { 'No account can take the task now: each matching account is cooling down, exhausted, below its hard reserve or logged out.' }
+    return (& $none $reason $retryAt $skipped)
 }
 
 function Format-QueueAccountSelection {
@@ -445,7 +592,7 @@ function Register-QueueAccountUse {
     Invoke-QueueStateLocked -Name (Join-Path (Get-QueueAccountStateRoot -RunRoot $RunRoot) 'account-state.json') -Action {
         $state = Get-QueueAccountState -RunRoot $RunRoot
         if (-not (Test-QueueAccountCoolingDown -State $state -Key $Account.Key)) {
-            $state[$Account.Key] = @{ lastUsed = ''; until = ''; reason = '' }
+            $state[$Account.Key] = @{ lastUsed = ''; until = ''; reason = ''; since = '' }
         }
         $state[$Account.Key].lastUsed = (Get-Date).ToString('o')
         Save-QueueAccountState -RunRoot $RunRoot -State $state
@@ -459,7 +606,8 @@ function Set-QueueAccountCooldown {
         $state = Get-QueueAccountState -RunRoot $RunRoot
         $last = ''
         if ($state.ContainsKey($Account.Key)) { $last = [string]$state[$Account.Key].lastUsed }
-        $state[$Account.Key] = @{ lastUsed = $last; until = $Until.ToString('o'); reason = $Reason }
+        $since = if ($Reason) { (Get-Date).ToString('o') } else { '' }
+        $state[$Account.Key] = @{ lastUsed = $last; until = $Until.ToString('o'); reason = $Reason; since = $since }
         Save-QueueAccountState -RunRoot $RunRoot -State $state
     }
 }
