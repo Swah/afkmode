@@ -4,9 +4,11 @@ param(
     [switch]$SetKey,
     # Record the owner's Console check that only the included monthly credits can be spent.
     [switch]$Attest,
+    # Explicitly revoke the billing attestation and disable API usage.
+    [switch]$RevokeAttestation,
     # One tiny bounded API request (Haiku, at most $0.05) that proves the key bills the API credits.
     [switch]$Test,
-    # Turn the account on or off for the queue. Enable needs a stored key, a current attestation and a passed test.
+    # Turn the account on or off for the queue. Enable needs a stored key, a valid attestation and a passed test.
     [switch]$Enable,
     [switch]$Disable,
     # Print the account's state and budget (the default when no other switch is given).
@@ -51,10 +53,15 @@ function Ask-Yes {
     }
 }
 
-$any = $SetKey -or $Attest -or $Test -or $Enable -or $Disable
+$any = $SetKey -or $Attest -or $Test -or $Enable -or $Disable -or $RevokeAttestation
 if ($Disable) {
     $state = Read-State; $state.enabled = $false; Save-State $state
     Write-Host "$($entry.Key) is disabled; the queue will not start API runs."
+}
+
+if ($RevokeAttestation) {
+    $state = Read-State; $state.attestedAt = ''; $state.attestation = $null; $state.enabled = $false; Save-State $state
+    Write-Host "$($entry.Key) billing attestation revoked; run -Attest before enabling again."
 }
 
 if ($SetKey) {
@@ -64,9 +71,11 @@ if ($SetKey) {
     Write-Host 'Paste an API key from the Console organization linked to your Max plan (input is hidden).'
     $secure = Read-Host -AsSecureString 'API key'
     if ($secure.Length -lt 20) { throw 'That does not look like an API key; nothing was stored.' }
+    # Invalidate the old key's approval before replacing the key, even if the write fails.
+    $state = Read-State; $state.enabled = $false; $state.testedAt = ''; $state.attestedAt = ''; $state.attestation = $null; Save-State $state
     [IO.File]::WriteAllText($s.KeyPath, (ConvertFrom-SecureString -SecureString $secure), [Text.UTF8Encoding]::new($false))
-    $state = Read-State; $state.keyStoredAt = (Get-Date).ToString('o'); $state.enabled = $false; $state.testedAt = ''; Save-State $state
-    Write-Host "Key stored encrypted for this Windows user in $($s.KeyPath). The account stays disabled until -Test and -Enable."
+    $state.keyStoredAt = (Get-Date).ToString('o'); Save-State $state
+    Write-Host "Key stored encrypted for this Windows user in $($s.KeyPath). The account stays disabled until -Attest, -Test and -Enable."
 }
 
 if ($Attest) {
@@ -90,7 +99,7 @@ if ($Attest) {
     }
     else {
         $state.attestedAt = (Get-Date).ToString('o'); Save-State $state
-        Write-Host 'Recorded. This check expires when the next credit cycle starts; the queue then stops using the account until you run -Attest again.'
+        Write-Host 'Recorded. This check survives credit renewals. If billing settings change, run -RevokeAttestation before using the account again; replacing the key also requires a new -Attest.'
     }
 }
 

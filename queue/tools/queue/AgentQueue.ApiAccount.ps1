@@ -9,7 +9,7 @@ Set-StrictMode -Version Latest
 # it (after Qwen for low-difficulty work), and never for reviews, judgment or check-ins.
 #
 # Free-only is the provider's stop, not a local count: with auto-reload off, no purchased credits
-# and no invoicing (the owner confirms it each credit cycle), Anthropic refuses requests once the
+# and no invoicing (the owner confirms it once per key and again if billing changes), Anthropic refuses requests once the
 # included credits are gone ("credit balance is too low"). The queue just tries; when a run reports
 # that refusal the account is marked used up until the credits renew. Nothing is counted locally,
 # so the credits are spent to the last cent.
@@ -70,8 +70,8 @@ function Get-QueueApiStatus {
         }
     }
     $attestedAt = [datetime]::MinValue
-    if (-not ($names -contains 'attestedAt') -or -not [datetime]::TryParse([string]$state.attestedAt, [ref]$attestedAt) -or $attestedAt -lt $b.CycleStart) {
-        return (& $fail 'the free-only Console check is from an earlier credit cycle; confirm it again (Set-QueueApiAccount.ps1 -Attest)')
+    if (-not ($names -contains 'attestedAt') -or -not [datetime]::TryParse([string]$state.attestedAt, [ref]$attestedAt) -or $attestedAt -eq [datetime]::MinValue) {
+        return (& $fail 'the free-only Console check has not been recorded; confirm it (Set-QueueApiAccount.ps1 -Attest)')
     }
     if (-not ($names -contains 'testedAt') -or -not [string]$state.testedAt) { return (& $fail 'the bounded API test has not passed (Set-QueueApiAccount.ps1 -Test)') }
     if (-not (Test-Path -LiteralPath $paths.KeyPath)) { return (& $fail 'no API key stored') }
@@ -81,7 +81,7 @@ function Get-QueueApiStatus {
         return (& $fail ('this month''s credits are used up (Anthropic refused a run); they renew {0:yyyy-MM-dd}' -f $until))
     }
     $b.Eligible = $true
-    $b.Reason = ('free-only stop confirmed for this cycle; credits renew {0:yyyy-MM-dd}' -f $b.RenewsAt)
+    $b.Reason = ('free-only stop confirmed; credits renew {0:yyyy-MM-dd}' -f $b.RenewsAt)
     return [pscustomobject]$b
 }
 

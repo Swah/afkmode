@@ -278,13 +278,15 @@ if ($Part -eq 'fast') {
         Assert-That ($gone -and (& $apick 'high') -like 'none:*used up*' -and $null -ne $renews -and $renews -gt (Get-Date).AddDays(25)) 'Anthropic refusing for lack of credit retires the account until the credits renew'
         & $apiState @{ attestation = [ordered]@{ autoReloadOff = $false; noPurchasedCredits = $true; notInvoiced = $true; linkedToMaxPlan = $true } }
         $noReload = & $apick 'high'
-        & $apiState @{ attestedAt = (Get-Date).AddMonths(-1).AddDays(-1).ToString('o') }
-        $stale = & $apick 'high'
+        & $apiState @{ attestedAt = (Get-Date).AddMonths(-1).AddDays(-1).ToString('o'); exhaustedUntil = (Get-Date).AddDays(-1).ToString('o') }
+        Assert-That ((& $apick 'high') -eq 'claude:api/api-credits') 'a previously attested API account automatically resumes after credit renewal'
+        & $apiState @{ attestedAt = '' }
+        $unattested = & $apick 'high'
         & $apiState @{ enabled = $false }
         $off = & $apick 'high'
         & $apiState @{ testedAt = '' }
         $untested = & $apick 'high'
-        Assert-That ($noReload -like 'none:*autoReloadOff*' -and $stale -like 'none:*earlier credit cycle*' -and $off -like 'none:*not enabled*' -and $untested -like 'none:*test*') 'auto-reload on, a Console check from an earlier cycle, a disabled account or an untested key each keep API credits off'
+        Assert-That ($noReload -like 'none:*autoReloadOff*' -and $unattested -like 'none:*not been recorded*' -and $off -like 'none:*not enabled*' -and $untested -like 'none:*test*') 'auto-reload on, a missing Console check, a disabled account or an untested key each keep API credits off'
         $env:ANTHROPIC_API_KEY = 'ambient'
         Set-QueueAgentAccountEnvironment -Account ([pscustomobject]@{ Provider = 'claude'; Home = $Scratch })
         Assert-That ([string]::IsNullOrEmpty($env:ANTHROPIC_API_KEY)) 'an ambient ANTHROPIC_API_KEY never reaches a queue run (it would bill a subscription run to the API)'

@@ -70,6 +70,12 @@ These live under `queue:`. Keys keep their PascalCase.
 
 Every key is listed under "Settings" in the reference below, and [`examples/queue-project/.afkmode/config.yml`](../examples/queue-project/.afkmode/config.yml) is a complete project.
 
+### API credits account
+
+An optional Claude Console API account is a last resort for high-difficulty tasks when no subscription can run them; it is never used for reviews or judgment. Configure an account with `Kind: api`, then run `Set-QueueApiAccount.ps1` in the project's queue tools with `-SetKey`, `-Attest`, `-Test` and `-Enable` in that order. The attestation confirms the linked organization has no purchased credits, auto-reload or invoice billing; it remains valid across monthly renewals. Anthropic's refusal for exhausted credits parks the account until the configured renewal date, when it becomes eligible again automatically.
+
+**Before changing billing settings**, run `Set-QueueApiAccount.ps1 -RevokeAttestation` to disable API use and revoke the previous approval. Replacing the key also invalidates the approval and test. Reconfirm the free-only conditions with `-Attest` and enable again only when they hold. `-Disable` pauses API use without revoking the approval. The queue does not independently verify Console billing settings or enforce a local credit balance: changing them without revoking the attestation can lead to paid usage.
+
 ## 📦 Requirements
 
 Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (for the worker guard hook) and `afkmode` on `PATH`.
