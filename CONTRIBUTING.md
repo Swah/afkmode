@@ -4,8 +4,8 @@ Thanks for helping. A few ground rules keep the repo clean and safe to publish.
 
 ## Workflow
 
-- Open a pull request into `main`. `main` is protected: the `ci` check must pass before merging.
-- Once there are two maintainers, a pull request needs a review from a maintainer other than its author.
+- Maintainers commit and push straight to `main`; the `ci` check runs on every push.
+- Other contributors open a pull request into `main`; the `ci` check must pass before merging.
 - Contributions are licensed under the Apache License 2.0, as described in section 5 of [LICENSE](LICENSE). There is no CLA.
 
 ## Set up

@@ -2,6 +2,10 @@
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md). In particular:
 
+## Commits: straight to `main`
+
+When asked to commit or push, commit on `main` and push `main`. Do not create a branch or open a pull request unless asked. `main` has no branch protection; `ci` runs on every push.
+
 ## Tests: keep them few
 
 Tests are a long-term maintenance cost; an accumulation of narrow tests makes the code harder to change. Add as few as the risk warrants:
