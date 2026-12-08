@@ -107,7 +107,7 @@ jobs:
       - name: Queue engine, fast checks
         shell: powershell
         env:
-          # A two-core runner is slower than a workstation; the suites' own caps are 150 s and 320 s.
+          # A two-core runner is slower than a workstation; the suites' own caps are 90 s and 60 s.
           AGENT_QUEUE_TEST_CAP_SECONDS: "420"
         run: powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgentQueue.ps1
       - name: Queue engine, Antigravity validation verbs

@@ -7,10 +7,10 @@
 #                                             already had are debt (exit 0); an unknown session is a
 #                                             'baseline' error (exit 2)
 #   check list --project P --json             one stub check plus the project's config file (a digest input)
-#   version                                   AFKMODE_STUB_VERSION (default 1.0)
+#   version                                   1.0
 #   config --section check --json --project P   one check per `command: [..]` line of config.yml (and local.yml unless AFKMODE_IGNORE_PROJECT_LOCAL=1)
 # AFKMODE_STUB_STATE holds the session files and logs. AFKMODE_STUB_MODE=error simulates a failed
-# check, and AFKMODE_STUB_CONFIG=fail simulates unreadable policy.
+# check.
 
 $ErrorActionPreference = 'Stop'
 $state = $env:AFKMODE_STUB_STATE
@@ -59,7 +59,7 @@ function Get-ConfigText {
     }
     return $text
 }
-if ($words[0] -eq 'version') { Write-Output $(if ($env:AFKMODE_STUB_VERSION) { $env:AFKMODE_STUB_VERSION } else { '1.0' }); exit 0 }
+if ($words[0] -eq 'version') { Write-Output '1.0'; exit 0 }
 if ($words[0] -eq 'config') {
     # The resolved check section: each `command: [a, b, c]` line of the config is one check's argv.
     $checks = @()
@@ -67,7 +67,6 @@ if ($words[0] -eq 'config') {
         $m = [regex]::Match($line, '^\s*(?:-\s*)?command:\s*\[(?<items>.*)\]\s*$')
         if ($m.Success) { $checks += , @{ name = "check$($checks.Count + 1)"; command = @($m.Groups['items'].Value -split ',' | ForEach-Object { $_.Trim().Trim('"', "'") } | Where-Object { $_ }) } }
     }
-    if ($env:AFKMODE_STUB_CONFIG -eq 'fail') { [Console]::Error.WriteLine('stub config failure'); exit 2 }
     Write-Output (@{ checks = @($checks) } | ConvertTo-Json -Depth 6 -Compress)
     exit 0
 }
