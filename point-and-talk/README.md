@@ -101,7 +101,7 @@ This runs `uv tool install` with the tool added to `afkmode-core`. Add the speec
 uv tool install "afkmode-core @ git+https://github.com/Swah/afkmode#subdirectory=core" --with "afkmode-point-and-talk[transcribe,cuda] @ git+https://github.com/Swah/afkmode#subdirectory=point-and-talk"
 ```
 
-Extras: `transcribe` (faster-whisper, numpy), `cuda` (cuBLAS and cuDNN wheels, about 2 GB). Without `transcribe` everything works except transcription.
+Extras: `transcribe` (faster-whisper, PyAV below 16, numpy), `cuda` (cuBLAS and cuDNN wheels, about 2 GB). Without `transcribe` everything works except transcription.
 
 Prerequisites: Windows 10 or 11, FFmpeg and FFprobe on PATH (`winget install --id Gyan.FFmpeg -e`), a microphone. `afkmode talk fetch-model` downloads the model once so transcription works offline afterwards. `afkmode talk doctor` checks FFmpeg, the capture filter, NVENC, the microphone, the sessions folder, faster-whisper and CUDA.
 

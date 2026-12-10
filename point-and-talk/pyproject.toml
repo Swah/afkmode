@@ -12,7 +12,9 @@ dependencies = ["afkmode-core>=0.1.0", "PyYAML>=6", "Pillow>=10.1"]
 
 [project.optional-dependencies]
 # Local speech-to-text. Without it everything but transcription works.
-transcribe = ["faster-whisper==1.2.1", "numpy"]
+# PyAV is pinned below 16: faster-whisper 1.2.1 passes `metadata_errors` to av.open(), which PyAV 19
+# refuses (15.1.0 works; 16 to 18 untested).
+transcribe = ["faster-whisper==1.2.1", "av<16", "numpy"]
 # CUDA 12 runtime libraries that CTranslate2 loads on NVIDIA GPUs (transcription falls back to the CPU without them).
 cuda = ["nvidia-cublas-cu12==12.*", "nvidia-cudnn-cu12==9.*"]
 test = ["pytest>=7"]
