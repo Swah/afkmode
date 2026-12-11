@@ -255,6 +255,7 @@ function Read-QueueWatcherDeferred {
         try { $until = [datetime]$p.Value.until } catch { continue }
         if ($until -le $Now) { continue }
         $out[[string]$p.Name] = @{ until = $until.ToString('o'); reason = [string]$p.Value.reason }
+        if ($p.Value.PSObject.Properties['capacity']) { $out[[string]$p.Name].capacity = $p.Value.capacity }
     }
     return $out
 }

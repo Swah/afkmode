@@ -227,7 +227,7 @@ function Select-QueueAgentAccount {
           3. unmetered: local models (qwen). Used before idling.
           4. wait: no whole-task account now, but one refills within MaxReadyWaitSeconds -> RetryAt.
           5. fallback: the least-short account runs rather than idling for hours.
-        A pinned account skips ranking and only honours its cooldown. Returns Account = $null with
+        A pinned account still has to clear login and hard reserves. Returns Account = $null with
         RetryAt when nothing can run. -QuotaReader {param($account)} returns @{FiveHour;Weekly} or throws.
     #>
     param(
@@ -248,6 +248,7 @@ function Select-QueueAgentAccount {
         # perishability stayed ahead after a 3% charge per run.)
         [hashtable]$InFlight = @{},
         [switch]$ForReview,
+        [switch]$Preflight,
         [int]$AdmittedIssueNumber,
         [scriptblock]$ResetInvoker,
         [scriptblock]$ConfirmResetAdmission
@@ -377,16 +378,6 @@ function Select-QueueAgentAccount {
         $live.Add($account)
     }
 
-    $resetPin = $PinnedAccount -ne 'auto' -and $resetEnabled -and $candidates.Count -eq 1 -and $candidates[0].Provider -eq 'codex'
-    $pinned = { param($account) [pscustomobject]@{ Account = $account; RetryAt = $null; Reason = ''; Tier = 'pinned'; Skipped = @($skipped); Candidates = @() } }
-    if ($PinnedAccount -ne 'auto' -and -not $resetPin) {
-        if ($live.Count -eq 0) {
-            $retry = $retryTimes | Sort-Object | Select-Object -First 1
-            return (& $none 'The pinned account is cooling down.' $retry $skipped)
-        }
-        return (& $pinned $live[0])
-    }
-
     $defaultFloor = Get-QueueConfigValue -Config $Config -Name 'HeadroomFloor' -Default @{ FiveHour = 40.0; Weekly = 15.0 }
     $floors = @{}
     $maxWait = [int](Get-QueueConfigValue -Config $Config -Name 'MaxReadyWaitSeconds' -Default 1800)
@@ -412,7 +403,6 @@ function Select-QueueAgentAccount {
 
         try { $windows = & $QuotaReader $account }
         catch {
-            if ($resetPin) { return (& $pinned $account) }
             $message = $_.Exception.Message
             if ($message -match $script:QueueLoginRejectedPattern) {
                 $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'login'; Reason = "LOGIN EXPIRED - sign in again to this account's CLI ($message)" })
@@ -427,13 +417,11 @@ function Select-QueueAgentAccount {
         }
         if ($null -eq $windows -or $null -eq $windows.FiveHour -or $null -eq $windows.Weekly -or
             $null -eq $windows.FiveHour.UsedPercent -or $null -eq $windows.Weekly.UsedPercent) {
-            if ($resetPin) { return (& $pinned $account) }
             $blind.Add($record)
             $skipped.Add([pscustomobject]@{ Name = $account.Key; Reason = 'usage windows unavailable, ranked blind' })
             continue
         }
         $busy = $record.Busy
-        if ($resetPin -and [double]$windows.Weekly.UsedPercent -lt 95) { return (& $pinned $account) }
         if ($resetEnabled -and $account.Provider -eq 'codex' -and $busy -eq 0 -and
             [double]$windows.Weekly.UsedPercent -ge 95 -and
             [double]$windows.FiveHour.UsedPercent -lt (100 - $reserve) -and
@@ -526,6 +514,8 @@ function Select-QueueAgentAccount {
         return (& $result $best 'fallback' ("every account is below its floor; least short: {0}" -f (Format-QueueAgentHeadroom -Readiness $best.Readiness)))
     }
     foreach ($candidate in $resetCandidates) {
+        # Only the locked child may confirm live admission and contact the reset service.
+        if ($Preflight) { return (& $result ([pscustomobject]@{ Account = $candidate }) 'pending-reset' 'Requires admission and a banked reset.') }
         try {
             # Cooling-down accounts bypass normal ranking. The configured redeem command checks live eligibility.
             $reset = Invoke-QueueBankedReset -Config $Config -Account $candidate -StateRoot $RunRoot -IssueNumber $AdmittedIssueNumber `

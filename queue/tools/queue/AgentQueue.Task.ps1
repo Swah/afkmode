@@ -482,9 +482,7 @@ function Invoke-QueueTask {
     $stopClaimed = $false
     $trustedLogins = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
     $taskContext = Get-QueueReviewTaskContext -Issue $issue -TrustedLogins $trustedLogins
-    $reviewResume = Get-QueueReviewResume -Issue $issue -StateRoot $stateRoot -IssueNumber $IssueNumber -TrustedLogins $trustedLogins
-    if ($reviewResume -and -not $reviewResume.error -and ($reviewResume.context -cne $taskContext -or
-            ($Worktree -and (Get-QueuePendingBrief -StateRoot $stateRoot -IssueNumber $IssueNumber -Peek)))) { $reviewResume = $null }
+    $reviewResume = Get-QueueApplicableReview $issue $stateRoot $IssueNumber $trustedLogins $taskContext -Worktree:$Worktree
     if (-not $RunId) { $RunId = New-QueueRunId }
     $preserved = Get-QueuePreservedBranch -Issue $issue
     # What this run reuses from earlier attempts: the worktree, the diff, the session. Every
@@ -535,22 +533,11 @@ function Invoke-QueueTask {
         # Review waits preserved by older queue versions should publish after their existing
         # checks when Review is disabled; do not silently re-enable a reviewer and block them.
         if ($Review -and -not $reviewResume.error) {
-            $retryAt = if ($reviewResume.retry_at) { [datetime]$reviewResume.retry_at }
-            if ($retryAt -and $retryAt -gt (Get-Date)) {
-                Write-QueueStep -Step 'waiting for a reviewer' -Detail ("{0}; {1}" -f $reviewResume.reason, (Format-QueueNextTry -RetryAt $retryAt))
-                & $notStarted ("deferred review: $($reviewResume.reason)") 'wait' $retryAt
-                return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $retryAt; Reason = $reviewResume.reason }
-            }
-            $pick = Select-QueueReviewerAccount -Config $Config -StateRoot $stateRoot -ImplementerProvider $reviewResume.provider `
-                -InFlight (Get-QueueInFlightAccounts -StateRoot $stateRoot)
-            $gemini = if ($reviewResume.gemini_waiting) { Get-QueueGeminiReviewWait -Config $Config }
-            if (-not $pick.Account -and -not ($gemini -and $gemini['Ready']) -and
-                ($pick.Temporary -or ($pick.Reason -eq 'No configured subscription reviewer account.' -and $gemini -and $gemini['RetryAt']))) {
-                $soonest = @($pick.RetryAt, $(if ($gemini) { $gemini['RetryAt'] })) | Where-Object { $_ } | Sort-Object | Select-Object -First 1
-                $reviewRetry = Get-QueueReviewRetryAt -RetryAt $soonest
-                Write-QueueStep -Step 'waiting for a reviewer' -Detail ("no reviewer account: {0}; {1}" -f $pick.Reason, (Format-QueueNextTry -RetryAt $reviewRetry))
-                & $notStarted ("independent review waiting: $($pick.Reason)") 'wait' $reviewRetry
-                return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $reviewRetry; Reason = "Independent review waiting: $($pick.Reason)" }
+            $pick = Select-QueueResumeCapacity $Config $stateRoot $reviewResume -Enabled
+            if ($pick -and -not $pick.Account) {
+                Write-QueueStep -Step 'waiting for a reviewer' -Detail $pick.Reason
+                & $notStarted $pick.Reason 'wait' $pick.RetryAt
+                return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $pick.RetryAt; Reason = $pick.Reason }
             }
         }
     }
@@ -560,13 +547,7 @@ function Invoke-QueueTask {
         # task affinity authoritative; normal selection remains the fallback when unavailable.
         $pickImplementation = {
             param([hashtable]$InFlight = @{})
-            if ($RunnerAgent -eq 'auto' -and $taskAgent -eq 'any' -and $AccountPin -eq 'auto' -and (Get-QueuePermissionRetryCount -Issue $issue) -gt 0) {
-                $preferred = Select-QueueAgentAccount -Config $Config -RunRoot $stateRoot -RunnerAgent 'claude' -TaskAgent $taskAgent `
-                    -Difficulty $difficulty -InFlight $InFlight
-                if ($preferred.Account) { return $preferred }
-            }
-            Select-QueueAgentAccount -Config $Config -RunRoot $stateRoot -RunnerAgent $RunnerAgent `
-                -TaskAgent $taskAgent -Difficulty $difficulty -PinnedAccount $AccountPin -InFlight $InFlight `
+            Select-QueueImplementationCapacity $Config $stateRoot $issue $RunnerAgent $taskAgent $difficulty $AccountPin $InFlight `
                 -AdmittedIssueNumber $(if ($NoPublish) { 0 } else { $IssueNumber }) -ConfirmResetAdmission {
                     $latest = Get-QueueIssue -Repository $Repository -Number $IssueNumber
                     if ($latest.state -ne 'OPEN' -or (Get-LabelNames -Issue $latest) -notcontains 'agent:ready' -or
@@ -2028,4 +2009,42 @@ function Open-QueueRelease {
     Add-QueueIssueComment -Repository $Repository -Number $Number -Body $text
     Set-QueueIssueLabels -Repository $Repository -Number $Number -Add @('agent:ready') -Remove @('agent:running')
     return [pscustomobject]@{ Outcome = 'released'; Reason = $Reason }
+}
+
+function Get-QueueApplicableReview {
+    param($Issue, $StateRoot, $IssueNumber, $TrustedLogins, $TaskContext, [switch]$Worktree)
+    $reviewResume = Get-QueueReviewResume -Issue $issue -StateRoot $stateRoot -IssueNumber $IssueNumber -TrustedLogins $trustedLogins
+    if ($reviewResume -and -not $reviewResume.error -and ($reviewResume.context -cne $taskContext -or
+            ($Worktree -and (Get-QueuePendingBrief -StateRoot $stateRoot -IssueNumber $IssueNumber -Peek)))) { $reviewResume = $null }
+    return $reviewResume
+}
+
+function Select-QueueResumeCapacity {
+    param($Config, $StateRoot, $ReviewResume, $InFlight, [switch]$Enabled)
+    # A missing snapshot or disabled review still needs local recovery/publication.
+    if ($reviewResume.error -or -not $Enabled) { return }
+    if ($reviewResume.retry_at -and [datetime]$reviewResume.retry_at -gt (Get-Date)) {
+        return @{ Account = $null; RetryAt = [datetime]$reviewResume.retry_at; Reason = $reviewResume.reason }
+    }
+    if ($null -eq $InFlight) { $InFlight = Get-QueueInFlightAccounts -StateRoot $StateRoot }
+    $pick = Select-QueueReviewerAccount -Config $Config -StateRoot $StateRoot -ImplementerProvider $reviewResume.provider -InFlight $InFlight
+    if ($pick.Account) { return $pick }
+    $gemini = if ($reviewResume.gemini_waiting) { Get-QueueGeminiReviewWait -Config $Config }
+    if ($gemini -and $gemini['Ready']) { return }
+    if ($pick.Temporary -or ($pick.Reason -eq 'No configured subscription reviewer account.' -and $gemini -and $gemini['RetryAt'])) {
+        $soonest = @($pick.RetryAt, $(if ($gemini) { $gemini['RetryAt'] })) | Where-Object { $_ } | Sort-Object | Select-Object -First 1
+        return @{ Account = $null; RetryAt = Get-QueueReviewRetryAt -RetryAt $soonest; Reason = "Independent review waiting: $($pick.Reason)" }
+    }
+}
+
+function Select-QueueImplementationCapacity {
+    param($Config, $StateRoot, $Issue, $RunnerAgent, $TaskAgent, $Difficulty, $AccountPin, $InFlight,
+        [int]$AdmittedIssueNumber, [scriptblock]$ConfirmResetAdmission, [switch]$Preflight)
+    $options = @{ Config = $Config; RunRoot = $StateRoot; TaskAgent = $TaskAgent; Difficulty = $Difficulty; InFlight = $InFlight }
+    if ($RunnerAgent -eq 'auto' -and $TaskAgent -eq 'any' -and $AccountPin -eq 'auto' -and (Get-QueuePermissionRetryCount -Issue $issue) -gt 0) {
+        $preferred = Select-QueueAgentAccount @options -RunnerAgent claude
+        if ($preferred.Account) { return $preferred }
+    }
+    Select-QueueAgentAccount @options -RunnerAgent $RunnerAgent -PinnedAccount $AccountPin -Preflight:$Preflight `
+        -AdmittedIssueNumber $AdmittedIssueNumber -ConfirmResetAdmission $ConfirmResetAdmission
 }

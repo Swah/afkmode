@@ -372,6 +372,16 @@ if ($Part -eq 'fast') {
         Set-QueueAccountCooldown -RunRoot $sandboxState -Account $pinned.Account -Minutes 60 -Reason 'capacity'
         Assert-That ($null -eq (& $pickSandbox).Account) 'Codex-only mode waits when every Codex home is cooling down'
 
+        & {
+            function Get-QueueIssue { [pscustomobject]@{ body = ''; comments = @() } }
+            function Get-QueueAccountUsageWindows { & $subOk }
+            function Get-QueueInFlightAccounts { @{} }
+            $waiting = @{}
+            $wave = @(@{ n = 1; agent = 'codex'; difficulty = 'high' }, @{ n = 2; agent = 'claude'; difficulty = 'high' })
+            $launch = @(Select-QueueLaunchWave $wave 1 'owner/project' $sandboxConfig $sandboxState auto auto $waiting)
+            Assert-That ($launch.Count -eq 1 -and $launch[0].n -eq 2 -and [datetime]$waiting['1'].until -gt (Get-Date)) 'the host defers exhausted providers before launch and fills the slot from lower priority work'
+        }
+
         $gates = @{ GameInputPaths = @('docs/.buildignore'); NonGamePaths = @('tools/queue/', 'docs/', '.claude/', 'CLAUDE.md', 'AGENTS.md', 'README.md')
             QueuePaths = @('tools/queue/', 'docs/queue.md', 'docs/queue-authoring.md')
             Gates = @(@{ Name = 'Q'; Scope = 'queue' }, @{ Name = 'Import'; Scope = 'game' }, @{ Name = 'Preflight'; Scope = 'game' }, @{ Name = 'Always' }) }

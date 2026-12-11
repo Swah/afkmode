@@ -86,6 +86,8 @@ function Test-QueueBankedReset {
     $usage = { param($account) ConvertTo-CodexUsageWindows -RateLimitResponse (& $read) }
     $select = @{ Config = $selectionConfig; RunRoot = $Root; QuotaReader = $usage; ResetInvoker = $invoker; Now = $Now.LocalDateTime }
     $noTask = Select-QueueAgentAccount @select
+    $preview = Select-QueueAgentAccount @select -AdmittedIssueNumber 60 -Preflight
+    Assert-That ($preview.Tier -eq 'pending-reset' -and $server.calls.Count -eq 0) 'preflight keeps a reset candidate without spending the reset'
     $withdrawn = Select-QueueAgentAccount @select -AdmittedIssueNumber 60 -ConfirmResetAdmission { $false }
     Assert-That ($null -eq $noTask.Account -and $null -eq $withdrawn.Account -and $server.calls.Count -eq 0) 'capacity selection redeems only for an admitted task whose admission still holds'
     $task = Select-QueueAgentAccount @select -AdmittedIssueNumber 60

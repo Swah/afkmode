@@ -69,7 +69,7 @@ function Get-RunningSlots {
         $record = Read-SlotRecord ([int]$file.BaseName)
         # No phase: a step note (slots\0.json from a judgment run), not a claimed slot; a tab for it
         # would start with -Issue 0 and throw.
-        if ($null -eq $record -or [string](Get-Prop $record 'phase') -in @('', 'finished')) { continue }
+        if ($null -eq $record -or [string](Get-Prop $record 'phase') -notin @('claimed','agent','result','gates','map-proof','review','preserve','commit','publish','judgment','handover-preserve')) { continue }
         $rows += $record
     }
     return $rows
