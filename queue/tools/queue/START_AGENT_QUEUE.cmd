@@ -19,7 +19,7 @@ rem   model      short name or full model ID, default: chosen per task difficult
 rem   thinking   none, low, medium, high, xhigh, max; default: per task difficulty
 rem
 rem Short model names are per-runtime:
-rem   codex    luna -> gpt-6-luna, terra -> gpt-6.1-terra, sol -> gpt-6.2-sol, astra -> gpt-6.2-astra
+rem   codex    luna -> gpt-6-luna, terra -> gpt-6.1-terra, sol -> gpt-6.2-sol, astra -> gpt-6.3-astra
 rem   claude   opus -> claude-opus-5-5, sonnet -> claude-sonnet-5-5, fable -> claude-fable-5-2
 rem   qwen     qwen, next -> qwen3-coder-next:q4_K_M on local Ollama
 rem Any other value, including a full model ID, reaches the CLI untouched.
