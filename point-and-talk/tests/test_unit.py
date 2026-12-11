@@ -89,6 +89,14 @@ def test_failed_transcription_is_recorded(tmp_path):
     assert "recording is intact" in st["error"]
 
 
+def test_input_queue_option_follows_ffmpeg_help():
+    ffmpeg7 = "-thread_queue_size  set the maximum number of queued packets from the demuxer\n"
+    ffmpeg9 = "-thread_queue_size  set the maximum number of queued packets per stream on the muxer\n"
+    assert media.input_queue_option(ffmpeg7) is True
+    assert media.input_queue_option(ffmpeg9) is False
+    assert media.input_queue_option("") is True  # unknown help: keep the old behaviour
+
+
 def test_missing_dependency_is_explained():
     with pytest.raises(media.MissingDependency) as ctx:
         media.tool("ffmpeg-that-does-not-exist")
