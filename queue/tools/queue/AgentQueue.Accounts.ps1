@@ -664,7 +664,7 @@ function Resolve-QueueModelAlias {
                 'luna' { return 'gpt-6-luna' }
                 'terra' { return 'gpt-6.1-terra' }
                 'sol' { return 'gpt-6.2-sol' }
-                'astra' { return 'gpt-6.2-astra' }
+                'astra' { return 'gpt-6.3-astra' }
             }
         }
         'claude' {
