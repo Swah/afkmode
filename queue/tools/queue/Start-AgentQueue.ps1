@@ -161,6 +161,7 @@ try {
                 $outcome = Invoke-QueueTask -RepoRoot $repoRoot -Repository $Repository -Config $config -IssueNumber $pick.Number `
                     -RunnerAgent $Agent -AccountPin $Account -ModelOverride $Model -ThinkingOverride $Thinking `
                     -StartBranch $startBranch -NoPublish:$NoPublish
+                Complete-QueueCostTask $outcome
                 # Only reached when the task returned; after Ctrl+C the claim file stays for the next start.
                 Complete-QueueActiveClaim -RepoRoot $repoRoot
                 Write-Host ("Task #{0}: {1} - {2}" -f $pick.Number, $outcome.Outcome, $outcome.Reason)

@@ -705,6 +705,9 @@ function Get-QueueRunUsage {
         $u.cached += [long](& $get $usage 'cache_read_input_tokens') + [long](& $get $usage 'cached_input_tokens')
         $u.cache_write += [long](& $get $usage 'cache_creation_input_tokens')
         $u.output += [long](& $get $usage 'output_tokens')
+        if ($usage.PSObject.Properties['reasoning_output_tokens']) {
+            $u['reasoning'] = [long]$u['reasoning'] + [long]$usage.reasoning_output_tokens
+        }
         if ([string]$e.type -eq 'turn.completed') { $u.context = [long](& $get $usage 'input_tokens') }
         $cost = & $get $e 'total_cost_usd'
         if ($cost) { $u.cost_usd = [double]$cost }

@@ -7,6 +7,11 @@ set "PSModulePath="
 if defined AGENT_QUEUE_PROJECT_ROOT (cd /d "%AGENT_QUEUE_PROJECT_ROOT%") else (cd /d "%~dp0..\..")
 
 rem ============================================================================
+rem /stats reads local history only. Forward filters without the watcher argument parser.
+if /i "%~1"=="/stats" (
+    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Show-QueueStats.ps1" %*
+    exit /b
+)
 rem Universal agent queue launcher: one entry point for the queue and its helpers.
 rem
 rem   START_AGENT_QUEUE.cmd [agent] [model] [thinking] [options]

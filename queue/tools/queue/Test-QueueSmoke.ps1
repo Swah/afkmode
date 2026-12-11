@@ -190,6 +190,10 @@ Invoke-QueueParallelHost -RepoRoot '$main' -Repository 'owner/repo' -Config (Get
                 $null = Assert-That ($done1 -match 'queue probe: passed' -and $done1 -match 'game gate: skipped') 'the host ran only the gate the change needed: the queue probe passed, the failing game gate was skipped'
                 [IO.File]::WriteAllText((Join-Path $state 'STOP_AFTER_CURRENT'), '')
                 $null = Assert-That (Wait-SmokeUntil -Seconds 10 -Condition { $hostProc.HasExited }) 'and the host stops cleanly when asked to drain'
+                $report = & python -B (Join-Path $PSScriptRoot 'queue_stats.py') $state $state owner/repo --json | ConvertFrom-Json
+                $attempt = $report.attempts[0]
+                $null = Assert-That ($report.attempts.Count -eq 1 -and $attempt.published -and $attempt.repo -eq 'owner/repo' -and
+                    $attempt.difficulty -eq 'low' -and $attempt.model -eq 'stub' -and $attempt.gates[0]) 'local history joins the actual model to the gated publication once, even with the legacy usage log present'
             }
             if ($script:failures -gt 0) { Write-Host "  host log: $hostLog; slot logs: $(Join-Path $state 'slots')" }
         }

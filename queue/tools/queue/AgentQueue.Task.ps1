@@ -452,6 +452,7 @@ function Invoke-QueueTask {
         [string]$RunId = ''
     )
     $stateRoot = if ($StateRoot) { $StateRoot } else { Get-QueueRunRoot -RepoRoot $RepoRoot }
+    $script:QueueCostTask = $null
     $script:QueueTaskEvidenceDir = ''
     $script:QueueTaskEvidenceListed = @()
     $script:QueueTaskRetainRequest = ''
@@ -668,6 +669,11 @@ function Invoke-QueueTask {
     Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:running') -Remove @('agent:ready')
     # The claim is won: the kept worktree is this run's now, and its keep record is consumed.
     if ($resumedInPlace) { Complete-QueueKeptWorktree -Worktree $work }
+    $script:QueueCostTask = @{ root = $stateRoot; data = @{
+        version = 1; kind = 'task'; id = [guid]::NewGuid().ToString('N'); repo = $Repository
+        issue = $IssueNumber; run = $runId; started = (Get-Date).ToString('o'); gates = @(); difficulty = $difficulty
+    } }
+    try { Write-QueueCostReceipt $script:QueueCostTask } catch { Write-Verbose 'Task history unavailable.' }
     if ($Worktree) {
         & $phase 'claimed' @{ run_id = $runId; branch = $branch; base_sha = $baseSha; worktree = $work; target = $target; account = $(if ($account) { $account.Key } else { '' }) }
     }
@@ -989,7 +995,7 @@ function Invoke-QueueTask {
                 }
                 try {
                     $w = Invoke-QueueWorkerRun -Work $work -Dir $roundDir -PromptText $loop.prompt -Account $account -Model $model -SchemaPath $schemaPath `
-                        -RunId $runId -Role $role -ResumeSession $loop.resume -RefinementStatePath $refinementState -IssueNumber $IssueNumber
+                        -RunId $runId -Role $role -ResumeSession $loop.resume -RefinementStatePath $refinementState -IssueNumber $IssueNumber -CostDifficulty $difficulty
                 }
                 finally {
                     # End the active clock before result handling, quota preservation, gates or review.
@@ -1029,6 +1035,7 @@ function Invoke-QueueTask {
                     ($contractError -or [string]$result.status -eq 'blocked') -or
                     (Test-QueueTaskResultCapacityStop -Result $result))) {
                 $stopText = $stderrText + "`n" + [string](Get-CodexRateLimitProperty $result 'blocking_reason')
+                $script:QueueCostTask.data.capacity = $true
                 $until = Set-QueueCapacityStopCooldown -RunRoot $stateRoot -Account $account -Config $Config -Text $stopText
                 $recovery = & $keepForRelease "$($account.Key) stopped for capacity" $true
                 return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId `
@@ -1243,6 +1250,7 @@ function Invoke-QueueTask {
                             Write-Host ("Host gate {0}: {1}" -f $index, $gateName)
                             $outcome = Invoke-QueueGateCached -RepoRoot $work -Gate $gate -LogPath (Join-Path $roundDir ("gate-$index")) -RunId $runId -ProcessLogPath $processLog `
                                 -Plan $gatePlan -IssueNumber $IssueNumber -Label ("{0}/{1}, round {2}" -f $index, @($taskGates).Count, $loop.attempt)
+                            $script:QueueCostTask.data.gates += [bool]$outcome.Passed
                             $gateResults[$gateName] = $outcome
                             $kind = Get-QueueGateKind -Outcome $outcome
                             if ($outcome.Passed -and $null -ne $outcome.PSObject.Properties['Reused']) { $gateLines += ('{0}: passed ({1})' -f $gateName, $outcome.Detail); Write-Host ("Host gate {0}: {1} {2}" -f $index, $gateName, $outcome.Detail) }
@@ -1619,6 +1627,7 @@ function Invoke-QueueTask {
                             $name = [string]$gate.Name
                             $outcome = Invoke-QueueGateCached -RepoRoot $work -Gate $gate -LogPath (Join-Path $taskRoot "publication-$candidate-gate-$i") -RunId $runId -ProcessLogPath $processLog `
                                 -Plan $publishPlan -IssueNumber $IssueNumber -Label "integrated candidate $($candidate.Substring(0, [Math]::Min(10, $candidate.Length)))"
+                            $script:QueueCostTask.data.gates += [bool]$outcome.Passed
                             if ($null -ne $outcome.PSObject.Properties['Reused']) { Write-Host ("Integrated publication gate '{0}': {1}" -f $name, $outcome.Detail) }
                             # Typed, so the host keeps the gate's kind and class (source / infra / stall).
                             if (-not $outcome.Passed) { throw (New-QueuePublicationGateError -Gate $name -Outcome $outcome -Upstream $upstream -Candidate $candidate -Tree $candidateTree) }
@@ -1817,6 +1826,8 @@ function Invoke-QueueTask {
                         }
                         break
                     }
+                    $script:QueueCostTask.data.published = $true
+                    try { Write-QueueCostReceipt $script:QueueCostTask } catch { Write-Verbose 'Publication receipt unavailable.' }
                     $sha = $published.Sha
                     $publishNote = ' (pushed)'
                 }

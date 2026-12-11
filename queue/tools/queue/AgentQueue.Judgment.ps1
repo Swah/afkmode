@@ -29,6 +29,9 @@ function Add-QueueLedger {
     $entry = [ordered]@{ at = (Get-Date).ToString('o') }
     if ($Record -is [hashtable] -or $Record -is [Collections.Specialized.OrderedDictionary]) { foreach ($k in $Record.Keys) { $entry[$k] = $Record[$k] } }
     else { foreach ($p in $Record.PSObject.Properties) { $entry[$p.Name] = $p.Value } }
+    if ($entry['kind'] -in @('slot-recovered','abort','stop-issue','stop-now','budget-handover','stop-issue-claim')) {
+        Write-QueueCostInterruption $StateRoot $entry['run'] $entry['issue'] $entry['kind']
+    }
     $line = $entry | ConvertTo-Json -Compress -Depth 8
     Invoke-QueueStateLocked -Name $path -Action { [IO.File]::AppendAllText($path, $line + "`n", [Text.UTF8Encoding]::new($false)) }
 }
@@ -331,7 +334,7 @@ function Invoke-QueueJudgment {
     $run = $null
     try {
         $run = Invoke-QueueWorkerRun -Work $RepoRoot -Dir $dir -PromptText $prompt -Account $pick.Account -Model $model `
-            -SchemaPath (Join-Path $PSScriptRoot 'judgment.schema.json') -RunId ("judge-" + $Event.id) -Role 'judgment' -ReadOnly -MaxMinutes ([double]$settings.MaxMinutes)
+            -SchemaPath (Join-Path $PSScriptRoot 'judgment.schema.json') -RunId ("judge-" + $Event.id) -Role 'judgment' -CostRole $Role -IssueNumber $(if (@($Event.issues).Count -eq 1) { $Event.issues[0] } else { 0 }) -ReadOnly -MaxMinutes ([double]$settings.MaxMinutes)
     }
     catch {
         $null = Set-QueueEventState -StateRoot $StateRoot -Id $Event.id -State 'failed' -Fields @{ outcome = "judgment run failed: $($_.Exception.Message)" }

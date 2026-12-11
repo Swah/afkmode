@@ -21,12 +21,34 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 | `START_AGENT_QUEUE.cmd /dry-run /once` | Previews what each slot would claim right now (claims nothing) |
 | `START_AGENT_QUEUE.cmd` | ▶️ **Starts the watcher.** Add `/parallel:2` to run 2 slots (the default is 5) |
 | `START_AGENT_QUEUE.cmd /status` | Shows what every slot is doing |
+| `START_AGENT_QUEUE.cmd /stats` | [Local cost history](#local-cost-history) by model, effort and difficulty |
 | `START_AGENT_QUEUE.cmd /usage` | Shows each account's 5-hour and weekly usage |
 | `START_AGENT_QUEUE.cmd /pause` and `/resume` | Keeps polling but claims nothing, and undoes that |
 | `START_AGENT_QUEUE.cmd /stop` | 🛑 Drains: running tasks finish, nothing new is claimed, then the watcher exits |
 | `START_AGENT_QUEUE.cmd /stop-now` | 🚨 Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and the tasks are parked |
 
 > 💡 `/stop-issue:N` and `/resume-issue:N` stop and resume a single issue.
+
+## Local cost history
+
+Use `START_AGENT_QUEUE.cmd /stats` or `powershell.exe -NoProfile -File tools\queue\Show-QueueStats.ps1` from a project. The project launcher reads the checkout's report code directly, without fetching an engine, starting a watcher, contacting a provider or changing queue state. The report requires Python 3.10+.
+
+```cmd
+START_AGENT_QUEUE.cmd /stats /from:2026-12-01 /project:owner/project /role:implement
+START_AGENT_QUEUE.cmd /stats /model:gpt-6.3-astra /effort:medium /difficulty:high
+START_AGENT_QUEUE.cmd /stats /model:gpt-6-luna /effort:xhigh /difficulty:low
+START_AGENT_QUEUE.cmd /stats /billing:subscription /plan:pro /account:codex:primary /json
+```
+
+Dates use local calendar days. `/date:YYYY-MM-DD` or inclusive `/from:` and `/to:` select starts. Other filters match exact names, ignoring case. `/workload:` aliases `/difficulty:` and `/billing-kind:` aliases `/billing:`. Use `/json` to write the sanitized versioned export to stdout for a local indexer. Account aliases, repository names and session IDs are private metadata. Keep exports local.
+
+The host writes `cost-v1/<id>.json` under `queue.SharedState` (normally `%LOCALAPPDATA%\AgentQueue`, with `.agent-run` as the standalone fallback). Each attempt gets a unique file at start, atomically updated on return. Task and interruption receipts record host decisions. `probe-*.json` holds the per-profile read throttle. The history stays local and has no automatic expiry. Existing provider samples and routing remain independent.
+
+- The export contains `version` and `attempts`. Each attempt identifies the project, issue, run, invocation, role, effective settings, account, billing kind and native session when available. A resumed session can have several invocations. Token counts cover the invocation's events. Cached input is part of Codex input and separate for Claude. Reasoning can be a subset of output. Missing measurements stay unknown.
+- `active` and task `wall` are seconds. `outcome` describes the worker. `terminal`, `capacity`, `gates` (pass flags in execution order), `published` and `validation` describe the host run. Validation means awaiting the owner at completion. A verified success requires publication, a done outcome and no pending validation. Stop receipts and the local ledger recover interrupted runs. Starts without a known end remain unfinished.
+- `before` and `after` retain provider observations, Unix seconds, used percentages, reset timestamps and available plan information. `FiveHour` and `Weekly` are observed changes in percentage points. Coverage fields explain exclusions. The host reuses fresh readings and limits extra read-only probes to one per profile per minute. Short attempts may have no fresh pair. Stale data, exhaustion, changed windows and same-account overlaps cannot establish isolated consumption. Zero change is resolution-limited. Manual activity, other machines, delayed updates and rounding can affect even isolated observations.
+- Reports split at December 11, 2026 and separate model, effort, difficulty, account, plan and role. Groups with fewer than five observations are marked sparse. Normalized figures require positive coverage for every selected attempt, known plan and at least five verified issues. They estimate only the selected work, including failed attempts. A filter can omit review or retry costs. Never add issue counts across roles.
+- The current project's older usage logs and ledger provide a baseline. When available, the host packet header supplies difficulty and matching implementation effort. Old durations are rounded. Legacy provider samples have no reliable join key, so the report leaves historic quota and publication verification unknown.
 
 ## ✍️ Writing a task
 

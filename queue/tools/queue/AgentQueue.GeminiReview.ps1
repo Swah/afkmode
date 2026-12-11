@@ -308,8 +308,17 @@ Evidence receipt: $receipt
         $started = Get-Date
         $timeout = if ($policy['TimeoutSeconds']) { [int]$policy['TimeoutSeconds'] } else { 180 }
         if ($policy['CooldownMinutes']) { $cooldownMinutes = [Math]::Max(1, [Math]::Min(720, [int]$policy['CooldownMinutes'])) }
-        $result = Invoke-QueueGeminiTurn -Client $client -HomePath $homePath -Prompt $brief -Receipt $receipt `
-            -Seconds ([Math]::Max(30, [Math]::Min(600, $timeout))) -RunId $RunId -Checkout $Work
+        $geminiAccount = [pscustomobject]@{ Provider = 'gemini'; Key = 'antigravity:local' }
+        $geminiModel = [pscustomobject]@{ Model = $script:QueueGeminiModel; Effort = 'high' }
+        $attempt = Start-QueueCostAttempt $geminiAccount $geminiModel $RunId $Role $IssueNumber '' (Get-Variable Difficulty -ValueOnly -ErrorAction SilentlyContinue) '' $StateRoot
+        $result = $null
+        try {
+            $result = Invoke-QueueGeminiTurn -Client $client -HomePath $homePath -Prompt $brief -Receipt $receipt `
+                -Seconds ([Math]::Max(30, [Math]::Min(600, $timeout))) -RunId $RunId -Checkout $Work
+        }
+        finally {
+            Complete-QueueCostAttempt $attempt $geminiAccount $(if ($result) { @{ Result = $result["Review"]; Usage = $result["Usage"] } }) ((Get-Date) - $started).TotalSeconds
+        }
         # Re-read evidence so edits to an already-untracked file are caught too.
         if ((Get-QueueWorktreeFingerprint -Work $Work) -ne $before -or
             (Get-QueueGeminiEvidence -Work $Work -BaseSha $BaseSha -ImplementerResult $ImplementerResult -RunId $RunId) -cne $material) {

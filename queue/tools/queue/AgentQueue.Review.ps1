@@ -19,7 +19,8 @@ function Invoke-QueueWorkerRun {
         [Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][string]$PromptText,
         [Parameter(Mandatory)]$Account, [Parameter(Mandatory)]$Model, [Parameter(Mandatory)][string]$SchemaPath,
         [Parameter(Mandatory)][string]$RunId, [string]$Role = 'implement', [string]$ResumeSession = '',
-        [string]$RefinementStatePath = '', [double]$MaxMinutes = 0, [switch]$ReadOnly, [switch]$NoEdits, [switch]$NoTools, [int]$IssueNumber = 0
+        [string]$RefinementStatePath = '', [double]$MaxMinutes = 0, [switch]$ReadOnly, [switch]$NoEdits, [switch]$NoTools, [int]$IssueNumber = 0,
+        [string]$CostDifficulty = '', [string]$CostRole = ''
     )
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
     $promptPath = Join-Path $Dir 'prompt.md'
@@ -55,30 +56,39 @@ function Invoke-QueueWorkerRun {
         }
         $runnerArgs.ApiKeyFile = (Get-QueueApiPaths -Account $Account).KeyPath
     }
-    $run = & (Get-QueueRunnerScript) @runnerArgs
-    $run = @($run) | Select-Object -Last 1
-    if ($null -ne $run -and $run.PSObject.Properties.Name -contains 'Permissions' -and $null -ne $run.Permissions) {
-        $run.Permissions | Add-Member -NotePropertyName account -NotePropertyValue $Account.Key -Force
-        Write-QueueJson -Path (Join-Path $Dir 'permissions.json') -Value $run.Permissions
+    $history = Start-QueueCostAttempt $Account $Model $RunId $(if ($CostRole) { $CostRole } else { $Role }) $IssueNumber $ResumeSession $CostDifficulty `
+        (Get-Variable Repository -ValueOnly -ErrorAction SilentlyContinue) (Get-Variable StateRoot -ValueOnly -ErrorAction SilentlyContinue)
+    $worker = $null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $run = & (Get-QueueRunnerScript) @runnerArgs
+        $clock.Stop()
+        $run = @($run) | Select-Object -Last 1
+        if ($null -ne $run -and $run.PSObject.Properties.Name -contains 'Permissions' -and $null -ne $run.Permissions) {
+            $run.Permissions | Add-Member -NotePropertyName account -NotePropertyValue $Account.Key -Force
+            Write-QueueJson -Path (Join-Path $Dir 'permissions.json') -Value $run.Permissions
+        }
+        # Once, reading a 43 MB events file after the run was a silent stretch of about twenty minutes.
+        # It is a step of its own now, with the file size, so a slow read is visible as such.
+        $eventsSize = 0
+        try { if (Test-Path -LiteralPath $eventsPath) { $eventsSize = (Get-Item -LiteralPath $eventsPath).Length } } catch { }
+        Write-QueueStep -Step "reading the $Role run's events" -Detail ('{0:N1} MB' -f ($eventsSize / 1MB))
+        $stderr = ''
+        if (Test-Path -LiteralPath $stderrPath) { $stderr = [string](Get-Content -Raw -LiteralPath $stderrPath) }
+        if ($api) {
+            # Anthropic's own refusal is the stop: rest the account until the credits renew.
+            $null = Update-QueueApiAfterRun -Account $Account -ErrorText ($stderr + "`n" + (Get-QueueProviderErrorText -EventsPath $eventsPath))
+        }
+        $exit = -1
+        if ($null -ne $run -and $run.PSObject.Properties.Name -contains 'ExitCode') { $exit = [int]$run.ExitCode }
+        $worker = [pscustomobject]@{
+            Run = $run; ExitCode = $exit; Result = (Read-QueueJson -Path $resultPath); ResultPath = $resultPath; EventsPath = $eventsPath
+            StderrPath = $stderrPath; Stderr = $stderr; Session = (Get-QueueRunSessionId -EventsPath $eventsPath)
+            Usage = (Get-QueueRunUsage -EventsPath $eventsPath); Minutes = ((Get-Date) - $started).TotalMinutes; Dir = $Dir
+        }
+        return $worker
     }
-    # Once, reading a 43 MB events file after the run was a silent stretch of about twenty minutes.
-    # It is a step of its own now, with the file size, so a slow read is visible as such.
-    $eventsSize = 0
-    try { if (Test-Path -LiteralPath $eventsPath) { $eventsSize = (Get-Item -LiteralPath $eventsPath).Length } } catch { }
-    Write-QueueStep -Step "reading the $Role run's events" -Detail ('{0:N1} MB' -f ($eventsSize / 1MB))
-    $stderr = ''
-    if (Test-Path -LiteralPath $stderrPath) { $stderr = [string](Get-Content -Raw -LiteralPath $stderrPath) }
-    if ($api) {
-        # Anthropic's own refusal is the stop: rest the account until the credits renew.
-        $null = Update-QueueApiAfterRun -Account $Account -ErrorText ($stderr + "`n" + (Get-QueueProviderErrorText -EventsPath $eventsPath))
-    }
-    $exit = -1
-    if ($null -ne $run -and $run.PSObject.Properties.Name -contains 'ExitCode') { $exit = [int]$run.ExitCode }
-    return [pscustomobject]@{
-        Run = $run; ExitCode = $exit; Result = (Read-QueueJson -Path $resultPath); ResultPath = $resultPath; EventsPath = $eventsPath
-        StderrPath = $stderrPath; Stderr = $stderr; Session = (Get-QueueRunSessionId -EventsPath $eventsPath)
-        Usage = (Get-QueueRunUsage -EventsPath $eventsPath); Minutes = ((Get-Date) - $started).TotalMinutes; Dir = $Dir
-    }
+    finally { Complete-QueueCostAttempt $history $Account $worker $clock.Elapsed.TotalSeconds }
 }
 
 function Test-QueueEmptyTaskResult {
@@ -199,7 +209,7 @@ function Invoke-QueueReview {
         Register-QueueAccountUse -RunRoot $StateRoot -Account $pick.Account
         $runDir = if ($try -eq 1) { $Dir } else { "$Dir-model-$try" }
         $run = Invoke-QueueWorkerRun -Work $Work -Dir $runDir -PromptText $prompt -Account $pick.Account -Model $model -SchemaPath (Join-Path $PSScriptRoot 'review.schema.json') `
-            -RunId $RunId -Role $Role -NoEdits -MaxMinutes 90 -IssueNumber $IssueNumber
+            -RunId $RunId -Role $Role -NoEdits -MaxMinutes 90 -IssueNumber $IssueNumber -CostDifficulty $Difficulty
         $problem = ''
         $verdict = 'none'
         if ($null -eq $run.Result -or $run.Result.PSObject.Properties.Name -notcontains 'verdict' -or

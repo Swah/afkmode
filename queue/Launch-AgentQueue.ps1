@@ -29,6 +29,11 @@ $projectRoot = (Resolve-Path -LiteralPath $Project).Path.TrimEnd([char]92)
 foreach ($name in 'AGENT_QUEUE_CONFIG', 'AGENT_QUEUE_CONFIG_JSON', 'AGENT_QUEUE_CONFIG_JSON_ROOT', 'AGENT_QUEUE_CONFIG_JSON_SHA256', 'AGENT_QUEUE_PROJECT_HOOKS', 'AGENT_QUEUE_FAKE_GITHUB') {
     [Environment]::SetEnvironmentVariable($name, $null)
 }
+# Statistics are local, including when the engine origin is unreachable.
+if ($QueueArguments.Count -and $QueueArguments[0] -ieq '/stats') {
+    & (Join-Path $PSScriptRoot 'tools\queue\Show-QueueStats.ps1') -ProjectRoot $projectRoot -Options $QueueArguments
+    exit $LASTEXITCODE
+}
 # This launcher owns the settings of its watcher run: they are resolved once, written to a file of this run
 # (<project>\.agent-run\engine\settings-<pid>-<ticks>.json) that every process of the watcher reads, and the
 # file is deleted when the launcher ends.
