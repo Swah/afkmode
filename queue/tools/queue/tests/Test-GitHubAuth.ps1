@@ -123,6 +123,21 @@ $null = Invoke-QueueGate -RepoRoot $Dir -Gate @{ Name = 'env'; Command = 'cmd.ex
 $r.gate = ([IO.File]::ReadAllText((Join-Path $Dir "gate-$User.out")).Trim() -replace '\s+', ',')
 $r.job_free = [string](Invoke-QueueWithoutGitHubCredential { & cmd.exe /d /c $show })
 Restore-QueueGitHubAuth
+$r.bootstrap = & {
+    $before = $env:GH_TOKEN
+    function Invoke-QueueSettingsGit($ProjectRoot,$Arguments,$Seconds,$Environment) {
+        if ($Arguments -contains 'remote') { return @{ Out = 'https://github.com/owner/repo.git' } }
+        if ($Arguments -contains 'fetch') {
+            return @{ Code = [int]($Environment.AGENT_QUEUE_GITHUB_USER -ne $User -or $Environment.GH_TOKEN -eq $before) }
+        }
+        return @{ Out = @() }
+    }
+    $ctx = @{ Config = @{ GitHubUser = 'bob' }; User = $User; Auth = $null; Failure = ''; Repository = 'owner/repo' }
+    $fetch = Invoke-QueueStartupFetch $Dir main $ctx
+    $ctx.Repository = 'other/repo'
+    $refused = try { $null = Invoke-QueueStartupFetch $Dir main $ctx; $false } catch { $true }
+    return ($fetch.Code -eq 0 -and $refused -and $env:GH_TOKEN -eq $before)
+}
 # A stored token of another login, and a credential inside the remote URL, are refused.
 $r.renamed = try { Connect-QueueGitHub -Config @{ GitHubUser = 'renamed' } -Repository 'owner/repo' -RepoRoot (Get-QueueRepoRoot) -Write; 'accepted' } catch { $_.Exception.Message }
 $embedded = Join-Path $Dir 'embedded'
@@ -136,6 +151,7 @@ $ambient = @{ GH_TOKEN = $tokens.bob; GITHUB_TOKEN = 'ambient-github-token' }
 # bob is the globally active account and his token is in the environment; the queue is configured for alice.
 $a = & $finish (& $start @($probe, '-QueueDir', $QueueDir, '-User', 'alice', '-Dir', $work) $ambient)
 if ($null -eq $a.Json) { Write-Host $a.Text; throw 'the authentication probe failed' }
+Assert-That $a.Json.bootstrap 'startup fetch isolates the overridden login and refuses another repository'
 Assert-That ($a.Json.repo -eq 'owner/repo' -and $a.Json.login -eq 'alice' -and $a.Json.git_uses_token) 'gh and git act as the configured account although another one is globally active, stored for git, and in GH_TOKEN/GITHUB_TOKEN'
 Assert-That ($a.Json.agent -match 'NO-TOKEN' -and "$($a.Json.agent),$($a.Json.gate),$($a.Json.job_free)" -notmatch 'HAS-TOKEN' -and $a.Json.gate -match 'NO-TOKEN' -and $a.Json.job_free -match 'NO-TOKEN') 'agents, gates and background jobs start without the credential'
 Assert-That ($a.Json.redacted) 'native output that echoes the token is redacted'

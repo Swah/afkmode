@@ -63,6 +63,7 @@ try {
     $q = Join-Path $eng 'tools\queue'
     $null = New-Item -ItemType Directory -Force -Path $q
     Copy-Item -LiteralPath (Join-Path $engineDir 'Launch-AgentQueue.ps1') -Destination $eng
+    Copy-Item -LiteralPath (Join-Path $QueueDir 'AgentQueue.GitHubAuth.ps1') -Destination $q
     Copy-Item -LiteralPath (Join-Path $QueueDir 'AgentQueue.Config.ps1') -Destination $q
     Copy-Item -LiteralPath (Join-Path $QueueDir 'AgentQueue.NativeArguments.ps1') -Destination $q
     Copy-Item -LiteralPath (Join-Path $QueueDir 'queue.defaults.psd1') -Destination $q

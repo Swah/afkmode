@@ -374,7 +374,7 @@ function Assert-QueueProjectSettingsCurrent {
        lists the files that differ from origin/<branch> in the working tree, plus new files not ignored. Throws naming
        them; with -Allow it warns instead. A folder that is not itself the top of a git checkout is skipped with a
        warning. Returns nothing. #>
-    param([Parameter(Mandatory)][string]$ProjectRoot, [string]$Branch = '', [string[]]$ExtraPaths = @(), [switch]$Allow)
+    param([Parameter(Mandatory)][string]$ProjectRoot, [string]$Branch = '', [string[]]$ExtraPaths = @(), [switch]$Allow, $FetchContext = $null)
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Write-Warning 'git is not on PATH: the project settings were not compared with the remote.'; return }
     $run = { param([string[]]$A, [int]$Seconds = 60, [hashtable]$Environment = @{}) Invoke-QueueSettingsGit -ProjectRoot $ProjectRoot -Arguments $A -Seconds $Seconds -Environment $Environment }
     # The top of a checkout, however the path is spelled (a junction included): git prints no prefix there.
@@ -387,14 +387,7 @@ function Assert-QueueProjectSettingsCurrent {
     }
     if ([string]::IsNullOrWhiteSpace($Branch)) { Write-Warning 'No default branch is known: the project settings were not compared with the remote.'; return }
     $remoteRef = "refs/remotes/origin/$Branch"
-    # The fetch never waits for a credential prompt or a dead network.
-    $fetchEnvironment = @{ GIT_TERMINAL_PROMPT = '0'; GCM_INTERACTIVE = 'never' }
-    # Only where the user chose no ssh command of their own (GIT_SSH_COMMAND, GIT_SSH, core.sshCommand).
-    $sshConfigured = $false
-    foreach ($variable in 'GIT_SSH_COMMAND', 'GIT_SSH') { if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($variable))) { $sshConfigured = $true } }
-    if (-not $sshConfigured -and (& $run @('config', '--get', 'core.sshCommand')).Out.Count -gt 0) { $sshConfigured = $true }
-    if (-not $sshConfigured) { $fetchEnvironment['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=15' }
-    $fetch = & $run @('-c', 'http.lowSpeedLimit=1000', '-c', 'http.lowSpeedTime=20', 'fetch', '-q', '--no-tags', 'origin', "+refs/heads/${Branch}:$remoteRef") 40 $fetchEnvironment
+    $fetch = Invoke-QueueStartupFetch -ProjectRoot $ProjectRoot -Branch $Branch -Context $FetchContext
     if ($fetch.Code -ne 0) { Write-Warning "Could not fetch origin/${Branch} ($(($fetch.Err -join ' ').Trim())); comparing the project settings with the last fetched copy, which may itself be stale." }
     if ((& $run @('rev-parse', '--verify', '-q', "$remoteRef^{commit}")).Code -ne 0) { Write-Warning "origin/${Branch} is not known here: the project settings were not compared with the remote."; return }
     $paths = @('.afkmode', 'tools/queue/queue.hooks.ps1')
@@ -414,4 +407,58 @@ function Assert-QueueProjectSettingsCurrent {
     }
     throw ("The project settings in this checkout differ from origin/${Branch}; a watcher started now would not run on the project's current settings. Differing files:{0}{1}{0}" -f [Environment]::NewLine, $list) +
         "Fast-forward this checkout (git pull --ff-only) or commit and push the settings change, then start again. To start anyway, add /allow-stale-settings."
+}
+
+function Invoke-QueueStartupFetch {
+    param([string]$ProjectRoot, [string]$Branch, $Context, [switch]$Engine)
+    $run = { param([string[]]$A) Invoke-QueueSettingsGit -ProjectRoot $ProjectRoot -Arguments $A }
+    # The fetch never waits for a credential prompt or a dead network.
+    $fetchEnvironment = @{ GIT_TERMINAL_PROMPT = '0'; GCM_INTERACTIVE = 'never' }
+    # Only where the user chose no ssh command of their own (GIT_SSH_COMMAND, GIT_SSH, core.sshCommand).
+    $sshConfigured = $false
+    foreach ($variable in 'GIT_SSH_COMMAND', 'GIT_SSH') { if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($variable))) { $sshConfigured = $true } }
+    if (-not $sshConfigured -and (& $run @('config', '--get', 'core.sshCommand')).Out.Count -gt 0) { $sshConfigured = $true }
+    if (-not $sshConfigured) { $fetchEnvironment['GIT_SSH_COMMAND'] = 'ssh -o BatchMode=yes -o ConnectTimeout=15' }
+    $url = ((& $run @('remote','get-url','origin')).Out -join '')
+    $user = ''
+    if ($Context -and $url -match '^https?://') {
+        if ($url -notmatch '^https://(?:[a-z0-9_-]+@)?github\.com/(?<slug>[a-z0-9_.-]+/[a-z0-9_.-]+?)(?:\.git)?/?$') {
+            throw 'Startup fetch requires a github.com HTTPS origin without embedded credentials.'
+        }
+        $slug = $Matches.slug
+        $bound = if ($Engine) { $Context.EngineRepository } else { $Context.Repository }
+        if ($bound -and $bound -ine $slug) { throw "Refusing startup fetch of $slug (expected $bound)." }
+        if (-not $Context.Auth -and -not $Context.Failure) {
+            try {
+                $Context.User = Initialize-QueueGitHubAuth -Config $Context.Config -GitHubUser $Context.User
+                # Keep only in memory, scoped to fetch children. Never run hooks or engine checks under this login.
+                $Context.Auth = @{}
+                foreach ($key in $script:QueueGitHubPrevious.Keys) { $Context.Auth[$key] = [Environment]::GetEnvironmentVariable($key) }
+            }
+            catch { $Context.Auth = $null; $Context.Failure = $_.Exception.Message }
+            finally { Restore-QueueGitHubAuth }
+        }
+        if ($Context.Failure) { return @{ Code = 1; Err = $Context.Failure } }
+        $user = $Context.User
+        $fetchEnvironment = $Context.Auth
+    }
+    elseif ($Context -and (Get-QueueRemoteKind $url) -eq 'ssh') {
+        $script:QueueGitHubPrevious = @{}
+        try {
+            $user = Get-QueueGitHubUser $Context.Config $Context.User
+            Invoke-QueueWithoutGitHubCredential { Assert-QueueSshIdentity $ProjectRoot $url $user }
+        }
+        finally { Restore-QueueGitHubAuth }
+    }
+    $arguments = @('-c','http.lowSpeedLimit=1000','-c','http.lowSpeedTime=20','-c','http.followRedirects=false',
+        '-c','http.extraHeader=','-c','core.hooksPath=NUL','fetch','-q','--no-tags','--no-recurse-submodules','origin',
+        "+refs/heads/${Branch}:refs/remotes/origin/$Branch")
+    $result = Invoke-QueueSettingsGit $ProjectRoot $arguments 40 $fetchEnvironment
+    if ($user -and $result.Code -ne 0) {
+        $why = if (($result.Err -join ' ') -match 'authenticat|denied|password|401|403|repository not found') {
+            "access denied for $user. Check origin, repository permissions and /github-user"
+        } else { "fetch failed as $user. Check network connectivity and origin" }
+        return @{ Code = $result.Code; Err = $why }
+    }
+    return $result
 }

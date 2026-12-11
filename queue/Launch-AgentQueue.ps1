@@ -20,6 +20,8 @@ $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 compatible: the cmd launchers start powershell.exe.
 
 . (Join-Path $PSScriptRoot 'tools\queue\AgentQueue.Config.ps1')
+. (Join-Path $PSScriptRoot 'tools\queue\AgentQueue.GitHubAuth.ps1')
+function Get-QueueFakeGitHubRoot { return '' }
 $enginePath = 'queue'
 $projectRoot = (Resolve-Path -LiteralPath $Project).Path.TrimEnd([char]92)
 
@@ -32,6 +34,18 @@ foreach ($name in 'AGENT_QUEUE_CONFIG', 'AGENT_QUEUE_CONFIG_JSON', 'AGENT_QUEUE_
 # file is deleted when the launcher ends.
 $section = Start-QueueSettingsSession -ProjectRoot $projectRoot
 try {
+$fetchContext = @{
+    Config = $section; User = ''; Auth = $null; Failure = ''
+    Repository = [string]$section['Repository']
+    EngineRepository = if ($section['Repair']) { [string]$section['Repair']['EngineRepository'] } else { '' }
+}
+foreach ($arg in $QueueArguments) {
+    if ($arg -match '^/github-user:(.*)$') { $fetchContext.User = $Matches[1] }
+    if ($arg -match '^/repo:(.+)$') {
+        if ($fetchContext.Repository -and $fetchContext.Repository -ine $Matches[1]) { throw 'Repository override conflicts with project binding.' }
+        $fetchContext.Repository = $Matches[1]
+    }
+}
 $engineSettings = if ($section.ContainsKey('Engine') -and $section['Engine'] -is [hashtable]) { $section['Engine'] } else { @{} }
 $checkoutSetting = if ($engineSettings.ContainsKey('Checkout')) { [Environment]::ExpandEnvironmentVariables([string]$engineSettings['Checkout']) } else { '' }
 # queue.Engine.Pin: empty or 'latest' (the default) runs the latest origin/main; a full sha is a troubleshooting override.
@@ -93,9 +107,8 @@ function Get-EngineCopy([string]$Sha) {
     & git -C $engineRepo merge-base --is-ancestor $Sha refs/remotes/origin/main
     if ($LASTEXITCODE -ne 0) {
         # After a pin bump the checkout may not have the commit yet: fetch once, then ask again.
-        $previous = $ErrorActionPreference
-        $ErrorActionPreference = 'Continue'
-        try { & git -C $engineRepo fetch -q origin main 2>&1 | Out-Null } finally { $ErrorActionPreference = $previous }
+        $fetch = Invoke-QueueStartupFetch $engineRepo main $fetchContext -Engine
+        if ($fetch.Code) { Write-Warning "Pinned engine fetch failed: $($fetch.Err)" }
         & git -C $engineRepo merge-base --is-ancestor $Sha refs/remotes/origin/main
         if ($LASTEXITCODE -ne 0) { throw "Engine commit $Sha is not on origin/main of the engine checkout, even after fetching it (check queue.Engine.Pin, or pick another)." }
     }
@@ -130,12 +143,9 @@ function Get-LatestEngineCommit {
     <# The latest merged engine: origin/main of the checkout, fetched now. When the fetch fails (offline, GitHub
        down) the origin/main this checkout already knows is used, and the fallback is reported. One fetch per launch;
        a running watcher never fetches the engine. #>
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    $savedPrompt = $env:GIT_TERMINAL_PROMPT
-    $env:GIT_TERMINAL_PROMPT = '0'   # never wait on a credential prompt
-    try { $output = @(& git -C $engineRepo -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch -q origin main 2>&1); $fetchCode = $LASTEXITCODE }
-    finally { $ErrorActionPreference = $previous; $env:GIT_TERMINAL_PROMPT = $savedPrompt }
+    $fetch = Invoke-QueueStartupFetch $engineRepo main $fetchContext -Engine
+    $output = $fetch.Err
+    $fetchCode = $fetch.Code
     $sha = (& git -C $engineRepo rev-parse -q --verify 'refs/remotes/origin/main^{commit}' 2>$null)
     if ($LASTEXITCODE -ne 0 -or -not $sha) { throw "The engine checkout $engineRepo has no origin/main, and fetching it failed: $(($output | Out-String).Trim())" }
     $note = ''
@@ -224,7 +234,7 @@ if (-not $action) {
     $defaultBranch = if ($section.ContainsKey('DefaultBranch')) { [string]$section['DefaultBranch'] } else { '' }
     $extraPaths = @()
     if ($section.ContainsKey('Project') -and $section['Project'] -is [hashtable] -and $section['Project'].ContainsKey('PromptFile') -and -not [string]::IsNullOrWhiteSpace([string]$section['Project']['PromptFile'])) { $extraPaths += [string]$section['Project']['PromptFile'] }
-    Assert-QueueProjectSettingsCurrent -ProjectRoot $projectRoot -Branch $defaultBranch -ExtraPaths $extraPaths -Allow:$allowStale
+    Assert-QueueProjectSettingsCurrent -ProjectRoot $projectRoot -Branch $defaultBranch -ExtraPaths $extraPaths -Allow:$allowStale -FetchContext $fetchContext
 }
 
 # Which engine: -Pin; else, for a command about the running watcher, the engine it runs; else the latest origin/main
@@ -252,7 +262,7 @@ else {
     $latest = Get-LatestEngineCommit
     $wanted = $latest.Sha
     $how = 'latest origin/main'
-    if ($latest.Note) { Write-Host "ENGINE: $($latest.Note)." -ForegroundColor Yellow; $how = 'latest origin/main known offline' }
+    if ($latest.Note) { Write-Host "ENGINE: $($latest.Note)." -ForegroundColor Yellow; $how = 'cached origin/main' }
 }
 if ($wanted -cnotmatch '^[0-9a-f]{40}$') { throw "-Pin must be a full commit sha (got '$wanted')." }
 Write-EngineChoice $wanted $how $good
