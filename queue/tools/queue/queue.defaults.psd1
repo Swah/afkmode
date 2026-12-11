@@ -60,7 +60,7 @@
     # claude opus|sonnet|fable (resolved in AgentQueue.Accounts.ps1).
     Models = @{
         claude = @{ low = @{ Model = 'claude-sonnet-5-5'; Effort = 'medium' }; high = @{ Model = 'claude-opus-5-5'; Effort = 'high' }; complex = @{ Model = 'claude-opus-5-5'; Effort = 'high' } }
-        codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.2-sol'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.2-astra'; Effort = 'medium' } }
+        codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.2-sol'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' } }
         qwen   = @{ low = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' }; high = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' } }
     }
 
