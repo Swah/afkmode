@@ -50,3 +50,4 @@ talk:
   open_folder: true           # open File Explorer on the session (transcript.md selected) when it is ready
   overlay: true               # small on-screen status badge, excluded from the recording
   overlay_position: top-right # top-right, top-left, bottom-right or bottom-left
+  overlay_mic: true           # while recording, show the microphone being recorded under the badge
