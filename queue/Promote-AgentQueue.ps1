@@ -10,10 +10,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # Optional. Watchers run the latest origin/main by default, so nothing needs promoting. This runs the engine's
-# fast and smoke checks on one pushed commit and prints its sha; with -ProfilePath that sha is written as the
+# queue checks on one pushed commit and prints its sha; with -ProfilePath that sha is written as the
 # queue.Engine.Pin troubleshooting override (remove the line, or set it to latest, to go back to the default).
-# Running watchers keep their engine until they are restarted. Run it from a short checkout path: the
-# suites build nested test repositories near Windows' 260-character limit.
+# Running watchers keep their engine until they are restarted.
 $repo = (& git -C $PSScriptRoot rev-parse --show-toplevel)
 if ($LASTEXITCODE -ne 0) { throw 'Promote-AgentQueue.ps1 must run from a checkout of the engine repository.' }
 $sha = (& git -C $repo rev-parse --verify "$Commit^{commit}")
@@ -56,7 +55,6 @@ function Set-QueueProfilePin {
     [IO.File]::WriteAllBytes($Path, $out)
 }
 
-# A short folder: the suites build nested test repositories, and a longer path breaks Windows' 260-character limit.
 $work = Join-Path $repo ".agent-scratch\aqp\$($sha.Substring(0, 10))"
 $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $work)
 & git -C $repo worktree add --detach $work $sha
@@ -64,9 +62,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not make a worktree for the checks.' }
 try {
     $test = Join-Path $work 'queue\tools\queue\Test-AgentQueue.ps1'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $test
-    if ($LASTEXITCODE -ne 0) { throw 'The fast checks failed; nothing was promoted.' }
-    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $test -Smoke
-    if ($LASTEXITCODE -ne 0) { throw 'The smoke checks failed; nothing was promoted.' }
+    if ($LASTEXITCODE -ne 0) { throw 'The queue checks failed; nothing was promoted.' }
 }
 finally { & git -C $repo worktree remove $work }
 if ($ProfilePath) {

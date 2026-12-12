@@ -32,11 +32,6 @@ $script:QueueMarkerPrefix = 'agent-queue'
 # earliest wins. A watcher waits QueueClaimSettleSeconds before checking, so a rival's comment is visible.
 $script:QueueClaimWindowSeconds = 120
 $script:QueueClaimSettleSeconds = 8
-# A fixture with one watcher has no rival to wait for: the smoke's host scenarios set this (0-8 s) so
-# each claim is not 8 idle seconds of their fixed time cap. Ignored unless it is a small whole number.
-if ([string][Environment]::GetEnvironmentVariable('AGENT_QUEUE_CLAIM_SETTLE_SECONDS') -match '^[0-8]$') {
-    $script:QueueClaimSettleSeconds = [int][Environment]::GetEnvironmentVariable('AGENT_QUEUE_CLAIM_SETTLE_SECONDS')
-}
 
 function Disable-QueueConsoleQuickEdit {
     <# In a console with QuickEdit on, one click in the window starts a selection, and every write

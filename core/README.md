@@ -74,7 +74,3 @@ Config: `%APPDATA%\afkmode` on Windows, else `$XDG_CONFIG_HOME/afkmode` or `~/.c
 ### Plugins
 
 `plugins:` in project config: `path/to/file.py:callable` (relative to the project root) or `module:callable`, optionally as `{entry: ..., group: ...}`. Other tools add subcommands through the `afkmode.commands` entry point group: a callable `register(subparsers)` that adds a subparser and sets `func`.
-
-### Tests
-
-`pip install -e .[test] && python -m pytest tests -q`

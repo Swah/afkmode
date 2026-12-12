@@ -24,12 +24,6 @@ function Get-QueueRefinementStatePath {
     return Join-Path (Join-Path $RunRoot 'live-refinements') "$safe.json"
 }
 
-function Test-QueueLiveRefinementEnabled {
-    $value = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_DISABLE_LIVE_REFINEMENT')
-    if ([string]::IsNullOrWhiteSpace($value)) { return $true }
-    return @('1', 'true', 'yes', 'on') -notcontains $value.Trim().ToLowerInvariant()
-}
-
 function Get-QueueRefinementPollSeconds {
     $seconds = 0
     if (-not [int]::TryParse(([string][Environment]::GetEnvironmentVariable('AGENT_QUEUE_REFINEMENT_POLL_SECONDS')).Trim(), [ref]$seconds)) { return 20 }

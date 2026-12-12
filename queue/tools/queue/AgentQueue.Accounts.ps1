@@ -312,7 +312,7 @@ function Select-QueueAgentAccount {
     $resetEnabled = $AdmittedIssueNumber -gt 0 -and -not $ForReview -and
         (Get-QueueConfigValue -Config $Config -Name 'RedeemBankedResets' -Default $false) -and
         (@(Get-QueueResetCommand -Config $Config).Count -gt 0 -or $null -ne $ResetInvoker) -and
-        ($null -ne $ResetInvoker -or ($env:AGENT_QUEUE_QUOTA_BLIND -ne '1' -and -not (Get-QueueFakeGitHubRoot)))
+        ($null -ne $ResetInvoker -or -not (Get-QueueFakeGitHubRoot))
     if ($candidates.Count -eq 0) {
         $pick = & $tryApi
         if ($null -ne $pick) { return $pick }
@@ -320,11 +320,6 @@ function Select-QueueAgentAccount {
     }
     # The usage reader is set before the cooldown pass: a quota cooldown is rechecked from fresh usage.
     $canRecheck = $true
-    if ($null -eq $QuotaReader -and [Environment]::GetEnvironmentVariable('AGENT_QUEUE_QUOTA_BLIND') -eq '1') {
-        # The offline self-test's slot children: never start a CLI to read usage.
-        $QuotaReader = { param($account) $null }
-        $canRecheck = $false
-    }
     if ($null -eq $QuotaReader) {
         $repoRoot = Get-QueueRepoRoot
         # notBefore (unix s): a fresh read for a recheck; a cached reading counts only if taken since then.

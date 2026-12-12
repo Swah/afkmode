@@ -6,23 +6,30 @@ Thanks for helping. A few ground rules keep the repo clean and safe to publish.
 
 - Maintainers commit and push straight to `main`; the `ci` check runs on every push.
 - Other contributors open a pull request into `main`; the `ci` check must pass before merging.
+- Never rewrite Git history, pushed or not: no rebase (`git pull --rebase` included), `commit --amend`, squash, `reset` that drops commits, or force push. When `main` is behind `origin/main`, merge it (`git pull --no-rebase`), then push. Undo a commit with `git revert`.
 - Contributions are licensed under the Apache License 2.0, as described in section 5 of [LICENSE](LICENSE). There is no CLA.
 
 ## Set up
 
 1. Clone the repo.
 2. Run `python tools/install_hooks.py` once. It points `core.hooksPath` at `tools/hooks` so the pre-commit privacy hook runs on every commit.
-3. Run the tests with `python -m pytest tools -q`, and each component's tests with `python tools/run_component_tests.py` (needs [uv](https://docs.astral.sh/uv/)).
+3. Run the few tests (see "Testing") with `python -m pytest tools -q`, `python tools/run_component_tests.py` (needs [uv](https://docs.astral.sh/uv/)) and `queue\tools\queue\Test-AgentQueue.ps1`.
 
 ## Queue tasks
 
-afkmode runs its own task queue: `[agent-task]` issues in this repository become commits on `main`. The settings are in [`.afkmode/config.yml`](.afkmode/config.yml) and the launchers in `tools/queue/` (see [queue/README.md](queue/README.md)). Its gates mirror CI: the privacy scan and tool tests on every change, component tests unless only the engine or docs changed, and the engine's own suites when `queue/` changed.
+afkmode runs its own task queue: `[agent-task]` issues in this repository become commits on `main`. The settings are in [`.afkmode/config.yml`](.afkmode/config.yml) and the launchers in `tools/queue/` (see [queue/README.md](queue/README.md)). Its gates mirror CI: the privacy scan and tool tests on every change, component tests unless only the engine or docs changed, and the engine's checks when `queue/` changed.
 
 ## Testing
 
-Every test has a lifetime maintenance cost. Prefer one representative test of observable behavior per meaningful risk. Test semantics in the component that owns them and use consumer tests for integration risks.
+The repo keeps almost no tests, on purpose: they cost more to maintain than they caught, and agents treat every test as an invitation to add more. Check a change by running it.
 
-Keep focused regressions for consequential bugs, privacy, security, and publication integrity. Test private helpers, logs, exact wording, or combinations only when a real bug or boundary warrants it. Remove obsolete or redundant tests as you make changes. Trivial changes do not need new tests by default.
+Tests are accepted for two domains only: **privacy** (private data leaving your machine or becoming public) and **security** (a leaked credential, or someone other than you steering an agent or running code). Even there, a test must guard a protection that would fail silently, against harm that is hard to undo, and run offline in seconds without depending on timing. [AGENTS.md](AGENTS.md) has the full rule.
+
+The four tests that meet this bar:
+
+- `tools/test_privacy_scan.py`: the privacy scanner still flags a secret, a personal path, an email and a private word.
+- `queue/tools/queue/Test-AgentQueue.ps1`: a stranger's issue or comment never reaches the agent, and the queue's GitHub token never reaches an agent, a gate or a background job.
+- `point-and-talk/tests/test_evidence.py`: screenshots are filed only into a private repository.
 
 ## Privacy
 

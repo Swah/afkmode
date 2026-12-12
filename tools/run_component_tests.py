@@ -37,6 +37,9 @@ def main(argv: list[str]) -> int:
     failed = []
     for name in chosen:
         print(f"== {name}", flush=True)
+        if not (ROOT / name / "tests").is_dir():
+            print("no tests")
+            continue
         packages = ["--with-editable", "./core"]
         if name != "core":
             packages += ["--with-editable", f"./{name}"]

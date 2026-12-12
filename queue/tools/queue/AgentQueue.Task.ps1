@@ -825,7 +825,7 @@ function Invoke-QueueTask {
         # Live refinements: owner comments written from now on reach the running agent (Claude and
         # Codex hooks; Qwen has none, so its comments wait for a later claim). The packet's issue
         # snapshot is the baseline, so nothing in the packet is delivered again.
-        if (-not $reviewResume -and (Test-QueueLiveRefinementEnabled) -and $account.Provider -in @('claude', 'codex')) {
+        if (-not $reviewResume -and $account.Provider -in @('claude', 'codex')) {
             try {
                 $refinementState = Get-QueueRefinementStatePath -RunRoot $stateRoot -RunId $runId
                 $token = New-QueueRefinementChannel -StatePath $refinementState -RunId $runId -IssueNumber $IssueNumber `

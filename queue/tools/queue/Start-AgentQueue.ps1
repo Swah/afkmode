@@ -103,17 +103,18 @@ try {
         Resolve-QueueStaleClaim -RepoRoot $repoRoot -Repository $Repository
         # Read-only companions, started only after owning the watcher lock, never for dry runs or other
         # watchers. The dashboard (README.md, "Dashboard") starts hidden when no copy runs yet, before the
-        # watcher's lifetime job exists, so it outlives this watcher; it never opens a browser, and a
-        # failure is only a warning. Per-slot terminal trace tabs are opt-in (Dashboard.TraceTabs): each
-        # new Windows Terminal tab takes the foreground.
+        # watcher's lifetime job exists, so it outlives this watcher (and so does the browser it opens, once
+        # here with Dashboard.OpenOnStart, never per task); a failure is only a warning. Per-slot terminal
+        # trace tabs are opt-in (Dashboard.TraceTabs): each new Windows Terminal tab takes the foreground.
         $dashboard = $null
         $previousExit = Get-Variable LASTEXITCODE -Scope Global -ValueOnly -ErrorAction SilentlyContinue
         try {
             $dashboard = Get-QueueDashboardSettings -Section $config
             if ($dashboard.AutoStart -and -not (Get-QueueFakeGitHubRoot)) {
                 $global:LASTEXITCODE = 0
-                $null = Invoke-QueueWithoutGitHubCredential { & (Join-Path $PSScriptRoot 'Start-QueueDashboard.ps1') -Port $dashboard.Port -Quiet }
-                if ($LASTEXITCODE -eq 0) { Write-Host ("Queue dashboard (read-only): http://127.0.0.1:{0}/ - open it with START_AGENT_QUEUE.cmd /dashboard" -f $dashboard.Port) }
+                $open = [bool]$dashboard.OpenOnStart
+                $null = Invoke-QueueWithoutGitHubCredential { & (Join-Path $PSScriptRoot 'Start-QueueDashboard.ps1') -Port $dashboard.Port -Open:$open -Quiet }
+                if ($LASTEXITCODE -eq 0) { Write-Host ("Queue dashboard (read-only): http://127.0.0.1:{0}/{1} - reopen it with START_AGENT_QUEUE.cmd /dashboard" -f $dashboard.Port, $(if ($open) { ' opened in your browser' } else { '' })) }
                 else { Write-Host 'The queue runs without the dashboard (see the warning above).' }
             }
         }

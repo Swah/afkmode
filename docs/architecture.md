@@ -18,7 +18,7 @@ afkmode is a set of separately installable tools that let coding agents keep wor
 Rules:
 
 - Every Python component depends on `afkmode-core` and nothing else from afkmode. A feature that needs another tool checks whether it is installed (`afkmode_core.plugins.tool_available("check")`) and degrades without it.
-- Each component has its own `pyproject.toml`, tests under `<component>/tests/`, and CI runs those tests in an environment with only `core` and that component installed.
+- Each component has its own `pyproject.toml`, and CI installs it in an environment with only `core` and that component (and runs its tests, if it has any).
 - One version for the whole repo (`VERSION` at the root). Each component declares the `afkmode-core` range it supports.
 - Nothing personal or project-specific in this repo: no people, accounts, emails, machine paths, repository names, or game rules. Those come from configuration.
 

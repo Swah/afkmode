@@ -187,20 +187,15 @@ function Get-QueueStatusReport {
        reads no events file. The optional reads that remain (one process snapshot for every slot, the
        pending-event count) share one deadline, DeadlineSeconds from the start of the call: what is
        not done by then is reported as skipped, so the whole command is bounded. #>
-    param([Parameter(Mandatory)][string]$StateRoot, [Parameter(Mandatory)]$Config, [double]$DeadlineSeconds = 4, [datetime]$Now = (Get-Date),
-        # Tests only: stands in for Get-QueueProcessSnapshot (a slow or hung WMI service).
-        [scriptblock]$ProcessProbe = $null)
+    param([Parameter(Mandatory)][string]$StateRoot, [Parameter(Mandatory)]$Config, [double]$DeadlineSeconds = 4, [datetime]$Now = (Get-Date))
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $left = { [Math]::Max(0.0, $DeadlineSeconds - $clock.Elapsed.TotalSeconds) }
-    # The queue checks time the public command with a probe that never answers in time.
-    $slow = [string][Environment]::GetEnvironmentVariable('AGENT_QUEUE_TEST_SLOW_PROBE_SECONDS')
-    if ($null -eq $ProcessProbe -and $slow -match '^\d{1,3}$') { $ProcessProbe = [scriptblock]::Create("Start-Sleep -Seconds $([int]$slow); @()") }
     $skipped = New-Object System.Collections.Generic.List[string]
     $records = @(Get-QueueSlotRecords -StateRoot $StateRoot)
     $snapshot = @()
     if (@($records | Where-Object { $_.PSObject.Properties.Name -contains 'events' }).Count -gt 0) {
         # One snapshot for every row, on a worker thread so the deadline holds even if WMI hangs.
-        $probe = if ($null -ne $ProcessProbe) { $ProcessProbe } else { { param($seconds) Get-QueueProcessSnapshot -TimeoutSeconds $seconds } }
+        $probe = { param($seconds) Get-QueueProcessSnapshot -TimeoutSeconds $seconds }
         $snapshot = Invoke-QueueBounded -Seconds (& $left) -Action $probe -Argument ([int][Math]::Max(1, [Math]::Floor((& $left))))
         if ($null -eq $snapshot) { $snapshot = @(); $skipped.Add('process list (time limit)') }
     }

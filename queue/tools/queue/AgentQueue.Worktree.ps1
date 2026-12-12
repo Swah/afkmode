@@ -621,13 +621,11 @@ function Get-QueueGateConcurrency {
 
 function Enter-QueueGateSlot {
     <# One of $script:QueueGateConcurrency host-wide named mutexes. A mutex whose holder crashed is
-       abandoned and simply taken. Returns the held mutex, or $null when there is no limit.
-       AGENT_QUEUE_GATE_NAMESPACE gives the self-test mutexes of its own. #>
+       abandoned and simply taken. Returns the held mutex, or $null when there is no limit. #>
     param([int]$TimeoutMinutes = 240, [string]$Note = '')
     $limit = [int]$script:QueueGateConcurrency
     if ($limit -le 0) { return $null }
-    $namespace = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_GATE_NAMESPACE')
-    if ([string]::IsNullOrWhiteSpace($namespace)) { $namespace = 'AgentQueueHostGate' }
+    $namespace = 'AgentQueueHostGate'
     $until = (Get-Date).AddMinutes($TimeoutMinutes)
     $announced = $false
     while ($true) {

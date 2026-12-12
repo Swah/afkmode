@@ -6,9 +6,6 @@ Set-StrictMode -Version Latest
 # when it runs with -Review / -MaxFixRounds (the single-slot queue keeps neither).
 
 function Get-QueueRunnerScript {
-    <# AGENT_QUEUE_RUNNER replaces Invoke-AgentRunner.ps1 with a stub (the offline self-test). #>
-    $override = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_RUNNER')
-    if (-not [string]::IsNullOrWhiteSpace($override)) { return $override }
     return (Join-Path $PSScriptRoot 'Invoke-AgentRunner.ps1')
 }
 

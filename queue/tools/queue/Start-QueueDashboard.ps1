@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Starts the read-only queue dashboard once per machine, silently, and opens it only when asked.
+  Starts the read-only queue dashboard once per machine, silently, and opens it when asked (-Open).
 
 .DESCRIPTION
   The dashboard (dashboard\server.js, Node.js) shows every registered project's runs and their
@@ -9,7 +9,8 @@
   Starting is idempotent: when the dashboard already answers on the port nothing new is started, and
   two starts racing for the port leave one server (the other exits). The server runs hidden, with no
   console window, and is not tied to the caller: closing the watcher's window, the page or the server
-  never touches a run, and a dashboard failure is only a warning. Nothing opens a browser unless -Open.
+  never touches a run, and a dashboard failure is only a warning. Nothing opens a browser unless -Open:
+  START_AGENT_QUEUE.cmd /dashboard, and a watcher's start with queue.Dashboard.OpenOnStart (the default).
 
 .EXAMPLE
   powershell -NoProfile -File tools\queue\Start-QueueDashboard.ps1 -Open
@@ -21,7 +22,7 @@
 #>
 [CmdletBinding()]
 param(
-    # Also open the page in the default browser. Only an explicit user command passes this.
+    # Also open the page in the default browser: /dashboard, and a watcher's start (Dashboard.OpenOnStart).
     [switch]$Open,
     [switch]$Stop,
     [switch]$Status,
@@ -140,6 +141,8 @@ if ($null -eq $health) {
 else { Say "Queue dashboard already running at $url." }
 
 if ($Open) {
-    # The only place the dashboard ever opens a browser: the owner asked for it.
-    Start-Process $url
+    # The only place the dashboard ever opens a browser: /dashboard, or a watcher's start (Dashboard.OpenOnStart).
+    # The server runs either way, so a missing default browser is only a warning.
+    try { Start-Process $url }
+    catch { Write-Warning "Could not open the browser ($($_.Exception.Message)). The dashboard is at $url." }
 }

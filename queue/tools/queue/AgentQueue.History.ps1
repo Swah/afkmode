@@ -14,8 +14,7 @@ function Write-QueueCostReceipt($Record) {
 
 function Get-QueueCostReading($Record, $Account) {
     Set-StrictMode -Off
-    if ($Record.data.billing -ne 'subscription' -or $env:AGENT_QUEUE_QUOTA_BLIND -eq '1' -or
-        $env:AGENT_QUEUE_RUNNER -or (Get-QueueFakeGitHubRoot)) { return }
+    if ($Record.data.billing -ne 'subscription' -or (Get-QueueFakeGitHubRoot)) { return }
     try {
         $root = Get-QueueAccountStateRoot $Record.root
         $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()

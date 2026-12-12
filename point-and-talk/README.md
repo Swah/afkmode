@@ -218,7 +218,7 @@ talk:
   open_folder: true
   overlay: true
   overlay_position: top-right             # top-left, bottom-right, bottom-left
-  overlay_mic: true                       # show the microphone being recorded under the badge
+  overlay_mic: true                       # show the microphone being recorded on the badge
 ```
 
 Review command placeholders: `{session_id}`, `{session_dir}`, `{project_root}`, `{model}`, `{adapter}` and `{prompt}` (the built-in prompt that invokes the skill). The review runs in the project's checkout. With several `accounts`, a tiny probe request picks the first one that is not at its usage limit or signed out. Environment overrides: `AFKMODE_TALK_SESSIONS_DIR`, `AFKMODE_TALK_MODEL`, `AFKMODE_TALK_DEVICE`.
@@ -266,4 +266,4 @@ uv venv --python 3.10 && uv pip install -e ../core -e ".[transcribe]" pytest
 python -m pytest tests -q
 ```
 
-Tests that need FFmpeg, the transcription model, a microphone or a desktop skip themselves when those are missing. Set `AFKMODE_TALK_TEST_MODEL` (a model name or folder) to run the transcription tests, and `AFKMODE_TALK_TEST_DEVICE` to choose `cuda` or `cpu`. The synthetic fixture builder uses Windows text-to-speech voices.
+The one test checks that screenshots are filed only into a private repository.
