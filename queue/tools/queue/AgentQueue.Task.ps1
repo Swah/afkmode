@@ -452,6 +452,7 @@ function Invoke-QueueTask {
         [string]$RunId = ''
     )
     $stateRoot = if ($StateRoot) { $StateRoot } else { Get-QueueRunRoot -RepoRoot $RepoRoot }
+    $script:QueueCostTask = $null
     $script:QueueTaskEvidenceDir = ''
     $script:QueueTaskEvidenceListed = @()
     $script:QueueTaskRetainRequest = ''
@@ -482,9 +483,7 @@ function Invoke-QueueTask {
     $stopClaimed = $false
     $trustedLogins = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
     $taskContext = Get-QueueReviewTaskContext -Issue $issue -TrustedLogins $trustedLogins
-    $reviewResume = Get-QueueReviewResume -Issue $issue -StateRoot $stateRoot -IssueNumber $IssueNumber -TrustedLogins $trustedLogins
-    if ($reviewResume -and -not $reviewResume.error -and ($reviewResume.context -cne $taskContext -or
-            ($Worktree -and (Get-QueuePendingBrief -StateRoot $stateRoot -IssueNumber $IssueNumber -Peek)))) { $reviewResume = $null }
+    $reviewResume = Get-QueueApplicableReview $issue $stateRoot $IssueNumber $trustedLogins $taskContext -Worktree:$Worktree
     if (-not $RunId) { $RunId = New-QueueRunId }
     $preserved = Get-QueuePreservedBranch -Issue $issue
     # What this run reuses from earlier attempts: the worktree, the diff, the session. Every
@@ -535,22 +534,11 @@ function Invoke-QueueTask {
         # Review waits preserved by older queue versions should publish after their existing
         # checks when Review is disabled; do not silently re-enable a reviewer and block them.
         if ($Review -and -not $reviewResume.error) {
-            $retryAt = if ($reviewResume.retry_at) { [datetime]$reviewResume.retry_at }
-            if ($retryAt -and $retryAt -gt (Get-Date)) {
-                Write-QueueStep -Step 'waiting for a reviewer' -Detail ("{0}; {1}" -f $reviewResume.reason, (Format-QueueNextTry -RetryAt $retryAt))
-                & $notStarted ("deferred review: $($reviewResume.reason)") 'wait' $retryAt
-                return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $retryAt; Reason = $reviewResume.reason }
-            }
-            $pick = Select-QueueReviewerAccount -Config $Config -StateRoot $stateRoot -ImplementerProvider $reviewResume.provider `
-                -InFlight (Get-QueueInFlightAccounts -StateRoot $stateRoot)
-            $gemini = if ($reviewResume.gemini_waiting) { Get-QueueGeminiReviewWait -Config $Config }
-            if (-not $pick.Account -and -not ($gemini -and $gemini['Ready']) -and
-                ($pick.Temporary -or ($pick.Reason -eq 'No configured subscription reviewer account.' -and $gemini -and $gemini['RetryAt']))) {
-                $soonest = @($pick.RetryAt, $(if ($gemini) { $gemini['RetryAt'] })) | Where-Object { $_ } | Sort-Object | Select-Object -First 1
-                $reviewRetry = Get-QueueReviewRetryAt -RetryAt $soonest
-                Write-QueueStep -Step 'waiting for a reviewer' -Detail ("no reviewer account: {0}; {1}" -f $pick.Reason, (Format-QueueNextTry -RetryAt $reviewRetry))
-                & $notStarted ("independent review waiting: $($pick.Reason)") 'wait' $reviewRetry
-                return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $reviewRetry; Reason = "Independent review waiting: $($pick.Reason)" }
+            $pick = Select-QueueResumeCapacity $Config $stateRoot $reviewResume -Enabled
+            if ($pick -and -not $pick.Account) {
+                Write-QueueStep -Step 'waiting for a reviewer' -Detail $pick.Reason
+                & $notStarted $pick.Reason 'wait' $pick.RetryAt
+                return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $pick.RetryAt; Reason = $pick.Reason }
             }
         }
     }
@@ -560,13 +548,7 @@ function Invoke-QueueTask {
         # task affinity authoritative; normal selection remains the fallback when unavailable.
         $pickImplementation = {
             param([hashtable]$InFlight = @{})
-            if ($RunnerAgent -eq 'auto' -and $taskAgent -eq 'any' -and $AccountPin -eq 'auto' -and (Get-QueuePermissionRetryCount -Issue $issue) -gt 0) {
-                $preferred = Select-QueueAgentAccount -Config $Config -RunRoot $stateRoot -RunnerAgent 'claude' -TaskAgent $taskAgent `
-                    -Difficulty $difficulty -InFlight $InFlight
-                if ($preferred.Account) { return $preferred }
-            }
-            Select-QueueAgentAccount -Config $Config -RunRoot $stateRoot -RunnerAgent $RunnerAgent `
-                -TaskAgent $taskAgent -Difficulty $difficulty -PinnedAccount $AccountPin -InFlight $InFlight `
+            Select-QueueImplementationCapacity $Config $stateRoot $issue $RunnerAgent $taskAgent $difficulty $AccountPin $InFlight `
                 -AdmittedIssueNumber $(if ($NoPublish) { 0 } else { $IssueNumber }) -ConfirmResetAdmission {
                     $latest = Get-QueueIssue -Repository $Repository -Number $IssueNumber
                     if ($latest.state -ne 'OPEN' -or (Get-LabelNames -Issue $latest) -notcontains 'agent:ready' -or
@@ -687,6 +669,11 @@ function Invoke-QueueTask {
     Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:running') -Remove @('agent:ready')
     # The claim is won: the kept worktree is this run's now, and its keep record is consumed.
     if ($resumedInPlace) { Complete-QueueKeptWorktree -Worktree $work }
+    $script:QueueCostTask = @{ root = $stateRoot; data = @{
+        version = 1; kind = 'task'; id = [guid]::NewGuid().ToString('N'); repo = $Repository
+        issue = $IssueNumber; run = $runId; started = (Get-Date).ToString('o'); gates = @(); difficulty = $difficulty
+    } }
+    try { Write-QueueCostReceipt $script:QueueCostTask } catch { Write-Verbose 'Task history unavailable.' }
     if ($Worktree) {
         & $phase 'claimed' @{ run_id = $runId; branch = $branch; base_sha = $baseSha; worktree = $work; target = $target; account = $(if ($account) { $account.Key } else { '' }) }
     }
@@ -1008,7 +995,7 @@ function Invoke-QueueTask {
                 }
                 try {
                     $w = Invoke-QueueWorkerRun -Work $work -Dir $roundDir -PromptText $loop.prompt -Account $account -Model $model -SchemaPath $schemaPath `
-                        -RunId $runId -Role $role -ResumeSession $loop.resume -RefinementStatePath $refinementState -IssueNumber $IssueNumber
+                        -RunId $runId -Role $role -ResumeSession $loop.resume -RefinementStatePath $refinementState -IssueNumber $IssueNumber -CostDifficulty $difficulty
                 }
                 finally {
                     # End the active clock before result handling, quota preservation, gates or review.
@@ -1048,6 +1035,7 @@ function Invoke-QueueTask {
                     ($contractError -or [string]$result.status -eq 'blocked') -or
                     (Test-QueueTaskResultCapacityStop -Result $result))) {
                 $stopText = $stderrText + "`n" + [string](Get-CodexRateLimitProperty $result 'blocking_reason')
+                $script:QueueCostTask.data.capacity = $true
                 $until = Set-QueueCapacityStopCooldown -RunRoot $stateRoot -Account $account -Config $Config -Text $stopText
                 $recovery = & $keepForRelease "$($account.Key) stopped for capacity" $true
                 return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId `
@@ -1262,6 +1250,7 @@ function Invoke-QueueTask {
                             Write-Host ("Host gate {0}: {1}" -f $index, $gateName)
                             $outcome = Invoke-QueueGateCached -RepoRoot $work -Gate $gate -LogPath (Join-Path $roundDir ("gate-$index")) -RunId $runId -ProcessLogPath $processLog `
                                 -Plan $gatePlan -IssueNumber $IssueNumber -Label ("{0}/{1}, round {2}" -f $index, @($taskGates).Count, $loop.attempt)
+                            $script:QueueCostTask.data.gates += [bool]$outcome.Passed
                             $gateResults[$gateName] = $outcome
                             $kind = Get-QueueGateKind -Outcome $outcome
                             if ($outcome.Passed -and $null -ne $outcome.PSObject.Properties['Reused']) { $gateLines += ('{0}: passed ({1})' -f $gateName, $outcome.Detail); Write-Host ("Host gate {0}: {1} {2}" -f $index, $gateName, $outcome.Detail) }
@@ -1638,6 +1627,7 @@ function Invoke-QueueTask {
                             $name = [string]$gate.Name
                             $outcome = Invoke-QueueGateCached -RepoRoot $work -Gate $gate -LogPath (Join-Path $taskRoot "publication-$candidate-gate-$i") -RunId $runId -ProcessLogPath $processLog `
                                 -Plan $publishPlan -IssueNumber $IssueNumber -Label "integrated candidate $($candidate.Substring(0, [Math]::Min(10, $candidate.Length)))"
+                            $script:QueueCostTask.data.gates += [bool]$outcome.Passed
                             if ($null -ne $outcome.PSObject.Properties['Reused']) { Write-Host ("Integrated publication gate '{0}': {1}" -f $name, $outcome.Detail) }
                             # Typed, so the host keeps the gate's kind and class (source / infra / stall).
                             if (-not $outcome.Passed) { throw (New-QueuePublicationGateError -Gate $name -Outcome $outcome -Upstream $upstream -Candidate $candidate -Tree $candidateTree) }
@@ -1836,6 +1826,8 @@ function Invoke-QueueTask {
                         }
                         break
                     }
+                    $script:QueueCostTask.data.published = $true
+                    try { Write-QueueCostReceipt $script:QueueCostTask } catch { Write-Verbose 'Publication receipt unavailable.' }
                     $sha = $published.Sha
                     $publishNote = ' (pushed)'
                 }
@@ -2028,4 +2020,42 @@ function Open-QueueRelease {
     Add-QueueIssueComment -Repository $Repository -Number $Number -Body $text
     Set-QueueIssueLabels -Repository $Repository -Number $Number -Add @('agent:ready') -Remove @('agent:running')
     return [pscustomobject]@{ Outcome = 'released'; Reason = $Reason }
+}
+
+function Get-QueueApplicableReview {
+    param($Issue, $StateRoot, $IssueNumber, $TrustedLogins, $TaskContext, [switch]$Worktree)
+    $reviewResume = Get-QueueReviewResume -Issue $issue -StateRoot $stateRoot -IssueNumber $IssueNumber -TrustedLogins $trustedLogins
+    if ($reviewResume -and -not $reviewResume.error -and ($reviewResume.context -cne $taskContext -or
+            ($Worktree -and (Get-QueuePendingBrief -StateRoot $stateRoot -IssueNumber $IssueNumber -Peek)))) { $reviewResume = $null }
+    return $reviewResume
+}
+
+function Select-QueueResumeCapacity {
+    param($Config, $StateRoot, $ReviewResume, $InFlight, [switch]$Enabled)
+    # A missing snapshot or disabled review still needs local recovery/publication.
+    if ($reviewResume.error -or -not $Enabled) { return }
+    if ($reviewResume.retry_at -and [datetime]$reviewResume.retry_at -gt (Get-Date)) {
+        return @{ Account = $null; RetryAt = [datetime]$reviewResume.retry_at; Reason = $reviewResume.reason }
+    }
+    if ($null -eq $InFlight) { $InFlight = Get-QueueInFlightAccounts -StateRoot $StateRoot }
+    $pick = Select-QueueReviewerAccount -Config $Config -StateRoot $StateRoot -ImplementerProvider $reviewResume.provider -InFlight $InFlight
+    if ($pick.Account) { return $pick }
+    $gemini = if ($reviewResume.gemini_waiting) { Get-QueueGeminiReviewWait -Config $Config }
+    if ($gemini -and $gemini['Ready']) { return }
+    if ($pick.Temporary -or ($pick.Reason -eq 'No configured subscription reviewer account.' -and $gemini -and $gemini['RetryAt'])) {
+        $soonest = @($pick.RetryAt, $(if ($gemini) { $gemini['RetryAt'] })) | Where-Object { $_ } | Sort-Object | Select-Object -First 1
+        return @{ Account = $null; RetryAt = Get-QueueReviewRetryAt -RetryAt $soonest; Reason = "Independent review waiting: $($pick.Reason)" }
+    }
+}
+
+function Select-QueueImplementationCapacity {
+    param($Config, $StateRoot, $Issue, $RunnerAgent, $TaskAgent, $Difficulty, $AccountPin, $InFlight,
+        [int]$AdmittedIssueNumber, [scriptblock]$ConfirmResetAdmission, [switch]$Preflight)
+    $options = @{ Config = $Config; RunRoot = $StateRoot; TaskAgent = $TaskAgent; Difficulty = $Difficulty; InFlight = $InFlight }
+    if ($RunnerAgent -eq 'auto' -and $TaskAgent -eq 'any' -and $AccountPin -eq 'auto' -and (Get-QueuePermissionRetryCount -Issue $issue) -gt 0) {
+        $preferred = Select-QueueAgentAccount @options -RunnerAgent claude
+        if ($preferred.Account) { return $preferred }
+    }
+    Select-QueueAgentAccount @options -RunnerAgent $RunnerAgent -PinnedAccount $AccountPin -Preflight:$Preflight `
+        -AdmittedIssueNumber $AdmittedIssueNumber -ConfirmResetAdmission $ConfirmResetAdmission
 }

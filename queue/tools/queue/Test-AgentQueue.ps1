@@ -248,6 +248,10 @@ if ($Part -eq 'fast') {
             [pscustomobject]@{ body = "<!-- agent-queue-$marker run=$Run -->`ntext"; createdAt = $At; url = "https://github.com/o/r/issues/9#issuecomment-$Number" } }
         $race = [pscustomobject]@{ comments = @((& $claim 'old' '2026-11-08T10:00:00Z' 1), (& $claim 'b' '2026-11-08T14:22:01Z' 20), (& $claim 'a' '2026-11-08T14:22:01Z' 21)) }
         Assert-That ((Get-QueueClaimWinner -Issue $race -RunId 'a') -eq 'b' -and (Get-QueueClaimWinner -Issue $race -RunId 'b') -eq 'b') 'two claims in the same second: the lower comment wins for both racers (no stolen work)'
+        # A title with double quotes reaches gh (here git) as one argument, also under Windows PowerShell 5.1.
+        $quotedTitle = 'Gate "Queue engine checks" is refused: \"x\" \'
+        $echoed = Invoke-Native git @('-c', "queue.title=$quotedTitle", 'config', '--get', 'queue.title')
+        Assert-That ($echoed.ExitCode -eq 0 -and $echoed.Output -ceq $quotedTitle) "an argument with double quotes and backslashes reaches a native command intact ($($echoed.Output))"
 
         Write-Host 'API credits account (stub state, no API call)'
         $apiHome = Join-Path $Scratch 'claude-api'
@@ -371,6 +375,16 @@ if ($Part -eq 'fast') {
         Assert-That ((& $pickSandbox).Account.Key -eq 'codex:other') 'a capacity-cooled Codex home fails over to another subscription'
         Set-QueueAccountCooldown -RunRoot $sandboxState -Account $pinned.Account -Minutes 60 -Reason 'capacity'
         Assert-That ($null -eq (& $pickSandbox).Account) 'Codex-only mode waits when every Codex home is cooling down'
+
+        & {
+            function Get-QueueIssue { [pscustomobject]@{ body = ''; comments = @() } }
+            function Get-QueueAccountUsageWindows { & $subOk }
+            function Get-QueueInFlightAccounts { @{} }
+            $waiting = @{}
+            $wave = @(@{ n = 1; agent = 'codex'; difficulty = 'high' }, @{ n = 2; agent = 'claude'; difficulty = 'high' })
+            $launch = @(Select-QueueLaunchWave $wave 1 'owner/project' $sandboxConfig $sandboxState auto auto $waiting)
+            Assert-That ($launch.Count -eq 1 -and $launch[0].n -eq 2 -and [datetime]$waiting['1'].until -gt (Get-Date)) 'the host defers exhausted providers before launch and fills the slot from lower priority work'
+        }
 
         $gates = @{ GameInputPaths = @('docs/.buildignore'); NonGamePaths = @('tools/queue/', 'docs/', '.claude/', 'CLAUDE.md', 'AGENTS.md', 'README.md')
             QueuePaths = @('tools/queue/', 'docs/queue.md', 'docs/queue-authoring.md')
@@ -628,8 +642,16 @@ exit 0
             $script:QueueClaimSettleSeconds = $settle
             $env:AGENT_QUEUE_RUNNER = $null; $env:AGENT_QUEUE_QUOTA_BLIND = $null; $env:AGENT_QUEUE_DISABLE_LIVE_REFINEMENT = $null; $env:AGENT_QUEUE_STUB_REVIEW = $null
         }
-        $staleNote = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState { param($i) [pscustomobject]@{ state = 'CLOSED'; labels = @() } })
-        Assert-That ($staleNote.Count -eq 0 -and (Test-Path -LiteralPath $wt)) 'a worktree that is not kept is never swept as a kept one'
+        # The finished run left its worktree without a keep record, plus an untracked file a gate made
+        # (what blocks a slot's own cleanup): the sweep leaves it while recently touched, removes it
+        # once idle past a day with its issue closed, keeping that file on an -orphan ref.
+        [IO.File]::WriteAllText((Join-Path $wt 'gate-made.import'), "generated`n")
+        $closedIssue = { param($i) [pscustomobject]@{ state = 'CLOSED'; labels = @() } }
+        $staleNote = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState $closedIssue -NoPublish)
+        $leftNote = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState $closedIssue -NoPublish -Now (Get-Date).AddDays(2))
+        $orphanRef = Invoke-QueueGit -RepoRoot $mainCo -Arguments @('for-each-ref', '--format=%(refname:short)', 'refs/heads/agent-recovery/61/sweep-*-orphan*')
+        Assert-That ($staleNote.Count -eq 0 -and ($leftNote -join ' ') -match '#61: leftover worktree removed \(issue closed\)' -and -not (Test-Path -LiteralPath $wt) -and
+            -not (Test-QueueRegisteredWorktree -RepoRoot $mainCo -Path $wt) -and [string]$orphanRef.Output) ("a leftover worktree without a keep record stays while recently touched and is swept once idle with its issue closed, its untracked content kept on an orphan ref (notes: {0})" -f ($leftNote -join ' | '))
         # A claim adopts a kept worktree on a moved base with a conflict, then is withdrawn: the next
         # claim, on the now unchanged base, still names the files that hold conflict markers.
         $wc = (New-QueueTaskWorktree -RepoRoot $mainCo -IssueNumber 63 -Target main).Path

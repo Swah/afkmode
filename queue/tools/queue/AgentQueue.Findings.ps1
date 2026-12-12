@@ -132,7 +132,7 @@ new_evidence false.
     try {
         $run = Invoke-QueueWorkerRun -Work $Context.RepoRoot -Dir (Join-Path $Context.Directory $runId) -PromptText ($prompt + "`n`n" + $data) `
             -Account $pick.Account -Model $model -SchemaPath (Join-Path $PSScriptRoot 'finding-match.schema.json') `
-            -RunId $runId -Role 'finding-match' -ReadOnly -NoTools -MaxMinutes ($timeout / 60.0)
+            -RunId $runId -Role 'finding-match' -IssueNumber $Report.parent -ReadOnly -NoTools -MaxMinutes ($timeout / 60.0)
         $usage = $run.Usage
         $minutes = $run.Minutes
         $outcome = "runner exited $($run.ExitCode)"

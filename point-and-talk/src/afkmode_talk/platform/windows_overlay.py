@@ -93,11 +93,11 @@ def run(session: Path, position: str = "top-right") -> int:
     label.pack(fill="x")
     show_mic = bool(cfg.get("overlay_mic", True))
     mic_label = tk.Label(root, text="", fg="white", bg=STYLES["starting"][0], font=("Segoe UI", 10),
-                         padx=14, pady=0, anchor="w")
+                         padx=14, pady=3, anchor="w")
     root.update_idletasks()
     hwnd = _apply_window_styles(root)
 
-    state_seen = {"final_at": None, "last_check": 0.0, "mic": None, "mic_shown": False}
+    state_seen = {"final_at": None, "last_check": 0.0, "mic": None, "mic_loaded": False, "mic_shown": False}
 
     def place():
         # Tk's own `wm geometry` does not move this click-through, no-activate window after the first
@@ -138,14 +138,15 @@ def run(session: Path, position: str = "top-right") -> int:
             text = text.format(pct=f"{int(p * 100)}%" if p else "")
         label.configure(text=text, bg=bg)
         want_mic = show_mic and key in MIC_STATES
-        if want_mic and state_seen["mic"] is None:
+        if want_mic and not state_seen["mic_loaded"]:
             state_seen["mic"] = recorded_mic(session)
+            state_seen["mic_loaded"] = True
         if want_mic:
             mic_label.configure(text=mic_text(state_seen["mic"]), bg=bg)
         if want_mic != state_seen["mic_shown"]:
             state_seen["mic_shown"] = want_mic
             if want_mic:
-                mic_label.pack(fill="x", ipady=3)
+                mic_label.pack(fill="x")
             else:
                 mic_label.pack_forget()
         place()

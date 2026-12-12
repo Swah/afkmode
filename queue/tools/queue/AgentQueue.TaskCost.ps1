@@ -1,3 +1,5 @@
+. (Join-Path $PSScriptRoot 'AgentQueue.History.ps1')
+
 function Get-QueueAdaptiveHeadroomFloor {
     param([object[]]$Samples = @(), $Default = @{ FiveHour = 40.; Weekly = 15. })
     $recent = @($Samples | Select-Object -Last 50)

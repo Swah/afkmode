@@ -599,6 +599,7 @@ function Invoke-QueueParallelHost {
     # issue -> @{ until; reason }: its last slot ended 'wait'; not picked again before. A restart
     # keeps the waits an earlier watcher recorded that have not expired, so it does not relaunch them all.
     $deferred = Read-QueueWatcherDeferred -StateRoot $stateRoot
+    $capacityStamp = $null
     foreach ($k in @($deferred.Keys)) { Write-Host ("{0:HH:mm:ss} #{1} still waits until {2:HH:mm} (recorded before this start): {3}" -f (Get-Date), $k, [datetime]$deferred[$k].until, $deferred[$k].reason) }
     $watcherState = Get-QueueWatcherStatePath -StateRoot $stateRoot
     # The idle diagnosis is this watcher's own, refreshed when the frontier changes (and every 10
@@ -767,8 +768,8 @@ function Invoke-QueueParallelHost {
                     Invoke-QueueAddonMaintenance -StateRoot $stateRoot -Repository $Repository -Config $Config -Idle:($running.Count -eq 0) -NoPublish:$NoPublish
                     if ((Get-Date) -ge $nextCleanup) {
                         if (-not $NoPublish) { Remove-QueueObsoleteRecoveryBranches -RepoRoot $RepoRoot -Repository $Repository }
-                        # a kept worktree nobody came back for (closed, blocked, older than a day).
-                        foreach ($line in @(Remove-QueueStaleKeptWorktrees -RepoRoot $RepoRoot -Busy $running -NoPublish:$NoPublish -IssueState { param($i) Get-QueueIssue -Repository $Repository -Number $i })) { Write-Host ("{0:HH:mm:ss} {1}" -f (Get-Date), $line) }
+                        # a kept worktree nobody came back for (closed, blocked, older than a day), and an idle leftover without a keep record.
+                        foreach ($line in @(Remove-QueueStaleKeptWorktrees -RepoRoot $RepoRoot -Busy $running -Target $StartBranch -NoPublish:$NoPublish -IssueState { param($i) Get-QueueIssue -Repository $Repository -Number $i })) { Write-Host ("{0:HH:mm:ss} {1}" -f (Get-Date), $line) }
                         # project-check sessions of tasks that ended long ago and kept no worktree.
                         try { $null = Remove-QueueCheckBaselines -StateRoot $stateRoot -OlderThan (Get-Date).AddDays(-3) } catch { Write-Warning "Check baseline sweep failed: $($_.Exception.Message)" }
                         $nextCleanup = (Get-Date).AddHours(1)
@@ -777,7 +778,18 @@ function Invoke-QueueParallelHost {
                     foreach ($released in @(Update-QueueHolds -StateRoot $stateRoot -Repository $Repository -WatcherStarted $watcherStarted)) { Write-Host "Hold released: #$released (its repair landed)." }
                     $rows = @(Get-QueueReadyRows -Repository $Repository -Config $Config -RunnerAgent $Agent)
                     $holds = Get-QueueHolds -StateRoot $stateRoot
-                    $picks = @(Select-QueueSlotPicks -Rows $rows -Count ($Parallel - $running.Count) -Busy $running -Holds $holds -LocalOnly $localOnly -Deferred $deferred)
+                    # A restart may change pins/configuration. Account state or slot exits may clear capacity sooner.
+                    $stamp = [IO.File]::GetLastWriteTimeUtc((Join-Path (Get-QueueAccountStateRoot $stateRoot) 'account-state.json')).Ticks
+                    $stamp = "$stamp/$($running -join ',')"
+                    foreach ($row in $rows) {
+                        $wait = $deferred[[string]$row.n]
+                        if ($wait -and $wait['capacity'] -and ($stamp -ne $capacityStamp -or $wait['capacity'] -ne "$($row.agent)/$($row.difficulty)")) {
+                            $deferred.Remove([string]$row.n)
+                        }
+                    }
+                    $capacityStamp = $stamp
+                    $candidates = @(Select-QueueSlotPicks -Rows $rows -Count $rows.Count -Busy $running -Holds $holds -LocalOnly $localOnly -Deferred $deferred)
+                    $picks = @(Select-QueueLaunchWave $candidates ($Parallel - $running.Count) $Repository $Config $stateRoot $Agent $Account $deferred -NoPublish:$NoPublish)
                     foreach ($p in $picks) {
                         $null = Start-QueueSlotProcess -RepoRoot $RepoRoot -StateRoot $stateRoot -Repository $Repository -Row $p -Agent $Agent -Account $Account `
                             -Model $Model -Thinking $Thinking -StartBranch $StartBranch -NoPublish:$NoPublish -Drain:$drain
@@ -836,5 +848,40 @@ function Invoke-QueueParallelHost {
             }
             catch { Write-Warning "Stopping the slots failed: $($_.Exception.Message). Anything left in this watcher's job ends when it exits; the next start recovers their work." }
         }
+    }
+}
+
+function Select-QueueLaunchWave {
+    param($Candidates, $Count, $Repository, $Config, $StateRoot, $Agent, $Account, $Deferred, [switch]$NoPublish)
+    if (-not $Candidates) { return }
+    $inFlight = Get-QueueInFlightAccounts -StateRoot $StateRoot
+    $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
+    $review = [bool](Get-QueueConfigValue -Config $Config -Name Review -Default $false)
+    foreach ($row in $Candidates) {
+        $journal = Read-QueueJson -Path (Get-QueueIssueRequestJournalPath $StateRoot $Repository $row.n)
+        if ($journal -and -not $journal.done) {
+            $row
+            if (--$Count -le 0) { break }
+            continue
+        }
+        # Summaries omit comments, including the review snapshot and permission retry markers.
+        $issue = Get-QueueIssue -Repository $Repository -Number $row.n
+        $context = Get-QueueReviewTaskContext -Issue $issue -TrustedLogins $trusted
+        $resume = Get-QueueApplicableReview $issue $StateRoot $row.n $trusted $context -Worktree
+        $pick = if ($resume) {
+            Select-QueueResumeCapacity $Config $StateRoot $resume $inFlight -Enabled:$review
+        } else {
+            Select-QueueImplementationCapacity $Config $StateRoot $issue $Agent $row.agent $row.difficulty $Account $inFlight `
+                -AdmittedIssueNumber $(if ($NoPublish) { 0 } else { $row.n }) -Preflight
+        }
+        if ($pick -and -not $pick.Account) {
+            $until = Get-QueueWaitUntil -RetryAt $pick.RetryAt
+            $Deferred[[string]$row.n] = @{ until = $until.ToString('o'); reason = $pick.Reason; capacity = "$($row.agent)/$($row.difficulty)" }
+            Write-Host ("#{0} deferred until {1:HH:mm}: {2}" -f $row.n, $until, $pick.Reason)
+            continue
+        }
+        if ($pick) { $inFlight[$pick.Account.Key] = 1 + [int]$inFlight[$pick.Account.Key] }
+        $row
+        if (--$Count -le 0) { break }
     }
 }

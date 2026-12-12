@@ -512,13 +512,47 @@ function Get-QueueRetainedWorktreeExpiry {
 }
 
 
+function Get-QueueWorktreeIdleHours {
+    <# Hours since anything visibly touched a worktree: the newest write time of its folder, its
+       .agent-run folder and its git index. A live session writes at least one of them. #>
+    param([Parameter(Mandatory)][string]$Worktree, [datetime]$Now = (Get-Date))
+    $times = @((Get-Item -LiteralPath $Worktree).LastWriteTimeUtc)
+    $runDir = Join-Path $Worktree '.agent-run'
+    if (Test-Path -LiteralPath $runDir) { $times += (Get-Item -LiteralPath $runDir).LastWriteTimeUtc }
+    $index = Invoke-QueueGit -RepoRoot $Worktree -Arguments @('rev-parse', '--git-path', 'index')
+    if ($index.ExitCode -eq 0) {
+        $indexPath = ([string]$index.Output).Trim()
+        if (-not [IO.Path]::IsPathRooted($indexPath)) { $indexPath = Join-Path $Worktree $indexPath }
+        if (Test-Path -LiteralPath $indexPath -PathType Leaf) { $times += (Get-Item -LiteralPath $indexPath).LastWriteTimeUtc }
+    }
+    $newest = ($times | Measure-Object -Maximum).Maximum
+    return ($Now.ToUniversalTime() - $newest).TotalHours
+}
+
+function Get-QueueUnrecordedWorktreeExpiry {
+    <# Why a worktree an earlier run left without a keep record (its cleanup failed on a file a gate
+       generated, or it predates keep records) may go now, or '' to leave it. Untouched for
+       QueueKeptWorktreeHours and its issue closed; or untouched for WorktreeRetentionDays (the
+       review retention a blocked or crashed run gets), whatever the issue. An open, ready issue's
+       leftover is also cleared by its next claim. IdleHours: Get-QueueWorktreeIdleHours. #>
+    param([double]$IdleHours, [AllowNull()]$Issue)
+    if ($IdleHours -le $script:QueueKeptWorktreeHours) { return '' }
+    if ($null -ne $Issue -and [string]$Issue.state -ne 'OPEN') { return 'issue closed' }
+    $days = if ($script:QueueWorktreeRetentionDays -gt 0) { $script:QueueWorktreeRetentionDays } else { $script:QueueKeptWorktreeHours / 24 }
+    if ($IdleHours -gt $days * 24) { return ('untouched for more than {0} days' -f $days) }
+    return ''
+}
+
 function Remove-QueueStaleKeptWorktrees {
     <# The hourly sweep: a kept worktree whose issue is no longer waiting for this checkout (closed,
        blocked, running elsewhere) or that was kept more than QueueKeptWorktreeHours ago is removed;
        its work is on its snapshot ref (re-kept first if anything changed). A worktree retained for
-       the owner goes only by Get-QueueRetainedWorktreeExpiry (expired, issue closed, validation resolved). IssueState {param($n)}
+       the owner goes only by Get-QueueRetainedWorktreeExpiry (expired, issue closed, validation resolved).
+       A worktree without a keep record goes by Get-QueueUnrecordedWorktreeExpiry; anything in it no
+       ref holds is first kept on an -orphan ref, as a claim would. Target: the watcher's target
+       branch, for a leftover that records none (a wrong guess only keeps more on refs). IssueState {param($n)}
        returns the issue (labels, state). Slots in Busy are never touched. Returns what it did. #>
-    param([Parameter(Mandatory)][string]$RepoRoot, [int[]]$Busy = @(), [scriptblock]$IssueState = $null, [switch]$NoPublish, [datetime]$Now = (Get-Date))
+    param([Parameter(Mandatory)][string]$RepoRoot, [int[]]$Busy = @(), [scriptblock]$IssueState = $null, [string]$Target = 'main', [switch]$NoPublish, [datetime]$Now = (Get-Date))
     $done = @()
     $root = Get-QueueWorktreesRoot -RepoRoot $RepoRoot
     if (-not (Test-Path -LiteralPath $root)) { return $done }
@@ -526,7 +560,22 @@ function Remove-QueueStaleKeptWorktrees {
         $n = [int]$dir.Name
         if ($Busy -contains $n) { continue }
         $kept = Read-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $dir.FullName)
-        if ($null -eq $kept) { continue }
+        if ($null -eq $kept) {
+            # A folder git does not know is not the queue's to remove (Get-QueueKeptWorktreeState says so at the next claim).
+            if (-not (Test-QueueRegisteredWorktree -RepoRoot $RepoRoot -Path $dir.FullName)) { continue }
+            $why = ''
+            try {
+                $issue = $null
+                if ($null -ne $IssueState) { try { $issue = & $IssueState $n } catch { } }
+                $why = Get-QueueUnrecordedWorktreeExpiry -IdleHours (Get-QueueWorktreeIdleHours -Worktree $dir.FullName -Now $Now) -Issue $issue
+                if (-not $why) { continue }
+                $r = Resume-QueueKeptWorktree -RepoRoot $RepoRoot -IssueNumber $n -Target $Target -Preserved '<retired>' -RunId ('sweep-{0:yyyyMMdd-HHmmss}' -f $Now) -NoPublish:$NoPublish
+                $where = if ($r.Orphan) { "; its content is on $($r.Orphan)" } else { '' }
+                $done += ("#{0}: leftover worktree removed ({1}){2}" -f $n, $why, $where)
+            }
+            catch { $done += ("#{0}: leftover worktree not removed ({1}): {2}" -f $n, $why, $_.Exception.Message) }
+            continue
+        }
         $why = ''
         if (Get-QueueKeptRetention -Kept $kept) {
             # Retained for the owner: a blocked or parked issue is exactly why it is kept.

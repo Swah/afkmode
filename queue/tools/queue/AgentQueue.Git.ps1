@@ -532,10 +532,16 @@ function Invoke-QueueGate {
     }
     $stdout = "$LogPath.out"
     $stderr = "$LogPath.err"
+    # Arguments is optional (a gate may be a bare command or script): read once, a missing key as no arguments,
+    # never as one empty argument. Under StrictMode, $Gate.Arguments would throw on a gate without the key.
+    $configuredArguments = @()
+    $rawArguments = if ($Gate -is [System.Collections.IDictionary]) { if ($Gate.Contains('Arguments')) { $Gate['Arguments'] } }
+        elseif ($null -ne $Gate.PSObject.Properties['Arguments']) { $Gate.Arguments }
+    if ($null -ne $rawArguments) { $configuredArguments = @($rawArguments) }
     try {
-        Assert-QueueGateCommandAllowed -Command $command -Arguments @($Gate.Arguments)
-        if ($isCheck) { Assert-QueueApprovedCheckLaunch -Gate $Gate -Command $command -Arguments @($Gate.Arguments) -RepoRoot $RepoRoot }
-        else { Assert-QueueGodotLaunch -Command $command -Arguments @($Gate.Arguments) }
+        Assert-QueueGateCommandAllowed -Command $command -Arguments $configuredArguments
+        if ($isCheck) { Assert-QueueApprovedCheckLaunch -Gate $Gate -Command $command -Arguments $configuredArguments -RepoRoot $RepoRoot }
+        else { Assert-QueueGodotLaunch -Command $command -Arguments $configuredArguments }
     }
     catch { return (New-QueueGateOutcome -Name ([string]$Gate.Name) -Kind 'refused' -Detail $_.Exception.Message) }
     $gateName = [string]$Gate.Name
@@ -554,7 +560,7 @@ function Invoke-QueueGate {
         }
     }
     $psi = New-Object Diagnostics.ProcessStartInfo
-    $gateArguments = @($Gate.Arguments)
+    $gateArguments = $configuredArguments
     if ([string]$Gate.Command -match '(?i)\.ps1$') {
         $gateArguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $command) + $gateArguments
         $command = 'powershell.exe'
@@ -604,7 +610,7 @@ function Invoke-QueueGate {
         # From launch, not from the gate-slot wait: Seconds is how long the gate itself ran.
         $clock.Start()
         [IO.File]::WriteAllText("$LogPath.launch.json", (([ordered]@{
-            pid = $process.Id; command = $command; arguments = @($Gate.Arguments)
+            pid = $process.Id; command = $command; arguments = $configuredArguments
             source = 'Invoke-QueueGate'; started_utc = [DateTime]::UtcNow.ToString('o')
             mode = $(if ([IO.Path]::GetFileName($command) -match '(?i)^godot') { 'headless' } else { 'helper' })
         }) | ConvertTo-Json -Depth 5))

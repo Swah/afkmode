@@ -182,7 +182,8 @@ function Find-CodexRateLimitWindow {
             $used = Get-CodexRateLimitProperty -Object $window -Name 'usedPercent'
             $resets = Get-CodexRateLimitProperty -Object $window -Name 'resetsAt'
             return [pscustomobject]@{
-                Source = "$($entry.Name).$slot"
+                Source = "$($entry.Name).$slot"; WindowDurationMins = [long]$duration
+                Plan = Get-CodexRateLimitProperty $entry.Snapshot 'planType'
                 UsedPercent = $(if ($null -eq $used) { $null } else { [double]$used })
                 ResetsAt = $(if ($null -eq $resets) { $null } else { [long]$resets })
             }
@@ -205,7 +206,7 @@ function ConvertTo-CodexUsageWindows {
     }
     if ($null -eq $five -and $null -ne $week) { $five = $week }
     if ($null -eq $week -and $null -ne $five) { $week = $five }
-    return [pscustomobject]@{ FiveHour = $five; Weekly = $week }
+    return [pscustomobject]@{ FiveHour = $five; Weekly = $week; Plan = Get-CodexRateLimitProperty $week "Plan" }
 }
 
 function Get-CodexRateLimitWindows {

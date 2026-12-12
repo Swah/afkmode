@@ -69,6 +69,7 @@ catch {
     $outcome = [pscustomobject]@{ Outcome = 'crashed'; Reason = $_.Exception.Message }
     Write-Warning "Slot #$IssueNumber crashed: $($_.Exception.Message)"
 }
+Complete-QueueCostTask $outcome
 if (-not $script:QueueSlotStartLogged) {
     # The run ended (or crashed) before writing its own row: one row still marks this start.
     Add-QueueSlotStartRow -StateRoot $stateRoot -IssueNumber $IssueNumber -RunId $RunId -Start ([string]$outcome.Outcome) -Why ([string]$outcome.Reason) `
