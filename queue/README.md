@@ -32,8 +32,8 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 
 ## Dashboard
 
-Run `START_AGENT_QUEUE.cmd /dashboard` to start the server if needed and open **http://127.0.0.1:8765/**.
-Slot watchers start the same server silently. Starting or finishing a task never opens a tab with the default settings.
+Starting a parallel watcher starts the server if needed and opens **http://127.0.0.1:8765/** in your default browser, once.
+`START_AGENT_QUEUE.cmd /dashboard` does the same at any time. Starting or finishing a task never opens a tab or window.
 Use `/dashboard:status` to check the server and `/dashboard:stop` to stop it, including before switching engine versions.
 Closing the page, stopping the server or a dashboard failure leaves workers alone.
 
@@ -58,7 +58,8 @@ Local programs can read those logs, which may contain sensitive output. Do not f
 | `Dashboard.` key | Default | Meaning |
 |---|---|---|
 | `Port` | `8765` | Loopback port of the page. A port held by another program is reported, and the queue runs on without the dashboard. |
-| `AutoStart` | `true` | A parallel watcher starts the server (never a browser) when it is not running. |
+| `AutoStart` | `true` | A parallel watcher starts the server when it is not running. |
+| `OpenOnStart` | `true` | That watcher start also opens the page in the default browser (once per start, never per task). Set `false` to start the server silently. |
 | `TraceTabs` | `false` | The older per-slot terminal trace tabs (`Watch-QueueTrace.ps1 -All -Follow`). Off by default because each new Windows Terminal tab brings the terminal to the foreground. |
 
 For manual debugging, run `powershell -NoProfile -File queue\tools\queue\Watch-QueueTrace.ps1 -RepoRoot <project> -Issue N` from the engine checkout.
@@ -195,7 +196,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Gates` | The checks run on a change: `Name`, `Scope` (`game`, `queue` or none = always), `Command`, `Arguments`, `TimeoutMinutes`. A gate with `Kind: check` is a project check run by `afkmode check` (it also takes `Requires`, `MaxAttempts`), see "Project checks". |
 | `NonGamePaths`, `GameInputPaths`, `QueuePaths` | Which paths skip the `game` gates, which documents still count as game input, and which paths trigger the `queue` gates. Empty by default: every change runs every gate. |
 | `Models`, `AutoOrder`, `HeadroomFloor`, `MandatoryReservePercent`, `Parallel`, `Judgment`, `Review`, `GeminiReview`, `RunBudget` and others | Engine settings; see the comments in `queue.defaults.psd1`. |
-| `Dashboard` | `Port` (8765), `AutoStart` (true) and `TraceTabs` (false) of the local dashboard; see "Dashboard". |
+| `Dashboard` | `Port` (8765), `AutoStart` (true), `OpenOnStart` (true) and `TraceTabs` (false) of the local dashboard; see "Dashboard". |
 | `WorktreeRetentionDays`, `EvidenceUpload` | How long a blocked, failed or owner-stopped run's worktree is retained (days, default 7; 0 = none) and whether evidence images are also attached to GitHub (`none`, the default, or `release`). See "Worktree lifecycle and review evidence". |
 | `UsageReadDisableMcpServers` | Names of tool servers (MCP) switched off while a Codex account's usage is read, besides those its own `config.toml` lists. Empty by default. |
 | `Patterns` | What the engine recognises in the project's own tooling; see "Patterns" below. |

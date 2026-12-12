@@ -341,9 +341,9 @@ function Get-QueueDefaultSharedState {
 }
 
 function Get-QueueDashboardSettings {
-    <# queue.Dashboard over its defaults (queue.defaults.psd1): Port 8765, AutoStart true, TraceTabs false. #>
+    <# queue.Dashboard over its defaults (queue.defaults.psd1): Port 8765, AutoStart true, OpenOnStart true, TraceTabs false. #>
     param([AllowNull()]$Section = $null)
-    $settings = @{ Port = 8765; AutoStart = $true; TraceTabs = $false }
+    $settings = @{ Port = 8765; AutoStart = $true; OpenOnStart = $true; TraceTabs = $false }
     if ($Section -is [System.Collections.IDictionary] -and $Section.Contains('Dashboard') -and $Section['Dashboard'] -is [System.Collections.IDictionary]) {
         foreach ($key in @($settings.Keys)) {
             if ($Section['Dashboard'].Contains($key) -and $null -ne $Section['Dashboard'][$key]) { $settings[$key] = $Section['Dashboard'][$key] }
@@ -356,7 +356,8 @@ function Get-QueueDashboardSettings {
         $settings.AutoStart = $false
         $port = 8765
     }
-    return @{ Port = $port; AutoStart = ([string]$settings.AutoStart -eq 'true'); TraceTabs = ([string]$settings.TraceTabs -eq 'true') }
+    return @{ Port = $port; AutoStart = ([string]$settings.AutoStart -eq 'true'); OpenOnStart = ([string]$settings.OpenOnStart -eq 'true')
+        TraceTabs = ([string]$settings.TraceTabs -eq 'true') }
 }
 
 function Invoke-QueueSettingsGit {
