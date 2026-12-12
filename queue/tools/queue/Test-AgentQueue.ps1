@@ -248,6 +248,23 @@ if ($Part -eq 'fast') {
             [pscustomobject]@{ body = "<!-- agent-queue-$marker run=$Run -->`ntext"; createdAt = $At; url = "https://github.com/o/r/issues/9#issuecomment-$Number" } }
         $race = [pscustomobject]@{ comments = @((& $claim 'old' '2026-11-08T10:00:00Z' 1), (& $claim 'b' '2026-11-08T14:22:01Z' 20), (& $claim 'a' '2026-11-08T14:22:01Z' 21)) }
         Assert-That ((Get-QueueClaimWinner -Issue $race -RunId 'a') -eq 'b' -and (Get-QueueClaimWinner -Issue $race -RunId 'b') -eq 'b') 'two claims in the same second: the lower comment wins for both racers (no stolen work)'
+        # A repository set up without /init lacks agent:running: the claim creates it instead of crashing
+        # every picked task (a stub gh that knows only agent:ready, real GitHub path).
+        $realNative = ${function:Invoke-Native}; $fakeGitHub = $env:AGENT_QUEUE_FAKE_GITHUB
+        $ghLabels = New-Object Collections.ArrayList; $null = $ghLabels.Add('agent:ready'); $ghCalls = New-Object Collections.ArrayList
+        ${function:Invoke-Native} = { param([string]$File, [string[]]$Arguments)
+            $null = $ghCalls.Add($Arguments -join ' ')
+            if ($Arguments[0] -eq 'label') { $null = $ghLabels.Add($Arguments[2]); return [pscustomobject]@{ ExitCode = 0; Output = '' } }
+            $unknown = @(($Arguments[$Arguments.IndexOf('--add-label') + 1] -split ',') | Where-Object { $ghLabels -notcontains $_ })
+            if ($unknown.Count) { return [pscustomobject]@{ ExitCode = 1; Output = "failed to update issue: '$($unknown[0])' not found" } }
+            [pscustomobject]@{ ExitCode = 0; Output = '' } }
+        try {
+            $env:AGENT_QUEUE_FAKE_GITHUB = $null
+            Set-QueueIssueLabels -Repository 'o/r' -Number 9 -Add @('agent:running') -Remove @('agent:ready')
+            $unregistered = try { Set-QueueIssueLabels -Repository 'o/r' -Number 9 -Add @('custom') -Remove @(); $false } catch { $_.Exception.Message -match "'custom' not found" }
+        }
+        finally { ${function:Invoke-Native} = $realNative; $env:AGENT_QUEUE_FAKE_GITHUB = $fakeGitHub }
+        Assert-That ($ghLabels -contains 'agent:running' -and @($ghCalls | Where-Object { $_ -like 'issue edit 9*' }).Count -eq 3 -and $unregistered) 'a missing queue label is created and the claim goes on; any other missing label still fails'
 
         Write-Host 'API credits account (stub state, no API call)'
         $apiHome = Join-Path $Scratch 'claude-api'

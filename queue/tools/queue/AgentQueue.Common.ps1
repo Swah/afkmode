@@ -701,7 +701,27 @@ function Set-QueueIssueLabels {
     $arguments = @('issue', 'edit', "$Number", '--repo', $Repository)
     if ($Add.Count -gt 0) { $arguments += @('--add-label', ($Add -join ',')) }
     if ($Remove.Count -gt 0) { $arguments += @('--remove-label', ($Remove -join ',')) }
-    if ($arguments.Count -gt 5) { Invoke-Checked gh $arguments }
+    if ($arguments.Count -le 5) { return }
+    try { Invoke-Checked gh $arguments }
+    catch {
+        # A repository set up without /init (or before a label was added to the engine) lacks one of the
+        # queue's own labels: create the ones gh names and edit again, rather than crash every task.
+        $missing = @([regex]::Matches($_.Exception.Message, "'([^']+)' not found") | ForEach-Object { $_.Groups[1].Value } |
+            Where-Object { $n = $_; @($script:QueueLabels | Where-Object { $_.Name -eq $n }).Count -gt 0 } | Select-Object -Unique)
+        if ($missing.Count -eq 0) { throw }
+        foreach ($name in $missing) { Initialize-QueueLabel -Repository $Repository -Name $name }
+        Invoke-Checked gh $arguments
+    }
+}
+
+function Initialize-QueueLabel {
+    <# Creates one registered queue label on GitHub if a watcher's repository lacks it (/init not rerun
+       since the label was added). Idempotent; offline it does nothing. #>
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Name)
+    if (Get-QueueFakeGitHubRoot) { return }
+    $label = @($script:QueueLabels | Where-Object { $_.Name -eq $Name }) | Select-Object -First 1
+    if ($null -eq $label) { throw "Unknown queue label $Name." }
+    Invoke-Checked gh @('label', 'create', $label.Name, '--repo', $Repository, '--color', $label.Color, '--description', $label.Description, '--force')
 }
 
 function Get-QueueTrustedLogins {
