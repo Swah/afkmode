@@ -33,7 +33,7 @@ function Get-QueueReadyRows {
             # their problem, so the idle report says why they are not claimed.
             if ($labels -contains $script:QueueValidationLabel) { continue }
             if (@($labels | Where-Object { $script:QueueBlockedLabels -contains $_ }).Count) { continue }
-            $problem = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $Config
+            $problem = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $Config -IssueNumber ([int]$i.number)
             $agent = Get-QueueTaskAgent -Body $body
             $deps = @(Get-QueueDependencies -Body $body)
             $override = Get-QueueBudgetOverride -Body $body

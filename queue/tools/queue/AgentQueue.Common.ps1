@@ -564,8 +564,11 @@ function Get-QueueAdmissionProblem {
     <# '' when the queue may claim this issue, else why not (metadata, a human-validation hold, or, for a
        bound queue given -Config, a target_branch it does not publish to: Get-QueueTargetBranchProblem).
        Shared by the watcher, the parallel host, the Antigravity batch and the orchestrator, so every claim
-       path and every diagnosis gives the same reason. #>
-    param([AllowEmptyString()][string]$Body, [string[]]$Labels = @(), $Config = $null)
+       path and every diagnosis gives the same reason. IssueNumber (the issue's own number, when known)
+       enables the AllowAnyTargetBranch ownership checks: a task never targets its own recovery refs, and an
+       issue whose recovery ref a running task publishes to waits for it (Get-QueueRecoveryTargetHolder).
+       Fresh reads the remote and the issues afresh (a claim), instead of the one-minute snapshot. #>
+    param([AllowEmptyString()][string]$Body, [string[]]$Labels = @(), $Config = $null, [int]$IssueNumber = 0, [string]$RepoRoot = '', [switch]$Fresh)
     if ($Labels -contains $script:QueueValidationLabel) { return "it is a finished experiment waiting for the owner ($script:QueueValidationLabel); the owner merges or closes it, the queue never claims it again" }
     $schema = Get-MetadataValue -Body $Body -Name 'queue_schema'
     if ($schema -notin @('1', '2')) { return 'it must declare queue_schema: 1 (or 2 for an experiment)' }
@@ -575,8 +578,14 @@ function Get-QueueAdmissionProblem {
         if ($target) { return $target }
     }
     if ($null -ne $Config) {
-        $branch = Get-QueueTargetBranchProblem -Config $Config -Target (Get-MetadataValue -Body $Body -Name 'target_branch') -Body $Body
+        $branch = Get-QueueTargetBranchProblem -Config $Config -Target (Get-MetadataValue -Body $Body -Name 'target_branch') -Body $Body -IssueNumber $IssueNumber -RepoRoot $RepoRoot -Fresh:$Fresh
         if ($branch) { return $branch }
+        if ($IssueNumber -gt 0 -and (Test-QueueAnyTargetBranchEnabled -Config $Config)) {
+            $holder = $null
+            try { $holder = Get-QueueRecoveryTargetHolder -Config $Config -IssueNumber $IssueNumber -Fresh:$Fresh }
+            catch { return "deferred: could not check whether a running task publishes to this issue's recovery refs ($($_.Exception.Message)); retried later" }
+            if ($null -ne $holder) { return "deferred: running task #$($holder.Number) publishes to this issue's recovery ref '$($holder.Target)'; claimed once #$($holder.Number) stops running" }
+        }
     }
     return ''
 }
@@ -715,6 +724,20 @@ function Get-QueueIssue {
     $json = Invoke-Checked gh @('issue', 'view', "$Number", '--repo', $Repository,
         '--json', 'number,title,body,labels,author,state,comments,url') -Capture -TimeoutSeconds $TimeoutSeconds
     return ($json | ConvertFrom-Json)
+}
+
+function Get-QueuePreservedBranch {
+    <# The newest preserved-work marker in an issue's comments, or ''. A later discarded marker (the
+       owner's stop-issue discard) cancels every earlier one: that work is never restored. #>
+    param($Issue)
+    $branch = ''
+    foreach ($comment in @($Issue.comments)) {
+        $body = [string]$comment.body
+        if ($body -match ('<!-- ' + $script:QueueMarkerPrefix + '-discarded run=\S+ -->')) { $branch = ''; continue }
+        $match = [regex]::Match($body, ('<!-- ' + $script:QueueMarkerPrefix + '-preserved branch=(\S+) -->'))
+        if ($match.Success) { $branch = $match.Groups[1].Value }
+    }
+    return $branch
 }
 
 function Set-QueueIssueLabels {
@@ -927,7 +950,7 @@ function Get-NextQueueIssue {
             Write-Warning ("Skipping ready issue #{0}: authored by {1}, not a trusted author." -f $issue.number, $issue.author.login)
             continue
         }
-        $problem = Get-QueueAdmissionProblem -Body ([string]$issue.body) -Labels $labels -Config $Config
+        $problem = Get-QueueAdmissionProblem -Body ([string]$issue.body) -Labels $labels -Config $Config -IssueNumber ([int]$issue.number)
         if ($problem) {
             Write-Warning ("Skipping ready issue #{0}: {1}." -f $issue.number, $problem)
             continue

@@ -25,6 +25,12 @@
     # branch. No wildcards; the queue's own namespaces and HEAD are refused. README.md, "Target branches".
     AllowedTargetBranches = @()
 
+    # A bound queue only: $true admits every other existing branch of the bound repository as an ordinary task's
+    # target_branch, with no per-branch entry (one opt-in, usually in the profile; a project sets $false to keep
+    # exact AllowedTargetBranches only). Never a branch the queue would have to create, a tag, HEAD, a commit ID, a
+    # publication lease or a recovery ref another issue still owns. README.md, "Any existing branch".
+    AllowAnyTargetBranch = $false
+
     # Agent accounts, in fallback order. Selection ranks the accounts that are not cooling down by how
     # much unspent capacity is about to be forfeited, so several subscriptions share the queue; config
     # order only breaks ties. None by default: list them in the profile (queue.Accounts).

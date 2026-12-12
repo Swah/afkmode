@@ -59,7 +59,12 @@ $startBranch = [string]$config.DefaultBranch
 if (-not $startBranch) { $startBranch = Get-QueueCurrentBranch -RepoRoot $repoRoot }
 # The owner's branch allowlist (README.md, "Target branches"): say once which entries are ignored and why.
 foreach ($line in @((Get-QueueAllowedTargetBranchList -Config $config).Refused)) { Write-Warning "AllowedTargetBranches entry $line; it is ignored." }
-if ((Test-QueueRepoBound -Config $config) -and @((Get-QueueAllowedTargetBranchList -Config $config).Branches).Count) {
+$anySettingWhy = Get-QueueAnyTargetBranchSettingProblem -Config $config
+if ($anySettingWhy) { Write-Warning "$anySettingWhy." }
+if (Test-QueueAnyTargetBranchEnabled -Config $config) {
+    Write-Host ("Target branches: {0} (DefaultBranch), plus any existing branch of {1} (AllowAnyTargetBranch); never one the queue would have to create, a publication lease or another task's live recovery ref." -f $startBranch, $Repository)
+}
+elseif ((Test-QueueRepoBound -Config $config) -and @((Get-QueueAllowedTargetBranchList -Config $config).Branches).Count) {
     Write-Host ("Target branches: {0} (DefaultBranch), plus AllowedTargetBranches: {1}." -f $startBranch, (@((Get-QueueAllowedTargetBranchList -Config $config).Branches) -join ', '))
 }
 if ($Parallel -le 0) { $Parallel = [int](Get-QueueConfigValue -Config $config -Name 'Parallel' -Default 1) }

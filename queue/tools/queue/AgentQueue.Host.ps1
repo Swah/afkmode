@@ -146,6 +146,9 @@ function Show-QueueParallelDryRun {
     Write-Host ("Parallel dry run for {0}: {1} slot(s), {2} running, {3} eligible of {4} admissible, {5} ready but not admissible. Nothing is claimed." -f $Repository, $Count, $busy.Count,
         @($rows | Where-Object { $_.state -eq 'ready' -and @($_.open_deps).Count -eq 0 -and $_.agent_ok -and -not [string]$_.problem }).Count, @($rows | Where-Object { -not [string]$_.problem }).Count, $refused.Count)
     foreach ($line in @((Get-QueueAllowedTargetBranchList -Config $Config).Refused)) { Write-Host "   AllowedTargetBranches entry $line" }
+    $anySettingWhy = Get-QueueAnyTargetBranchSettingProblem -Config $Config
+    if ($anySettingWhy) { Write-Host "   $anySettingWhy" }
+    if (Test-QueueAnyTargetBranchEnabled -Config $Config) { Write-Host '   Target branches: DefaultBranch, AllowedTargetBranches and any other existing branch (AllowAnyTargetBranch: true).' }
     $lines = @()
     $i = 0
     foreach ($p in $picks) {
