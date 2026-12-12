@@ -169,7 +169,6 @@ The engine is Windows PowerShell 5.1 compatible (the `.cmd` launchers start `pow
 | `tools/accounts`: the account registry and usage readers | the profile (afkmode's private layer): `queue.Accounts`, `GitHubUser`, optional `Engine.Pin` |
 | `templates/`: a project's start and stop scripts, `Use-QueueEngine.ps1` and `QueueEngineShim.ps1` | optional `tools/queue/queue.hooks.ps1` (host-artifact and merge hooks) and `queue.prompt.md` |
 | `Launch-AgentQueue.ps1`, `Promote-AgentQueue.ps1` | issues and the git-ignored `.agent-run/` state |
-| `tests/fixtures/`: generic projects for the engine's own checks | |
 
 ### Settings
 
@@ -177,7 +176,7 @@ The engine reads no per-project settings file. `afkmode config --json --section 
 
 Order of precedence for what the engine sees:
 
-1. `AGENT_QUEUE_CONFIG`: a `.psd1` that replaces everything (the self-tests' disposable configs).
+1. `AGENT_QUEUE_CONFIG`: a `.psd1` that replaces everything (the queue checks use the engine's defaults this way).
 2. A launcher's settings file. `Launch-AgentQueue.ps1` resolves the settings once, writes them to `<project>\.agent-run\engine\settings-<launcher pid>-<ticks>.json`, and exports the file (`AGENT_QUEUE_CONFIG_JSON`), the project root it is for (`AGENT_QUEUE_CONFIG_JSON_ROOT`) and a content hash. Every process of that watcher reads it, so they all see the settings the watcher started with. It is honoured only for that root, never for another project root passed to a tool, and it is deleted when the launcher exits (a file whose launcher died is removed by the next launcher).
 3. `afkmode config`, run once per process and project root and kept in memory. Nothing is written to disk. A process the launcher did not start (a shim, the supervisor, a script run by hand) therefore always sees the **current** settings, while the watcher keeps the settings it started with: restart the watcher to apply a change.
 
@@ -233,7 +232,7 @@ The map-proof messages name the file in `MapProof.Artifact`.
 
 Every launch prints one `ENGINE:` line: the commit, how it was chosen, and whether it is unchanged or `updated from` the last good engine. The commit must be an ancestor of `origin/main`; for a pin the checkout lacks, the launcher fetches once and asks again. The launcher copies the commit with `git archive <sha> queue` into `<project>\.agent-run\engine\<sha>` once, records `engine-snapshot.json` (the engine's identity `source: afkmode/queue`, the commit, and a hash of `tools` and of the launcher), and makes the copy again only if either changed since. A folder without that identity (a leftover copy of an earlier engine) is not a copy of this engine: it is ignored, and `current` and `last-good` pointing at one count as absent. The copy must pass `Test-EngineStartup.ps1`; if that fails, or the watcher dies during startup, the launcher goes back once to `last-good`, prints `ENGINE ROLLBACK` and logs it in `rollbacks.log`. A watcher that got going and ran for a minute (or exited cleanly) becomes `last-good`. A running watcher never fetches or copies an engine: selection happens only at launch.
 
-`Promote-AgentQueue.ps1 [-Commit <ref>] [-ProfilePath <yml>]` is optional: it runs the fast and smoke suites on a detached worktree of an `origin/main` commit and prints its sha; with `-ProfilePath` it writes that sha as the `Pin:` override. Run it from a short checkout path: the suites build nested test repositories near Windows' 260-character limit.
+`Promote-AgentQueue.ps1 [-Commit <ref>] [-ProfilePath <yml>]` is optional: it runs the queue checks on a detached worktree of an `origin/main` commit and prints its sha; with `-ProfilePath` it writes that sha as the `Pin:` override.
 
 The start and stop scripts of a project (`templates/`) always run the launcher of `Engine.Checkout`, which selects and copies the engine, so a launcher fix applies at once and a damaged copy is never what starts the queue. Any engine script runs through it as `START_AGENT_QUEUE.cmd /tool:<Name> [arguments]` (for example `/tool:Sync-QueueAccountQuota -Account codex:personal -WhatIf`): the script of the running watcher's engine when that engine has it, else of the selected engine. A project therefore needs no forwarding script for a new engine command. The older engine-script shims (`QueueEngineShim.ps1` under an engine script's name, such as `Supervise-AgentQueue.ps1`) keep working: they use the `current` copy of a running watcher, when it carries the engine's identity, else the checkout. A shim resolves the settings afresh on every call, while the watcher keeps the settings it started with.
 
@@ -253,7 +252,7 @@ From the project root, `START_AGENT_QUEUE.cmd` forwards to the launcher.
 | `/stop-now` | Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and parked. |
 | `/stop-issue:N` and `/resume-issue:N` | Stops one task and keeps its work, and makes it ready again. |
 | `/usage` | Each account's 5-hour and weekly usage. |
-| `/test` and `/smoke` | The engine's offline checks and integration smoke on the selected engine. |
+| `/test` | The engine's offline checks on the selected engine. |
 | `/tool:<Name> [arguments]` | Runs the engine script `tools/queue/<Name>.ps1` (or `.cmd`) for this project. See "Engine selection". |
 
 `tools\queue\Supervise-AgentQueue.ps1` (`status`, `ready`, `inspect -Issue N`, `events`, `nudge`, `pause`, `resume`, `stop`, `stop-issue`, `resume-issue`, `stop-now`, `park`, `cleanup`) supervises a running watcher and prints one JSON line per row.
@@ -414,7 +413,6 @@ Let the watcher work: check-ins, time budgets and judgment runs already handle s
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgentQueue.ps1
-powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgentQueue.ps1 -Smoke
 ```
 
-The fast suite (about 40 s, ended at 90 s; `-Group <name>` runs one of its groups alone; `AGENT_QUEUE_TEST_CAP_SECONDS` raises the cap on a slow machine, as CI does) uses a fake GitHub, stub workers and disposable repositories, and resolves the fixture project in `tests/fixtures/base` through `afkmode config` in a hermetic environment, so `afkmode` must be on `PATH` (`pip install ./core`). The smoke (about 15 s, ended at 60 s) drives a real host with a stub worker through one task end to end (claim, gates, publication, drain), and checks that an agent's leftover child neither hangs the host nor survives. Both are sensitive to a busy machine; run them from a short path. `tools\queue\Test-AgyValidation.ps1` checks the Antigravity verbs on their own.
+Two offline checks, a few seconds, with a fake GitHub and the engine's default settings: a stranger's issue or comment never reaches the agent, and the queue's GitHub token never reaches an agent, a gate or a background job. The repository keeps tests to protections like these, whose failure would not show in normal use (see CONTRIBUTING.md, "Testing").

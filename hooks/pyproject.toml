@@ -10,9 +10,6 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["afkmode-core>=0.1.0"]
 
-[project.optional-dependencies]
-test = ["pytest>=7"]
-
 [project.scripts]
 afkmode-hook = "afkmode_hooks.cli:hook_main"
 
@@ -26,7 +23,4 @@ hooks = "afkmode_hooks:DEFAULTS_FILE"
 packages = ["src/afkmode_hooks"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/afkmode_hooks", "tests", "README.md"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
+include = ["src/afkmode_hooks", "README.md"]

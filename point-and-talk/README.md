@@ -266,4 +266,4 @@ uv venv --python 3.10 && uv pip install -e ../core -e ".[transcribe]" pytest
 python -m pytest tests -q
 ```
 
-Tests that need FFmpeg, the transcription model, a microphone or a desktop skip themselves when those are missing. Set `AFKMODE_TALK_TEST_MODEL` (a model name or folder) to run the transcription tests, and `AFKMODE_TALK_TEST_DEVICE` to choose `cuda` or `cpu`. The synthetic fixture builder uses Windows text-to-speech voices.
+The one test checks that screenshots are filed only into a private repository.

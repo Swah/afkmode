@@ -10,9 +10,6 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["afkmode-core>=0.1", "PyYAML>=6"]
 
-[project.optional-dependencies]
-test = ["pytest>=7"]
-
 [project.scripts]
 afkmode-godot = "afkmode_godot.cli:main"
 
@@ -26,7 +23,4 @@ godot = "afkmode_godot:DEFAULTS_FILE"
 packages = ["src/afkmode_godot"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/afkmode_godot", "tests", "docs", "README.md"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
+include = ["src/afkmode_godot", "docs", "README.md"]

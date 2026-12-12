@@ -46,7 +46,7 @@ function Get-QueueCapacityResumeTime {
 function Set-QueueCapacityStopCooldown {
     param($Account, [string]$RunRoot, $Config, [string]$Text)
     $windows = $null
-    if ($Account.Provider -in $script:QueueMeteredProviders -and $env:AGENT_QUEUE_QUOTA_BLIND -ne '1' -and -not (Get-QueueFakeGitHubRoot)) {
+    if ($Account.Provider -in $script:QueueMeteredProviders -and -not (Get-QueueFakeGitHubRoot)) {
         try { $windows = Get-QueueAccountUsageWindows -Account $Account -RunRoot $RunRoot -RepoRoot (Get-QueueRepoRoot) -CacheSeconds 0 }
         catch { Write-Verbose "Could not refresh capacity for $($Account.Key): $($_.Exception.Message)" }
     }

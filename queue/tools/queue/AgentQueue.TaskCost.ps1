@@ -22,7 +22,7 @@ function Get-QueueTaskCostObservation {
     param($Account, [string]$RunRoot, [string]$RunId)
     # Account windows measure all activity. Exclude shared slots, API usage and offline fixtures.
     if ($Account.Provider -notin $script:QueueMeteredProviders -or (Test-QueueApiAccount $Account) -or
-        $env:AGENT_QUEUE_QUOTA_BLIND -eq '1' -or (Get-QueueFakeGitHubRoot)) { return $null }
+        (Get-QueueFakeGitHubRoot)) { return $null }
     if ((Get-Command Get-QueueInFlightAccounts -ErrorAction SilentlyContinue) -and
         (Get-QueueInFlightAccounts -StateRoot $RunRoot -ExcludeRun $RunId).ContainsKey($Account.Key)) { return $null }
     try {

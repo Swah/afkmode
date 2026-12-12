@@ -124,12 +124,3 @@ Codex entry (`.codex/hooks.json`):
 ```
 
 Permission recovery adds `PermissionRequest` (and for Claude Code `PermissionDenied`) with a `matcher` of the configured tools, and `PostToolUse` with the tools plus `Read|Glob|Grep`.
-
-### Tests
-
-```
-pip install -e ../core -e . pytest
-python -m pytest tests -q
-```
-
-Tests use small fake checker scripts; `afkmode-check` is never required.

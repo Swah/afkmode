@@ -65,11 +65,8 @@ rem                       only; the globally active gh account is neither used n
 rem                       applies to /init and /resume-issue
 rem
 rem Helper actions (run instead of the watcher):
-rem   /test, test         fast offline queue checks (seconds, ended at 90 s; no GitHub, no
-rem                       model calls, no Godot): syntax, config and the dangerous invariants
-rem   /smoke, smoke       opt-in integration smoke (ended at 180 s): a real parallel host with
-rem                       stub workers, budget timeout, stop-now, process cleanup, refused
-rem                       publication. The host runs it as a gate for queue tooling changes.
+rem   /test, test         the queue checks (seconds; offline): a stranger cannot give the agent
+rem                       orders, and the queue's GitHub token never reaches an agent
 rem   /status             every slot of the running watcher (Supervise-AgentQueue.ps1 status)
 rem   /dashboard          open the read-only local dashboard (http://127.0.0.1:8765/): every project's
 rem                       runs and their complete logs; /dashboard:stop ends the server, never a task
@@ -133,8 +130,6 @@ if /i "%ARG%"=="/allow-stale-settings" (shift & goto :parse)
 if /i "%ARG%"=="/drain" (set "QUEUE_DRAIN=1" & shift & goto :parse)
 if /i "%ARG%"=="/test" (set "QUEUE_ACTION=test" & shift & goto :parse)
 if /i "%ARG%"=="test" (set "QUEUE_ACTION=test" & shift & goto :parse)
-if /i "%ARG%"=="/smoke" (set "QUEUE_ACTION=smoke" & shift & goto :parse)
-if /i "%ARG%"=="smoke" (set "QUEUE_ACTION=smoke" & shift & goto :parse)
 if /i "%ARG%"=="/usage" (set "QUEUE_ACTION=usage" & shift & goto :parse)
 if /i "%ARG%"=="/init" (set "QUEUE_ACTION=init" & shift & goto :parse)
 if /i "%ARG%"=="/stop" (set "QUEUE_ACTION=stop" & shift & goto :parse)
@@ -190,7 +185,6 @@ rem ---- helper actions --------------------------------------------------------
 rem Plain goto labels, not parenthesized blocks: cmd expands %VAR% for a whole (...) block
 rem before any set inside it runs, which would drop the arguments built here.
 if /i "%QUEUE_ACTION%"=="test" goto :act_test
-if /i "%QUEUE_ACTION%"=="smoke" goto :act_smoke
 if /i "%QUEUE_ACTION%"=="usage" goto :act_usage
 if /i "%QUEUE_ACTION%"=="init" goto :act_init
 if /i "%QUEUE_ACTION%"=="stop" goto :act_stop
@@ -206,10 +200,6 @@ goto :watcher
 
 :act_test
 %PS% "%LAUNCHER_DIR%Test-AgentQueue.ps1"
-exit /b %ERRORLEVEL%
-
-:act_smoke
-%PS% "%LAUNCHER_DIR%Test-AgentQueue.ps1" -Smoke
 exit /b %ERRORLEVEL%
 
 :act_usage
@@ -325,8 +315,7 @@ echo   /github-user:^<name^>  GitHub account to act as (default: GitHubUser in t
 echo                        config); this queue only, never gh auth switch
 echo   /allow-stale-settings  start although .afkmode differs from origin's branch
 echo.
-echo   /test (or test)      fast offline queue checks (seconds)
-echo   /smoke (or smoke)    opt-in queue integration smoke (180 s cap)
+echo   /test (or test)      offline queue checks (seconds)
 echo   /status              the running watcher's slots
 echo   /dashboard           open the local queue dashboard (/dashboard:stop ends it)
 echo   /ready               admissible issues, pick order, dependency waits

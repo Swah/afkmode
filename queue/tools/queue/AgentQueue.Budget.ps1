@@ -88,7 +88,7 @@ function Get-QueueRunActivity {
     $prop = { param($o, $n) if ($null -ne $o -and $null -ne $o.PSObject.Properties[$n]) { $o.$n } else { $null } }
     $pending = @{}
     $failures = New-Object System.Collections.Generic.List[string]
-    $checkPattern = Join-QueueRegexAlternatives -Builtin 'Test-AgentQueue|Test-QueueDisplay' -Extra ([string](Get-QueuePatternSetting 'CheckCommands'))
+    $checkPattern = Join-QueueRegexAlternatives -Builtin 'Test-AgentQueue' -Extra ([string](Get-QueuePatternSetting 'CheckCommands'))
     $isCheck = { param($c) $c -match $checkPattern }
     $classify = {
         param([string]$c)
