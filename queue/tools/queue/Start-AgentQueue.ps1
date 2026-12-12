@@ -57,6 +57,11 @@ try {   # until the end of the script: its finally puts the caller's environment
 if (-not (Get-QueueFakeGitHubRoot)) { Write-Host "GitHub: $Repository as $env:AGENT_QUEUE_GITHUB_USER (this queue's processes only)." }
 $startBranch = [string]$config.DefaultBranch
 if (-not $startBranch) { $startBranch = Get-QueueCurrentBranch -RepoRoot $repoRoot }
+# The owner's branch allowlist (README.md, "Target branches"): say once which entries are ignored and why.
+foreach ($line in @((Get-QueueAllowedTargetBranchList -Config $config).Refused)) { Write-Warning "AllowedTargetBranches entry $line; it is ignored." }
+if ((Test-QueueRepoBound -Config $config) -and @((Get-QueueAllowedTargetBranchList -Config $config).Branches).Count) {
+    Write-Host ("Target branches: {0} (DefaultBranch), plus AllowedTargetBranches: {1}." -f $startBranch, (@((Get-QueueAllowedTargetBranchList -Config $config).Branches) -join ', '))
+}
 if ($Parallel -le 0) { $Parallel = [int](Get-QueueConfigValue -Config $config -Name 'Parallel' -Default 1) }
 $useSlots = $Parallel -gt 1 -or (Get-QueueRunBudgetPolicy -Config $config).Enabled
 if ($useSlots) {

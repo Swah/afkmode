@@ -429,8 +429,8 @@ function scanProject(project, { days = 3, now = Date.now(), costs = new Map() } 
     } : null,
     paused: !!statOrNull(path.join(root, 'PAUSE')), stopRequested: !!statOrNull(path.join(root, 'STOP_AFTER_CURRENT')),
     queue: idle ? {
-      at: idle.at || '', ready: idle.ready, eligible: idle.eligible, note: String(idle.note || ''),
-      issues: Array.isArray(idle.issues) ? idle.issues.map((x) => ({ issue: Number(x.n), title: String(x.title || ''), why: [].concat(x.why || []).map(String) })) : [],
+      at: idle.at || '', ready: idle.ready, eligible: idle.eligible, notAdmissible: Number(idle.not_admissible) || 0, note: String(idle.note || ''),
+      issues: Array.isArray(idle.issues) ? idle.issues.map((x) => ({ issue: Number(x.n), title: String(x.title || ''), admissible: x.admissible !== false, why: [].concat(x.why || []).map(String) })) : [],
       cooldowns: Array.isArray(idle.cooldowns) ? idle.cooldowns.map(String) : [],
     } : null,
     waits: watcherFile && watcherFile.deferred && typeof watcherFile.deferred === 'object'

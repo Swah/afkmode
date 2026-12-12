@@ -450,15 +450,20 @@ function New-QueueRepairIssue {
        repository. 'full': the model's title and text are published (only for an engine repository that is as
        private as the project). One open repair per failure signature and repository (looked up on GitHub, so
        machines agree), at most Repair.MaxOpen open in each; a local ledger (machine-wide, under one lock)
-       backs that up when GitHub cannot be read. Returns Number/State/Repository. #>
+       backs that up when GitHub cannot be read.
+       A repair in the project's repository goes to the affected task's own target branch (Target; empty = the
+       bound DefaultBranch), never silently to another one. Before anything is filed or found, the repair is
+       checked with the queue's own admission rules (Get-QueueAdmissionProblem: schema, target branch,
+       AllowedTargetBranches): a repair this queue could never claim is not filed, and Refused says why, so the
+       caller parks the task for the owner instead of holding it behind it. Returns Number/State/Repository/Refused. #>
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$StateRoot, [Parameter(Mandatory)][string]$Title,
-        [Parameter(Mandatory)][string]$Body, [string]$Signature = '', [int[]]$Affected = @(), [string]$Target = 'main', $Config = $null,
+        [Parameter(Mandatory)][string]$Body, [string]$Signature = '', [int[]]$Affected = @(), [string]$Target = '', $Config = $null,
         [string]$RepairTarget = 'game', [string]$RepairFile = '')
     $settings = @{ Enabled = $true; MaxOpen = 2; EngineRepository = ''; EngineAutoQueue = $false; EngineIssueDetail = 'structured'; EvidenceInProject = $false }
     if ($null -ne $Config) { $set = Get-QueueConfigValue -Config $Config -Name 'Repair' -Default @{}; foreach ($k in @($set.Keys)) { if ($null -ne $set[$k]) { $settings[$k] = $set[$k] } } }
     $engine = $RepairTarget -eq 'engine'
     $where = if ($engine) { [string]$settings.EngineRepository } else { $Repository }
-    $result = { param($n, $state) [pscustomobject]@{ Number = $n; State = $state; Repository = $where } }
+    $result = { param($n, $state, $refused = '') [pscustomobject]@{ Number = $n; State = $state; Repository = $where; Refused = [string]$refused } }
     if (-not $settings.Enabled) { return (& $result 0 'repair disabled') }
     if ($engine -and [string]::IsNullOrWhiteSpace($where)) { $where = $Repository; return (& $result 0 'no Repair.EngineRepository is configured for engine faults') }
     # Every project must recognise an engine repair another project filed: the engine's own prefix.
@@ -471,6 +476,8 @@ function New-QueueRepairIssue {
     $scope = if ($engine) { 'Change only the shared queue engine. No project repository, personal file or other folder.' }
         else { [string]$script:QueueProject.RepairScope }
     $branch = if ($engine) { 'main' } else { $Target }
+    if (-not $branch -and $null -ne $Config -and $Config -is [System.Collections.IDictionary] -and $Config.Contains('DefaultBranch')) { $branch = [string]$Config['DefaultBranch'] }
+    if (-not $branch) { $branch = 'main' }
     $held = if (@($Affected).Count -eq 0) { '' }
         elseif ($engine) { "Tasks held until this lands: $(@($Affected).Count) (in a project repository)." }
         else { "Tasks held until this lands: $((@($Affected) | ForEach-Object { & $ref $_ }) -join ', ')." }
@@ -495,6 +502,11 @@ function New-QueueRepairIssue {
         "target_branch: `"$branch`"", 'origin: infra', 'kind: repair', '```', '', $marker, '',
         '## Summary', '') + $summaryLines + @('', '## Problem and evidence', '', $problem, '',
         '## Scope', '', "$scope Investigate, fix, run targeted checks; the queue gates it like any task.") -join "`n"
+    # A repair this queue could not claim would hold the task forever: refuse it here, with the owner action.
+    if (-not $engine -and $null -ne $Config) {
+        $refusal = Get-QueueAdmissionProblem -Body $text -Config $Config
+        if ($refusal) { return (& $result 0 "not filed: this queue could not claim a repair for '$branch' ($refusal)" $refusal) }
+    }
     $autoQueue = (-not $engine) -or [bool]$settings.EngineAutoQueue
     $labels = if ($autoQueue) { @('agent:ready') } else { @() }
     $filed = Invoke-QueueStateLocked -Name ('repair-filing:' + $where.ToLowerInvariant()) -Action {

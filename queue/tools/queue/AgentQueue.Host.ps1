@@ -142,8 +142,10 @@ function Show-QueueParallelDryRun {
     $waits = Read-QueueWatcherDeferred -StateRoot $StateRoot
     $picks = @(Select-QueueSlotPicks -Rows $rows -Count $Count -Busy $busy -Holds (Get-QueueHolds -StateRoot $StateRoot) -Deferred $waits)
     $inFlight = Get-QueueInFlightAccounts -StateRoot $StateRoot
-    Write-Host ("Parallel dry run for {0}: {1} slot(s), {2} running, {3} eligible of {4} admissible. Nothing is claimed." -f $Repository, $Count, $busy.Count,
-        @($rows | Where-Object { $_.state -eq 'ready' -and @($_.open_deps).Count -eq 0 -and $_.agent_ok }).Count, $rows.Count)
+    $refused = @($rows | Where-Object { $_.state -eq 'ready' -and [string]$_.problem })
+    Write-Host ("Parallel dry run for {0}: {1} slot(s), {2} running, {3} eligible of {4} admissible, {5} ready but not admissible. Nothing is claimed." -f $Repository, $Count, $busy.Count,
+        @($rows | Where-Object { $_.state -eq 'ready' -and @($_.open_deps).Count -eq 0 -and $_.agent_ok -and -not [string]$_.problem }).Count, @($rows | Where-Object { -not [string]$_.problem }).Count, $refused.Count)
+    foreach ($line in @((Get-QueueAllowedTargetBranchList -Config $Config).Refused)) { Write-Host "   AllowedTargetBranches entry $line" }
     $lines = @()
     $i = 0
     foreach ($p in $picks) {
@@ -160,9 +162,14 @@ function Show-QueueParallelDryRun {
         Write-Host $line
         $lines += $line
     }
-    if ($picks.Count -eq 0) { Write-Host 'No eligible agent:ready issue.' }
-    # Why each other ready issue is not picked: its dependencies and their state, holds, pins.
-    $diag = @(Get-QueueReadyDiagnosis -Rows $rows -Busy $busy -Holds (Get-QueueHolds -StateRoot $StateRoot) -Deferred $waits -RunnerAgent $Agent -DescribeIssue { param($i) Get-QueueIssue -Repository $Repository -Number $i })
+    if ($picks.Count -eq 0) {
+        $readyCount = @($rows | Where-Object { $_.state -eq 'ready' }).Count
+        if ($readyCount -eq 0) { Write-Host 'No eligible agent:ready issue: no open trusted agent:ready task.' }
+        elseif ($refused.Count -eq $readyCount) { Write-Host ("No eligible agent:ready issue: all {0} ready task(s) are not admissible (reasons below)." -f $readyCount) }
+        else { Write-Host ("No eligible agent:ready issue: {0} ready task(s) wait or are not admissible (reasons below)." -f $readyCount) }
+    }
+    # Why each other ready issue is not picked: not admissible (metadata, target branch), its dependencies and their state, holds, pins.
+    $diag = @(Get-QueueReadyDiagnosis -Rows $rows -Busy $busy -Holds (Get-QueueHolds -StateRoot $StateRoot) -Deferred $waits -RunnerAgent $Agent -Repository $Repository -DescribeIssue { param($i) Get-QueueIssue -Repository $Repository -Number $i })
     foreach ($d in @($diag | Where-Object { -not $_.eligible })) { Write-Host ("   not picked: #{0} {1}: {2}" -f $d.n, $d.title, (@($d.why) -join '; ')) }
     foreach ($c in @(Get-QueueCooldownLines -StateRoot $StateRoot)) { Write-Host "   cooling down: $c" }
     return $lines
@@ -376,8 +383,11 @@ function Invoke-QueueCheckinDecision {
             }
         }
         'escalate_repair' {
+            # The repair goes to the running task's own target branch (never silently to another one).
+            $repairTarget = ''
+            try { $repairTarget = Get-MetadataValue -Body ([string](Get-QueueIssue -Repository $Repository -Number ([int]@($Event.issues)[0])).body) -Name 'target_branch' } catch { }
             $repair = New-QueueRepairIssue -Repository $Repository -StateRoot $StateRoot -Title ([string]$Decision.issue_title) -Body ([string]$Decision.issue_body) `
-                -Signature ([string]$Event.signature) -Affected @($Event.issues) -Config $Config `
+                -Signature ([string]$Event.signature) -Affected @($Event.issues) -Config $Config -Target $repairTarget `
                 -RepairTarget (Get-QueueDecisionField $Decision 'repair_target') -RepairFile (Get-QueueDecisionField $Decision 'repair_file')
             $outcome = "repair $($repair.Repository)#$($repair.Number) ($($repair.State))"
         }
@@ -817,11 +827,14 @@ function Invoke-QueueParallelHost {
                         # state, holds, waits for an account, pins), when the frontier changes and every 10
                         # minutes, and keep it in watcher.json for `Supervise-AgentQueue.ps1 status`.
                         # Nothing is claimed to find out: the diagnosis only reads.
-                        $diag = @(Get-QueueReadyDiagnosis -Rows $rows -Busy $running -Holds $holds -LocalOnly $localOnly -Deferred $deferred -RunnerAgent $Agent `
+                        $diag = @(Get-QueueReadyDiagnosis -Rows $rows -Busy $running -Holds $holds -LocalOnly $localOnly -Deferred $deferred -RunnerAgent $Agent -Repository $Repository `
                                 -DescribeIssue { param($i) Get-QueueIssue -Repository $Repository -Number $i })
                         $cool = @(Get-QueueCooldownLines -StateRoot $stateRoot)
                         foreach ($line in @(Format-QueueIdleReport -Diagnosis $diag -Running $running.Count -Parallel $Parallel -Cooldowns $cool -State 'running, nothing eligible')) { Write-Host $line }
-                        $idleReport = [ordered]@{ at = (Get-Date).ToString('o'); ready = $readyCount; eligible = @($diag | Where-Object { $_.eligible }).Count; issues = @($diag | Where-Object { -not $_.eligible }); cooldowns = $cool }
+                        $notAdmissible = @($diag | Where-Object { -not $_.admissible }).Count
+                        $idleReport = [ordered]@{ at = (Get-Date).ToString('o'); ready = $readyCount; eligible = @($diag | Where-Object { $_.eligible }).Count; not_admissible = $notAdmissible
+                            issues = @($diag | Where-Object { -not $_.eligible }); cooldowns = $cool
+                            note = $(if ($notAdmissible -and $notAdmissible -eq $readyCount) { 'every ready issue is not admissible: owner action needed (see each issue)' } else { '' }) }
                         $nextIdleHint = (Get-Date).AddMinutes(10)
                     }
                     $nextPick = (Get-Date).AddSeconds($PollSeconds)

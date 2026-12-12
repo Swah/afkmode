@@ -561,8 +561,10 @@ function Get-QueueExperimentTargetProblem {
 }
 
 function Get-QueueAdmissionProblem {
-    <# '' when the queue may claim this issue, else why not (metadata or a human-validation hold).
-       Shared by the watcher, the parallel host, the Antigravity batch and the orchestrator. #>
+    <# '' when the queue may claim this issue, else why not (metadata, a human-validation hold, or, for a
+       bound queue given -Config, a target_branch it does not publish to: Get-QueueTargetBranchProblem).
+       Shared by the watcher, the parallel host, the Antigravity batch and the orchestrator, so every claim
+       path and every diagnosis gives the same reason. #>
     param([AllowEmptyString()][string]$Body, [string[]]$Labels = @(), $Config = $null)
     if ($Labels -contains $script:QueueValidationLabel) { return "it is a finished experiment waiting for the owner ($script:QueueValidationLabel); the owner merges or closes it, the queue never claims it again" }
     $schema = Get-MetadataValue -Body $Body -Name 'queue_schema'
@@ -571,6 +573,10 @@ function Get-QueueAdmissionProblem {
         if ($schema -ne '2') { return 'requires_human_test_after: true needs queue_schema: 2, so that a watcher older than the human-validation host cannot claim and close it' }
         $target = Get-QueueExperimentTargetProblem -Body $Body -Config $Config
         if ($target) { return $target }
+    }
+    if ($null -ne $Config) {
+        $branch = Get-QueueTargetBranchProblem -Config $Config -Target (Get-MetadataValue -Body $Body -Name 'target_branch') -Body $Body
+        if ($branch) { return $branch }
     }
     return ''
 }
@@ -901,7 +907,9 @@ function Select-QueueIssueByPriority {
 }
 
 function Get-NextQueueIssue {
-    <# The next claimable issue, or $null. Every filter is silent except an untrusted author. #>
+    <# The next claimable issue, or $null. An untrusted author and an admission problem (metadata, a
+       target branch this queue does not publish to) are reported; labels, title, pins and open
+       dependencies are silent. #>
     param(
         [Parameter(Mandatory)][string]$Repository,
         [Parameter(Mandatory)]$Config,
@@ -922,10 +930,6 @@ function Get-NextQueueIssue {
         $problem = Get-QueueAdmissionProblem -Body ([string]$issue.body) -Labels $labels -Config $Config
         if ($problem) {
             Write-Warning ("Skipping ready issue #{0}: {1}." -f $issue.number, $problem)
-            continue
-        }
-        if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target (Get-MetadataValue -Body $issue.body -Name 'target_branch') -Body ([string]$issue.body))) {
-            Write-Warning ("Skipping ready issue #{0}: target_branch must be {1} for this queue (or, for a visual experiment, a branch of its own)." -f $issue.number, (Get-QueueBoundBranch -Config $Config))
             continue
         }
         $affinity = Get-QueueTaskAgent -Body $issue.body

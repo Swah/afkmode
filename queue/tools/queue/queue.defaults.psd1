@@ -20,6 +20,11 @@
     # that is checked out when the watcher starts.
     DefaultBranch  = ''
 
+    # A bound queue (Repository set) only: exact branch names that ordinary tasks may also target besides
+    # DefaultBranch. They publish there and close like any task; a visual experiment needs no entry for its own
+    # branch. No wildcards; the queue's own namespaces and HEAD are refused. README.md, "Target branches".
+    AllowedTargetBranches = @()
+
     # Agent accounts, in fallback order. Selection ranks the accounts that are not cooling down by how
     # much unspent capacity is about to be forfeited, so several subscriptions share the queue; config
     # order only breaks ties. None by default: list them in the profile (queue.Accounts).

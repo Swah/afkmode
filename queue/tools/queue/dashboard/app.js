@@ -99,10 +99,10 @@
     }
     if (p.error) info.push(el('div', { class: 'note', text: p.error }));
     if (p.queue) {
-      info.push(el('div', { text: `Queue as of ${when(p.queue.at)}: ${p.queue.ready} ready, ${p.queue.eligible} eligible${p.queue.note ? ` (${p.queue.note})` : ''}` }));
+      info.push(el('div', { text: `Queue as of ${when(p.queue.at)}: ${p.queue.ready} ready, ${p.queue.eligible} eligible${p.queue.notAdmissible ? `, ${p.queue.notAdmissible} not admissible (owner action)` : ''}${p.queue.note ? ` (${p.queue.note})` : ''}` }));
       if (p.queue.issues.length) info.push(el('ul', null, p.queue.issues.map((q) => el('li', null,
         el('a', { href: issueUrl(p.repository, q.issue), target: '_blank', rel: 'noopener noreferrer', text: `#${q.issue}` }),
-        ` ${q.title} · ${q.why.join('; ')}`))));
+        ` ${q.title} · ${q.admissible ? '' : 'NOT ADMISSIBLE · '}${q.why.join('; ')}`))));
       if (p.queue.cooldowns.length) info.push(el('div', { class: 'muted', text: `Cooling down: ${p.queue.cooldowns.join('; ')}` }));
     } else if (w && w.alive) info.push(el('div', { class: 'muted', text: 'Queued tasks: not available (the watcher records ready issues only while it is idle).' }));
     for (const x of [...p.waits, ...p.holds]) {

@@ -105,15 +105,17 @@ function Invoke-Ready {
             if (-not ([string]$i.title).StartsWith([string]$config.TitlePrefix)) { continue }
             if ($trusted -notcontains [string]$i.author.login) { continue }
             $labels = @(Get-LabelNames -Issue $i)
-            if (Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $config) { continue }
+            if ($labels -contains $script:QueueValidationLabel) { continue }
             if (@($labels | Where-Object { $script:QueueBlockedLabels -contains $_ }).Count) { continue }
+            # Listed with its reason (a schema, unsafe experiment metadata, a target branch this queue does not publish to), never claimed.
+            $problem = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $config
             $deps = @(Get-QueueDependencies -Body $body)
             $rows += [pscustomobject]@{
                 n = [int]$i.number; title = ([string]$i.title).Replace([string]$config.TitlePrefix, '').Trim()
                 state = $(if ($labels -contains 'agent:running') { 'running' } else { 'ready' })
                 priority = (Get-QueuePriority -Body $body); difficulty = (Get-QueueDifficulty -Body $body)
                 agent = (Get-QueueTaskAgent -Body $body); run_tests = (Test-QueueFlag -Body $body -Name 'run_tests' -Default $false)
-                open_deps = @($deps | Where-Object { $open.ContainsKey($_) }); unblocks = 0
+                open_deps = @($deps | Where-Object { $open.ContainsKey($_) }); unblocks = 0; problem = $problem
             }
         }
     }
@@ -121,7 +123,7 @@ function Invoke-Ready {
     foreach ($r in $rows) { $byNumber[$r.n] = $r }
     foreach ($r in $rows) { foreach ($d in $r.open_deps) { if ($byNumber.ContainsKey($d)) { $byNumber[$d].unblocks++ } } }
     foreach ($r in @($rows | Sort-Object @{ e = { $_.state -ne 'ready' -or $_.open_deps.Count -gt 0 } }, priority, n)) {
-        Out-Line ([ordered]@{ n = $r.n; state = $r.state; eligible = ($r.state -eq 'ready' -and $r.open_deps.Count -eq 0)
+        Out-Line ([ordered]@{ n = $r.n; state = $r.state; eligible = ($r.state -eq 'ready' -and $r.open_deps.Count -eq 0 -and -not $r.problem); not_admissible = [string]$r.problem
                 priority = $r.priority; difficulty = $r.difficulty; agent = $r.agent; unblocks = $r.unblocks
                 open_deps = $r.open_deps; run_tests = $r.run_tests; title = $r.title })
     }
@@ -398,6 +400,9 @@ function Invoke-Publish {
     $wt = Get-Worktree $Issue
     $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
     $target = Get-TargetBranch -Body ([string]$issueObj.body)
+    # The publication fence (AgentQueue.Binding.ps1): nothing is committed or pushed to a branch this queue does not publish to.
+    $fence = Get-QueuePublishTargetProblem -Config $config -Target $target -Body ([string]$issueObj.body)
+    if ($fence) { throw "#$Issue cannot be published to '$target': $fence." }
     $result = Read-QueueJson -Path (Join-Path $wt '.agent-run\result.json')
     if ($null -eq $result -or [string]$result.status -ne 'completed') { throw "#$Issue has no completed worker result to publish." }
     if ((Invoke-QueueGit -RepoRoot $wt -Arguments @('grep', '-l', '-e', '^<<<<<<< ', '-e', '^>>>>>>> ', '--', '.', ':!*.md')).ExitCode -eq 0) { throw "#$Issue still has conflict markers." }

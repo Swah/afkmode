@@ -21,7 +21,10 @@ $ErrorActionPreference = 'Stop'
 foreach ($modulePath in @(Get-QueueModulePaths -Profile 'publication')) { . $modulePath }
 $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 # The account comes from this script's checkout; the recovery checkout may be older than the setting.
-$queueRepository = Connect-QueueBoundGitHub -Config (Get-QueueConfig) -GitHubUser $GitHubUser -RepoRoot $RepoRoot -Write -Git
+# The binding and the branch allowlist come from there too, never from the recovery checkout, which holds the
+# task's own commit (and so whatever it changed in the settings).
+$bindingConfig = Get-QueueConfig
+$queueRepository = Connect-QueueBoundGitHub -Config $bindingConfig -GitHubUser $GitHubUser -RepoRoot $RepoRoot -Write -Git
 try {   # until the end of the script
 $lockPath = Join-Path (Get-QueueRunRoot $RepoRoot) 'queue-host.lock'
 $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
@@ -44,6 +47,11 @@ try {
         if ($problem) { throw "#$issueFor is an experiment and cannot be published: $problem." }
         if ($Branch -cne $declared) { throw "#$issueFor is an experiment for '$declared'; refusing to publish it to '$Branch'." }
     }
+    # The publication fence (AgentQueue.Binding.ps1): the issue's own target, on a branch this queue publishes to
+    # (the bound branch, an AllowedTargetBranches entry or an experiment's own branch).
+    $fence = if ($null -ne $issue) { Get-QueuePublishTargetProblem -Config $bindingConfig -Target $Branch -Body ([string]$issue.body) }
+        else { Get-QueueTargetBranchProblem -Config $bindingConfig -Target $Branch }
+    if ($fence) { throw "Refusing to publish $RecoveryBranch to '$Branch': $fence." }
     $run = 'publication-resume-' + [guid]::NewGuid().ToString('N')
     $logs = Join-Path $RepoRoot ".agent-scratch/$run"
     $null = New-Item -ItemType Directory -Path $logs
