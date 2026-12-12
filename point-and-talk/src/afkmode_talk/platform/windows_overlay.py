@@ -1,5 +1,8 @@
 """Small on-screen status indicator for a session: Starting -> REC m:ss -> Transcribing NN% -> Ready.
 
+While recording it also shows the microphone being recorded on a second line (`overlay_mic`, on by default), read
+from session.json, so a wrong or silent input is visible before the take is lost.
+
 It runs as its own background process (so it never slows the recorder), follows the session's status.json,
 never takes focus, lets clicks pass through to the game, and asks Windows to exclude it from screen capture
 (SetWindowDisplayAffinity WDA_EXCLUDEFROMCAPTURE, Windows 10 2004+), so it does not appear in the recording.
@@ -27,6 +30,22 @@ STYLES = {   # state: (background, text)
     "interrupted": ("#9B2C2C", "✕  Recording interrupted"),
 }
 LINGER = {"done": 4.0, "warning": 10.0, "failed": 10.0, "interrupted": 10.0, "recorded": 3.0}
+MIC_STATES = ("recording", "stopping")
+MIC_CHARS = 40   # the mic line is clipped to the badge's fixed width; keep the start of the name readable
+
+
+def mic_text(mic: str | None, limit: int = MIC_CHARS) -> str:
+    """Second badge line: the input being recorded, shortened with an ellipsis when it is long."""
+    name = (mic or "").strip() or "first microphone"
+    if len(name) > limit:
+        name = name[: limit - 1].rstrip() + "…"
+    return f"Mic: {name}"
+
+
+def recorded_mic(session: Path) -> str | None:
+    """The DirectShow input the recorder opened, as written to session.json before recording starts."""
+    meta = sessions.read_json(session / "session.json", {})
+    return ((meta.get("recording") or {}).get("settings") or {}).get("mic_device")
 
 
 def _apply_window_styles(root) -> int:
@@ -71,17 +90,22 @@ def run(session: Path, position: str = "top-right") -> int:
     # Fixed width: a badge that resizes makes Tk re-apply its own stored position and jump to (0, 0).
     label = tk.Label(root, text=STYLES["starting"][1], fg="white", bg=STYLES["starting"][0],
                      font=("Segoe UI Semibold", 13), padx=14, pady=6, width=26, anchor="w")
-    label.pack()
+    label.pack(fill="x")
+    show_mic = bool(cfg.get("overlay_mic", True))
+    mic_label = tk.Label(root, text="", fg="white", bg=STYLES["starting"][0], font=("Segoe UI", 10),
+                         padx=14, pady=3, anchor="w")
     root.update_idletasks()
     hwnd = _apply_window_styles(root)
 
-    state_seen = {"final_at": None, "last_check": 0.0}
+    state_seen = {"final_at": None, "last_check": 0.0, "mic": None, "mic_loaded": False, "mic_shown": False}
 
     def place():
         # Tk's own `wm geometry` does not move this click-through, no-activate window after the first
         # placement, so position it (and keep it topmost, without activating it) through Win32 directly.
         root.update_idletasks()
         w, h = label.winfo_reqwidth(), label.winfo_reqheight()   # the root's size lags a text change
+        if state_seen["mic_shown"]:
+            h += mic_label.winfo_reqheight()   # width stays the main line's: the mic line is clipped, never wider
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         x = 16 if "left" in position else sw - w - 16
         y = 16 if "top" in position else sh - h - 64
@@ -113,6 +137,18 @@ def run(session: Path, position: str = "top-right") -> int:
             p = st.get("progress")
             text = text.format(pct=f"{int(p * 100)}%" if p else "")
         label.configure(text=text, bg=bg)
+        want_mic = show_mic and key in MIC_STATES
+        if want_mic and not state_seen["mic_loaded"]:
+            state_seen["mic"] = recorded_mic(session)
+            state_seen["mic_loaded"] = True
+        if want_mic:
+            mic_label.configure(text=mic_text(state_seen["mic"]), bg=bg)
+        if want_mic != state_seen["mic_shown"]:
+            state_seen["mic_shown"] = want_mic
+            if want_mic:
+                mic_label.pack(fill="x")
+            else:
+                mic_label.pack_forget()
         place()
         if key != state_seen.get("key"):
             state_seen["key"], state_seen["changed_at"] = key, now
