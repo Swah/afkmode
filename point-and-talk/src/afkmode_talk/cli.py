@@ -82,6 +82,24 @@ def toggle(cfg, project=None, build=None, note=None, press_sound=True) -> str:
     return "started"
 
 
+def pause_toggle(cfg) -> str:
+    """Pause the running recording or resume a paused one (the pause hotkey runs this). Does nothing when idle."""
+    result = recorder.pause_toggle(cfg)
+    messages = {"paused": "Paused: nothing is recorded until you resume (same hotkey or `afkmode talk pause`).",
+                "resumed": "Resumed recording.",
+                "idle": "No recording is running; nothing to pause.",
+                "busy": "The recording is starting, stopping, or still pausing or resuming; press ignored.",
+                "ended": "The recording ended instead; see `afkmode talk status`."}
+    if result == "busy":
+        notify.sound("busy", cfg.get("sounds", True))
+    print(messages[result])
+    return result
+
+
+def cmd_pause(cfg, a):
+    pause_toggle(cfg)
+
+
 def cmd_start(cfg, a):
     notify.sound("press", cfg.get("sounds", True))
     session = recorder.start(cfg, project=a.project, build=a.build, note=a.note)
@@ -349,8 +367,14 @@ def cmd_hotkeys(cfg, a):
         print("Hotkey listener is running." if running else "Hotkey listener is not running.")
         return 0 if running else 1
     if a.list:
-        for key, project in cfgmod.hotkey_bindings(cfg, a.hotkey):
+        pairs = cfgmod.hotkey_bindings(cfg, a.hotkey)
+        for key, project in pairs:
             print(f"{key}\t{project or cfg.get('default_project') or '(no project)'}")
+        pause_key, conflict = cfgmod.pause_binding(cfg, pairs)
+        if pause_key:
+            print(f"{pause_key}\tpause/resume")
+        if conflict:
+            print(f"warning: {conflict}", file=sys.stderr)
         return 0
     return hotkeys.run(a.hotkey)
 
@@ -399,6 +423,8 @@ def add_commands(sub) -> None:
         if name != "stop":
             rec_opts(sp)
         sp.set_defaults(fn=fn)
+    sub.add_parser("pause", help="pause the running recording, or resume it (the pause hotkey runs this)"
+                   ).set_defaults(fn=cmd_pause)
 
     sp = sub.add_parser("status", help="running recording and latest session state")
     sp.add_argument("session", nargs="?", default="latest")

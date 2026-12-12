@@ -3,7 +3,8 @@
 Recording (Windows only; skipped quietly elsewhere): the recorder host makes itself per-monitor DPI aware, works
 out the captured area's top-left on the virtual desktop (`capture_geometry`) and runs a `Logger` thread that polls
 GetCursorPos / GetAsyncKeyState at about 60 Hz. It writes a `mouse.csv` row only when the position or the buttons
-change, so an idle mouse costs nothing, and flushes every second, so a crash keeps what was logged.
+change, so an idle mouse costs nothing, and flushes every second, so a crash keeps what was logged. While the
+recording is paused the logger stops polling altogether, so no position or click from a pause is ever read.
 
 mouse.csv: `t,x,y,buttons`. `t` is seconds since the host's ffmpeg t0 (wall clock). ffmpeg writes wallclock - t0
 as its timestamps (-copyts -output_ts_offset -t0), but the file timeline that transcript.md and `afkmode talk frames` use
@@ -180,6 +181,9 @@ class Logger:
         self.polls = 0
         self.error: str | None = None
         self._stop = threading.Event()
+        self._active = threading.Event()
+        self._active.set()
+        self._sampling = threading.Lock()
         self._thread: threading.Thread | None = None
 
     def start(self) -> bool:
@@ -203,17 +207,22 @@ class Logger:
         next_poll = last_flush = time.perf_counter()
         try:
             while not self._stop.is_set():
-                if user32.GetCursorPos(ctypes.byref(pt)):    # fails on the secure desktop (UAC, lock screen)
-                    self.polls += 1
-                    buttons = 0
-                    for vk, bit in _VK:
-                        if user32.GetAsyncKeyState(vk) < 0:  # high bit: held now
-                            buttons |= bit
-                    sample = (pt.x - ox, pt.y - oy, buttons)
-                    if sample != last:
-                        self._fh.write(f"{time.time() - self.t0:.3f},{sample[0]},{sample[1]},{buttons}\n")
-                        self.rows += 1
-                        last = sample
+                if not self._active.is_set():                # paused: read nothing until resumed
+                    self._active.wait(0.25)
+                    last, next_poll = None, time.perf_counter()  # log the position again on resume
+                    continue
+                with self._sampling:
+                    if self._active.is_set() and user32.GetCursorPos(ctypes.byref(pt)):  # fails on the secure desktop
+                        self.polls += 1
+                        buttons = 0
+                        for vk, bit in _VK:
+                            if user32.GetAsyncKeyState(vk) < 0:  # high bit: held now
+                                buttons |= bit
+                        sample = (pt.x - ox, pt.y - oy, buttons)
+                        if sample != last:
+                            self._fh.write(f"{time.time() - self.t0:.3f},{sample[0]},{sample[1]},{buttons}\n")
+                            self.rows += 1
+                            last = sample
                 now = time.perf_counter()
                 if now - last_flush >= 1.0:
                     self._fh.flush()
@@ -231,6 +240,19 @@ class Logger:
                 self._fh.flush()
             except Exception:
                 pass
+
+    def pause(self) -> None:
+        """Stop sampling; returns once no sample is being taken, so nothing after this call is logged."""
+        self._active.clear()
+        with self._sampling:
+            pass
+        try:
+            self._fh.flush()
+        except Exception:
+            pass
+
+    def resume(self) -> None:
+        self._active.set()
 
     def stop(self) -> dict:
         if self._thread:

@@ -1,7 +1,8 @@
 """Hotkey text parsing and the press handler. The listener itself (Windows RegisterHotKey) is a platform backend.
 
 A resident listener stays loaded, ticks the instant a key is pressed and runs one toggle at a time: a press while
-a start or stop is still in progress gets a short "busy" blip and is ignored.
+a start or stop is still in progress gets a short "busy" blip and is ignored. The pause hotkey goes through the same
+queue of one: it pauses or resumes the running recording, and does nothing when nothing is recording.
 """
 
 from __future__ import annotations
@@ -45,6 +46,10 @@ def bindings(cfg: dict, main_hotkey: str | None = None) -> list[tuple[str, str |
     return cfgmod.hotkey_bindings(cfg, main_hotkey)
 
 
+def pause_binding(cfg: dict, recording: list[tuple[str, str | None]]) -> tuple[str | None, str | None]:
+    return cfgmod.pause_binding(cfg, recording)
+
+
 def log(cfg: dict, text: str) -> None:
     try:
         root = Path(cfg["sessions_dir"])
@@ -73,7 +78,16 @@ class Toggler:
         backend.notify.sound("press", sounds)  # instant feedback, before any disk or process work
         threading.Thread(target=self._run, args=(cfg, project), daemon=True).start()
 
-    def _run(self, cfg: dict, project: str | None) -> None:
+    def pause(self) -> None:
+        """Pause or resume the running recording. The host beeps once it has paused or resumed."""
+        cfg = self._reload()
+        if not self.lock.acquire(blocking=False):
+            plat.get_backend().notify.sound("busy", cfg.get("sounds", True))
+            log(cfg, "pause hotkey: ignored, a start, stop, pause or resume is still running")
+            return
+        threading.Thread(target=self._run, args=(cfg, None, True), daemon=True).start()
+
+    def _run(self, cfg: dict, project: str | None, pause: bool = False) -> None:
         from . import cli                    # deferred: keeps listener start-up light
         backend = plat.get_backend()
         try:
@@ -81,10 +95,13 @@ class Toggler:
             root.mkdir(parents=True, exist_ok=True)
             with open(root / "point-and-talk.log", "a", encoding="utf-8", buffering=1) as fh, \
                     contextlib.redirect_stdout(fh), contextlib.redirect_stderr(fh):
-                print(f"--- {datetime.now().isoformat(timespec='seconds')} hotkey toggle"
-                      + (f" --project {project}" if project else ""))
+                print(f"--- {datetime.now().isoformat(timespec='seconds')} hotkey "
+                      + ("pause" if pause else "toggle") + (f" --project {project}" if project else ""))
                 try:
-                    cli.toggle(cfgmod.load(project) if project else cfg, project=project, press_sound=False)
+                    if pause:
+                        cli.pause_toggle(cfg)
+                    else:
+                        cli.toggle(cfgmod.load(project) if project else cfg, project=project, press_sound=False)
                 except Exception as exc:
                     traceback.print_exc()
                     backend.notify.sound("error", cfg.get("sounds", True))

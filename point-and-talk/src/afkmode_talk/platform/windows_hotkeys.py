@@ -105,14 +105,28 @@ class WindowsHotkeys(Hotkeys):
                 registered[i] = (key, project)
             else:
                 failed.append(f"{key} ({project or 'default project'}): Windows error {ctypes.get_last_error()}")
-        summary = ", ".join(f"{key} -> {project or 'default'}" for key, project in registered.values())
+        # The pause hotkey: one more id, never one of the recording keys (MOD_NOREPEAT: holding it toggles once).
+        pause_key, conflict = hk.pause_binding(cfg, pairs)
+        pause_id = len(pairs) + 1
+        if pause_key:
+            mods, vk = hk.parse_hotkey(pause_key)
+            if not u.RegisterHotKey(None, pause_id, mods | MOD_NOREPEAT, vk):
+                failed.append(f"{pause_key} (pause/resume): Windows error {ctypes.get_last_error()}")
+                pause_key = None
+        summary = ", ".join([f"{key} -> {project or 'default'}" for key, project in registered.values()]
+                            + ([f"{pause_key} -> pause/resume"] if pause_key else []))
         hk.log(cfg, f"hotkey listener started: {summary or 'no hotkeys'}")
+        problems = []
         if failed:
-            text = "These hotkeys are taken by another program:\n" + "\n".join(failed)
+            problems.append("These hotkeys are taken by another program:\n" + "\n".join(failed))
+        if conflict:
+            problems.append(conflict)
+        if problems:
+            text = "\n\n".join(problems)
             hk.log(cfg, "hotkey listener: " + text.replace("\n", "; "))
             self._notify.sound("error", cfg.get("sounds", True))
             self._notify.message("Point and Talk hotkeys", text, error=True)
-        if not registered:
+        if not registered and not pause_key:
             return 1
 
         toggler = hk.Toggler()
@@ -126,9 +140,13 @@ class WindowsHotkeys(Hotkeys):
                 while u.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
                     if msg.message == WM_HOTKEY and msg.wParam in registered:
                         toggler.press(registered[msg.wParam][1])
+                    elif msg.message == WM_HOTKEY and pause_key and msg.wParam == pause_id:
+                        toggler.pause()
         finally:
             for i in registered:
                 u.UnregisterHotKey(None, i)
+            if pause_key:
+                u.UnregisterHotKey(None, pause_id)
             hk.log(cfg, "hotkey listener stopped")
             k.CloseHandle(quit_event)
             k.CloseHandle(mutex)

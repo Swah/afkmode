@@ -27,16 +27,17 @@ afkmode talk doctor
 afkmode talk setup     # creates Start-menu entries and starts the hotkey listener at sign-in
 ```
 
-Use `--dry-run` to preview and `--remove` to undo. Rerun `setup` after changing hotkeys or projects.
+Use `--dry-run` to preview and `--remove` to undo. Rerun `setup` after changing hotkeys or projects, and after updating afkmode, so the running listener picks up new hotkeys such as the pause hotkey.
 
 To enable the agent review, link the skills into your agent's skills folder (for example `~/.claude/skills/`): `afkmode talk skill-path` prints where `point-and-talk-review` is, and the `point-and-talk/skills/point-and-talk-triage` folder of the afkmode repository is the triage skill.
 
 ## 🎬 Daily use
 
-Press your hotkey to start, talk while you point, press it again to stop. Or use the command line:
+Press your hotkey to start, talk while you point, press it again to stop. Need to break off for a conversation? Press **Ctrl+Shift+Alt+S** to pause: nothing is captured (screen, microphone, cursor, game events) until you press it again, and the badge shows `PAUSED`. Stopping while paused works too. You get one recording without the paused part. Or use the command line:
 
 ```
 afkmode talk start [--project NAME]    # start recording
+afkmode talk pause                     # pause the running recording, or resume it
 afkmode talk stop                      # stop (transcribes if auto_process is on)
 afkmode talk list                      # sessions, newest first
 afkmode talk review [SESSION]          # open the agent review
@@ -58,6 +59,7 @@ talk:
   general_hotkey: Ctrl+Alt+Shift+G   # records with no project, never opens a review (default: none)
   hotkeys:
     my-game: Ctrl+Alt+Shift+M
+  pause_hotkey: Ctrl+Shift+Alt+S     # pauses and resumes whatever is recording (default; null = none)
   audio:
     mic_device: null                 # null = first microphone; `afkmode talk devices` lists them
   capture:
@@ -125,10 +127,21 @@ The triage skill installs the same way. Link or copy the `point-and-talk/skills/
 
 ```
 afkmode talk start [--project NAME]    # or press the hotkey
+afkmode talk pause                     # pause, or resume; or press talk.pause_hotkey
 afkmode talk stop
 afkmode talk list                      # sessions, newest first
 afkmode talk review [SESSION]          # open the agent review
 ```
+
+### Pause and resume
+
+`talk.pause_hotkey` (default **Ctrl+Shift+Alt+S**) or `afkmode talk pause` pauses the running recording, whatever its project, and the same key resumes it. A press when nothing is recording does nothing. Holding the key toggles once. A press while a recording is starting, stopping, or still pausing or resuming gets the short "busy" blip and is ignored. The recording hotkey, `afkmode talk stop` or the Start-menu toggle stop a paused recording normally. It is joined, transcribed and reviewed once, like any other.
+
+Pausing is a real pause, not a mute. FFmpeg finishes its file and the cursor logger stops polling, so nothing from the pause is captured or written, not even to a temporary file. Resuming records a new segment with the same monitor, microphones and encoder. When the recording stops, the segments are joined into one `recording.mkv` without the paused time, and the usual files follow: `transcript.md`, frames and clips, `mouse.csv` and `events.jsonl`, all on that joined timeline. Game events from a pause are dropped. A fraction of a second after each pause press (FFmpeg's last frames) may still be in the recording. The badge shows `PAUSED` with the time recorded so far, in its own colour, and says on its second line that nothing is recording. Two tones sound on pause (falling) and on resume (rising).
+
+`session.json` → `recording.pauses` lists when each pause started and ended. `recording.active_intervals` maps each recorded wall-clock span to the recording's clock: `{start_unix, end_unix, offset_s}`, where `offset_s` is the clock at `start_unix` (subtract `timeline.file_start` for the file timeline). If the join fails, or the recorder dies mid-session, the segments stay in the session's `segments/` folder and `afkmode talk process` joins them first.
+
+The pause hotkey never takes a recording hotkey's key: if they are the same, the listener reports the conflict and leaves pause unbound. `afkmode talk hotkeys --list` shows it. Rerun `afkmode talk setup` after changing it, so the listener restarts with the new key.
 
 ### File an issue with evidence
 
@@ -154,9 +167,9 @@ Review the inventory. Create an empty issue titled `Point and Talk evidence migr
 
 Use a new dry run to verify the result. Open representative issues and comments as an authorized viewer to verify inline media. Resolve directory links and other manual references, including tracked reports, draft packets, wikis, discussions, cross-repository links and commit-pinned URLs. Approve cleanup separately only after the inventory is clear and access is verified. Branch deletion can leave historical objects in GitHub storage. The migration command leaves the branch and history intact.
 
-Other commands mirror what the review needs: `status`, `process`, `import` (a video from any screen recorder), `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `glitches`, `clip`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
+Other commands mirror what the review needs: `status`, `pause`, `process`, `import` (a video from any screen recorder), `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `glitches`, `clip`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
 
-A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata), `mouse.csv` and, when configured, `events.jsonl` and `artifacts/`. Times everywhere are seconds on the recording file's timeline.
+A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata), `mouse.csv` and, when configured, `events.jsonl` and `artifacts/`. Times everywhere are seconds on the recording file's timeline, which leaves out paused time.
 
 ### Configuration
 
@@ -174,6 +187,7 @@ talk:
   hotkeys:                                # one hotkey per project
     my-game: Ctrl+Alt+Shift+M
     other-app: Ctrl+Alt+Shift+O
+  pause_hotkey: Ctrl+Shift+Alt+S          # pause/resume the running recording; null = none
   audio:
     mic_device: null                      # `afkmode talk devices` lists the names; null = first microphone
     system_device: null                   # optional loopback device, recorded as audio track 2
@@ -235,9 +249,9 @@ plugins:
   - {entry: ".afkmode/talk_plugin.py:make", group: talk}
 ```
 
-`context` is a dict with `session_id`, `session_dir`, `project` (name), `project_root`, `config` (the talk settings), `started_at_unix` and, at the end, `ended_at_unix`. A failing plugin never fails a recording; its error is stored in `session.json` under `plugin_errors`.
+`context` is a dict with `session_id`, `session_dir`, `project` (name), `project_root`, `config` (the talk settings), `started_at_unix` and, at the end, `ended_at_unix` and `active_intervals_unix` (the `[start, end]` spans actually recorded; pauses are the gaps). Files that `session_end` returns are copied as they are, so a plugin that collects logs should leave out lines from those gaps itself. A failing plugin never fails a recording; its error is stored in `session.json` under `plugin_errors`.
 
-**Game events.** The recorder stores the recording's start and end wall-clock times. When it ends, the events from `talk.events.file` (a JSON-lines file; `{project_root}` is allowed) and from any plugin's `collect_events` are filtered to that window and written to `events.jsonl` in the session folder. Each event needs a timestamp in `t` (also accepted: `time`, `timestamp`, `ts`): unix seconds, or ISO 8601 (a time without a zone is local time). Each kept line gains `offset_s` (seconds since the recording started) and `video_s` (the same moment on the video's timeline, which is what transcript times and `frames` use), so an event lines up with a frame.
+**Game events.** The recorder stores the recording's start and end wall-clock times. When it ends, the events from `talk.events.file` (a JSON-lines file; `{project_root}` is allowed) and from any plugin's `collect_events` are filtered to that window and written to `events.jsonl` in the session folder. Each event needs a timestamp in `t` (also accepted: `time`, `timestamp`, `ts`): unix seconds, or ISO 8601 (a time without a zone is local time). Each kept line gains `offset_s` (seconds since the recording started) and `video_s` (the same moment on the video's timeline, which is what transcript times and `frames` use), so an event lines up with a frame. Events from a pause are dropped, and both times leave out paused time.
 
 **Review adapter.** `talk.review.adapter` points at a file of project-specific instructions (where reports and evidence go, code areas and documents to read first, issue conventions). The review prompt tells the agent to read it first.
 

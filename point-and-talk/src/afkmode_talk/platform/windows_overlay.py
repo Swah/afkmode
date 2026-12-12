@@ -1,5 +1,8 @@
 """Small on-screen status indicator for a session: Starting -> REC m:ss -> Transcribing NN% -> Ready.
 
+While a recording is paused it shows PAUSED in its own colour, with the time recorded so far frozen and, on the
+second line, that nothing is being recorded and which hotkey resumes.
+
 While recording it also shows the microphone being recorded on a second line (`overlay_mic`, on by default), read
 from session.json, so a wrong or silent input is visible before the take is lost.
 
@@ -21,6 +24,9 @@ from .. import sessions
 STYLES = {   # state: (background, text)
     "starting": ("#B7791F", "●  Starting…"),
     "recording": ("#C53030", "●  REC {clock}"),
+    "pausing": ("#2C5282", "❚❚  Pausing…"),
+    "paused": ("#2C5282", "❚❚  PAUSED {clock}"),
+    "resuming": ("#B7791F", "●  Resuming…"),
     "stopping": ("#4A5568", "■  Stopping…"),
     "recorded": ("#4A5568", "■  Stopped"),
     "transcribing": ("#2B6CB0", "✎  Transcribing… {pct}"),
@@ -31,6 +37,7 @@ STYLES = {   # state: (background, text)
 }
 LINGER = {"done": 4.0, "warning": 10.0, "failed": 10.0, "interrupted": 10.0, "recorded": 3.0}
 MIC_STATES = ("recording", "stopping")
+LIVE_STATES = ("starting", "recording", "pausing", "paused", "resuming", "stopping")
 MIC_CHARS = 40   # the mic line is clipped to the badge's fixed width; keep the start of the name readable
 
 
@@ -40,6 +47,21 @@ def mic_text(mic: str | None, limit: int = MIC_CHARS) -> str:
     if len(name) > limit:
         name = name[: limit - 1].rstrip() + "…"
     return f"Mic: {name}"
+
+
+def paused_text(resume_hotkey: str | None) -> str:
+    """Second badge line while paused: the recording is not capturing anything, and how to resume it."""
+    how = resume_hotkey or "afkmode talk pause"
+    return f"Not recording · resume: {how}"
+
+
+def clock(status: dict, now: float) -> str:
+    """Time recorded so far: the active time before the last pause plus the current stretch while recording."""
+    secs = float(status.get("active_s") or 0.0)
+    if status.get("state") == "recording":
+        secs += now - (_since(status.get("history"), "recording") or now)
+    secs = int(secs)
+    return f"{secs // 60}:{secs % 60:02d}"
 
 
 def recorded_mic(session: Path) -> str | None:
@@ -119,7 +141,7 @@ def run(session: Path, position: str = "top-right") -> int:
         st = sessions.status(session)
         state = st.get("state") or "starting"
         now = time.time()
-        if state in ("starting", "recording", "stopping") and now - state_seen["last_check"] > 2:
+        if state in LIVE_STATES and now - state_seen["last_check"] > 2:
             state_seen["last_check"] = now
             if not recorder.active(root_dir) and state != "starting":
                 state = sessions.status(session).get("state") or state  # active() marks dead hosts interrupted
@@ -129,19 +151,19 @@ def run(session: Path, position: str = "top-right") -> int:
         if state == "recorded" and cfg.get("auto_process", True):
             key = "recorded"
         bg, text = STYLES.get(key, ("#4A5568", state))
-        if key == "recording":
-            started = _since(st.get("history"), "recording") or now
-            secs = int(now - started)
-            text = text.format(clock=f"{secs // 60}:{secs % 60:02d}")
+        if key in ("recording", "paused"):
+            text = text.format(clock=clock(st, now))
         elif key == "transcribing":
             p = st.get("progress")
             text = text.format(pct=f"{int(p * 100)}%" if p else "")
         label.configure(text=text, bg=bg)
-        want_mic = show_mic and key in MIC_STATES
-        if want_mic and not state_seen["mic_loaded"]:
+        want_mic = (show_mic and key in MIC_STATES) or key == "paused"
+        if want_mic and key != "paused" and not state_seen["mic_loaded"]:
             state_seen["mic"] = recorded_mic(session)
             state_seen["mic_loaded"] = True
-        if want_mic:
+        if key == "paused":
+            mic_label.configure(text=paused_text(cfg.get("pause_hotkey")), bg=bg)
+        elif want_mic:
             mic_label.configure(text=mic_text(state_seen["mic"]), bg=bg)
         if want_mic != state_seen["mic_shown"]:
             state_seen["mic_shown"] = want_mic
@@ -152,7 +174,7 @@ def run(session: Path, position: str = "top-right") -> int:
         place()
         if key != state_seen.get("key"):
             state_seen["key"], state_seen["changed_at"] = key, now
-        stuck = key not in ("recording", "transcribing") and now - state_seen["changed_at"] > 120
+        stuck = key not in ("recording", "paused", "transcribing") and now - state_seen["changed_at"] > 120
         final = key in LINGER and not (key == "recorded" and cfg.get("auto_process", True))
         if stuck:
             root.destroy()

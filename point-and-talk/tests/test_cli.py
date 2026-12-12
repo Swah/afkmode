@@ -66,7 +66,7 @@ def test_hotkeys_list_prints_the_bindings(profile, capsys):
                                       "hotkeys": {"other-app": "Ctrl+Alt+Shift+O"}}})
     assert cli.main(["hotkeys", "--list"]) == 0
     assert capsys.readouterr().out.splitlines() == ["Ctrl+Alt+Shift+R\tmy-game", "Ctrl+Alt+Shift+G\tGeneral",
-                                                    "Ctrl+Alt+Shift+O\tother-app"]
+                                                    "Ctrl+Alt+Shift+O\tother-app", "Ctrl+Shift+Alt+S\tpause/resume"]
 
 
 def test_import_makes_a_session_without_recording_hardware(sessions_dir, tmp_path, profile, monkeypatch):

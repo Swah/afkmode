@@ -107,7 +107,8 @@ def process(session: Path, cfg: dict, force: bool = False, track: int | None = N
     except sessions.SessionBusy:
         raise                      # another process owns the session; its status is not ours to change
     except Exception as exc:
-        if sessions.status(session).get("state") not in ("starting", "recording", "stopping"):
+        from .recorder import LIVE_STATES
+        if sessions.status(session).get("state") not in LIVE_STATES:
             sessions.set_status(session, "failed", error=f"Transcription failed: {type(exc).__name__}: {exc}. "
                                 f"The recording is intact; retry with `afkmode talk process {session.name}`.")
         raise
@@ -118,7 +119,8 @@ def _process(session: Path, cfg: dict, force: bool, track: int | None, overrides
     tcfg = dict(cfg["transcription"])
     tcfg.update({k: v for k, v in (overrides or {}).items() if v is not None})
     st = sessions.status(session)
-    if st.get("state") in ("starting", "recording", "stopping"):
+    from .recorder import LIVE_STATES
+    if st.get("state") in LIVE_STATES:
         raise RuntimeError(f"{session.name} is still recording.")
     if st.get("state") == "done" and (session / "transcript.json").exists() and not force:
         echo(f"{session.name} is already transcribed (use --force to redo it).")
@@ -126,6 +128,10 @@ def _process(session: Path, cfg: dict, force: bool, track: int | None, overrides
 
     with sessions.Lock(session / "process.lock"):
         recording = sessions.recording_file(session)
+        if not recording:                    # a paused recording whose segments were not joined (crash, error)
+            from . import segments
+            if segments.finalize(session):
+                recording = sessions.recording_file(session)
         if not recording:
             raise FileNotFoundError(f"No recording file in {session}")
         meta = sessions.read_json(session / "session.json", {})
