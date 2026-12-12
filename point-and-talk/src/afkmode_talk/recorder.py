@@ -8,6 +8,9 @@ Timestamps: every input uses the wall clock and ffmpeg keeps them (-copyts) minu
 screen and microphone streams share one timeline and their real start offset is preserved in the file.
 The host also logs the cursor (mouse.py) and collects game events (extensions.py) against the same t0, so
 mouse.csv and events.jsonl line up with the recording.
+
+Pause and resume (`pause_toggle`, the pause hotkey) stop ffmpeg and the cursor log, then record a new segment on the
+same settings; stop joins the segments into recording.mkv without the paused time (see segments.py).
 """
 
 from __future__ import annotations
@@ -22,10 +25,13 @@ from pathlib import Path
 
 from . import __version__
 from . import config as cfgmod
-from . import extensions, media, metadata, notify, sessions
+from . import extensions, media, metadata, notify, segments, sessions
 from . import platform as plat
 
 STOP_REQUEST = "stop.request"
+PAUSE_REQUEST = "pause.request"
+# States in which the host process owns the session.
+LIVE_STATES = ("starting", "recording", "pausing", "paused", "resuming", "stopping")
 
 
 def build_ffmpeg_args(cfg: dict, out: Path, t0: float) -> tuple[list[str], dict]:
@@ -40,7 +46,7 @@ def active(root: Path) -> dict | None:
         return data
     # The host died (crash, reboot, killed): mark the session interrupted, keep whatever was recorded.
     session = Path(data["session"]) if data.get("session") else None
-    if session and session.is_dir() and sessions.status(session).get("state") in ("starting", "recording", "stopping"):
+    if session and session.is_dir() and sessions.status(session).get("state") in LIVE_STATES:
         sessions.set_status(session, "interrupted", error="The recording process ended unexpectedly. "
                             "The partial recording is kept; run `afkmode talk process` on it to transcribe what exists.")
     (root / sessions.ACTIVE_FILE).unlink(missing_ok=True)
@@ -193,10 +199,46 @@ def stop(cfg: dict, wait: float = 30.0) -> Path | None:
     (session / STOP_REQUEST).write_text(sessions.now_iso(), encoding="utf-8")
     deadline = time.time() + wait
     while time.time() < deadline:
-        if sessions.status(session).get("state") not in ("starting", "recording", "stopping"):
+        if sessions.status(session).get("state") not in LIVE_STATES:
             break
         time.sleep(0.2)
     return session
+
+
+def pause_toggle(cfg: dict, wait: float = 30.0) -> str:
+    """Pause the running recording, or resume a paused one, whatever its project.
+
+    Returns "paused", "resumed", "idle" (nothing is recording: a no-op), "busy" (starting, stopping, or a pause
+    or resume still in progress) or "ended" (the recording ended instead, e.g. it could not resume)."""
+    root = Path(cfg["sessions_dir"])
+    info = active(root)
+    if not info:
+        return "idle"
+    if info.get("starting") or not info.get("session"):
+        return "busy"
+    session = Path(info["session"])
+    state = sessions.status(session).get("state")
+    if state == "recording":
+        request, target, result = "pause", "paused", "paused"
+    elif state == "paused":
+        request, target, result = "resume", "recording", "resumed"
+    else:
+        return "busy"
+    marker = session / PAUSE_REQUEST
+    try:
+        with open(marker, "x", encoding="utf-8") as fh:   # one request at a time
+            fh.write(request)
+    except FileExistsError:
+        return "busy"
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        state = sessions.status(session).get("state")
+        if state == target and not marker.exists():
+            return result
+        if state not in LIVE_STATES:
+            return "ended"
+        time.sleep(0.1)
+    return "busy"
 
 
 def _finish_mouse_meta(rec: dict, stats: dict) -> None:
@@ -217,6 +259,71 @@ def _wants_review(cfg: dict, meta: dict, doc: dict) -> bool:
     return bool(cfg.get("auto_review", True) and doc.get("segments") and not general)
 
 
+def _wait_live(proc, log_path: Path, offset: int = 0, timeout: float = 15.0) -> bool:
+    """True once ffmpeg has written the output header ("Output #0" in its log after ``offset`` bytes), which needs
+    the first frames of every input. (Waiting for the file to grow instead delayed the beep by ~5 s: MKV buffers
+    its first cluster.)"""
+    deadline = time.time() + timeout
+    while time.time() < deadline and proc.poll() is None:
+        try:
+            with open(log_path, "rb") as fh:
+                fh.seek(offset)
+                if b"Output #0" in fh.read():
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def _stop_ffmpeg(proc) -> bool:
+    """Ask ffmpeg to finish its file (the `q` key), so the file is finalised. False when it had to be killed."""
+    try:
+        proc.stdin.write(b"q")
+        proc.stdin.flush()
+        proc.wait(timeout=60)
+        return True
+    except Exception:
+        proc.kill()
+        proc.wait()
+        return False
+
+
+def _log_tail(log_path: Path, offset: int = 0) -> str:
+    try:
+        with open(log_path, "rb") as fh:
+            fh.seek(offset)
+            text = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    return "\n".join(text.strip().splitlines()[-6:])
+
+
+def _pinned(cfg: dict, settings: dict) -> dict:
+    """The settings a resumed segment records with: the capture backend, monitor and microphones the first segment
+    resolved, so `monitor: cursor` is not re-evaluated and every segment can be joined."""
+    cap = dict(cfg["capture"], backend=settings.get("backend"))
+    if settings.get("backend") == "ddagrab":
+        cap["monitor"] = settings.get("monitor")
+    aud = dict(cfg["audio"], mic_device=settings.get("mic_device"), system_device=settings.get("system_device"))
+    return {**cfg, "capture": cap, "audio": aud}
+
+
+def _take_request(path: Path) -> str | None:
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    path.unlink(missing_ok=True)
+    return text
+
+
+def _save_recording(session: Path, **values) -> None:
+    meta = sessions.read_json(session / "session.json", {})
+    meta["recording"].update(values)
+    sessions.write_json(session / "session.json", meta)
+
+
 def host(session: Path) -> int:
     """Long-running background process for one recording."""
     project_name = ((sessions.read_json(session / "session.json", {}) or {}).get("project") or {}).get("name")
@@ -225,7 +332,8 @@ def host(session: Path) -> int:
     sounds = cfg.get("sounds", True)
     backend = plat.get_backend()
     out = session / "recording.mkv"
-    log = open(session / "ffmpeg.log", "w", encoding="utf-8", errors="replace")
+    log_path = session / "ffmpeg.log"
+    log = open(log_path, "w", encoding="utf-8", errors="replace")
     mouse_meta, mouse_log = None, None
     try:
         dpi = backend.capture.make_process_dpi_aware() if cfg["capture"].get("log_mouse", True) else None
@@ -251,28 +359,14 @@ def host(session: Path) -> int:
         meta["recording"]["mouse"] = mouse_meta
     sessions.write_json(session / "session.json", meta)
 
-    # Recording is live once ffmpeg has written the output header, which needs the first frames of every
-    # input. (Waiting for the file to grow instead delayed the beep by ~5 s: MKV buffers its first cluster.)
-    started = False
-    deadline = time.time() + 15
-    log_path = session / "ffmpeg.log"
-    while time.time() < deadline and proc.poll() is None:
-        try:
-            if "Output #0" in log_path.read_text(encoding="utf-8", errors="replace"):
-                started = True
-                break
-        except OSError:
-            pass
-        time.sleep(0.05)
-    if not started:
+    if not _wait_live(proc, log_path):
         if proc.poll() is None:
             proc.kill()
         proc.wait()
         if mouse_log:
             mouse_log.stop()
         log.close()
-        tail = (session / "ffmpeg.log").read_text(encoding="utf-8", errors="replace").strip().splitlines()[-6:]
-        error = "ffmpeg did not start recording:\n" + "\n".join(tail)
+        error = "ffmpeg did not start recording:\n" + _log_tail(log_path)
         sessions.set_status(session, "failed", error=error)
         (root / sessions.ACTIVE_FILE).unlink(missing_ok=True)
         backend.notify.sound("error", sounds)
@@ -282,31 +376,112 @@ def host(session: Path) -> int:
     sessions.set_status(session, "recording")
     backend.notify.sound("start", sounds)
 
-    stop_file = session / STOP_REQUEST
-    while proc.poll() is None and not stop_file.exists():
+    # Pause stops ffmpeg and the cursor log; resume starts a new segment on the same settings (segments.py).
+    stop_file, pause_file = session / STOP_REQUEST, session / PAUSE_REQUEST
+    done: list[dict] = []                    # finished segments, once the recording has been paused
+    seg = {"file": out.name, "t0_unix": round(t0, 3)}
+    pauses: list[dict] = []
+    live_at, active_s = time.time(), 0.0
+    failure = None
+    while not stop_file.exists():
+        if proc is not None and proc.poll() is not None:
+            break                            # ffmpeg ended by itself
+        request = _take_request(pause_file)
+        if request == "pause" and proc is not None:
+            sessions.set_status(session, "pausing", active_s=round(active_s, 3))
+            if mouse_log:
+                mouse_log.pause()
+            paused_at = time.time()
+            active_s += paused_at - live_at
+            seg["end_unix"] = round(paused_at, 3)
+            stopped = _stop_ffmpeg(proc)
+            seg["ffmpeg_exit_code"], proc = proc.returncode, None
+            if seg["file"] == out.name and out.exists():   # first pause: the recording so far becomes segment 1
+                first = segments.segment_path(session, 1)
+                first.parent.mkdir(exist_ok=True)
+                os.replace(out, first)
+                seg["file"] = first.relative_to(session).as_posix()
+            done.append(segments.describe(session, seg))
+            pauses.append({"paused_at_unix": round(paused_at, 3), "resumed_at_unix": None})
+            _save_recording(session, segments=done, pauses=pauses)
+            if not stopped or seg["ffmpeg_exit_code"] != 0:
+                failure = f"ffmpeg did not stop cleanly when pausing (exit code {seg['ffmpeg_exit_code']})"
+                break
+            sessions.set_status(session, "paused", active_s=round(active_s, 3))
+            backend.notify.sound("pause", sounds)
+        elif request == "resume" and proc is None:
+            sessions.set_status(session, "resuming", active_s=round(active_s, 3))
+            path = segments.segment_path(session, len(done) + 1)
+            offset = log_path.stat().st_size if log_path.exists() else 0
+            t0_seg = time.time()
+            try:
+                seg_args, _ = build_ffmpeg_args(_pinned(cfg, settings), path, t0_seg)
+                proc = subprocess.Popen(seg_args, stdin=subprocess.PIPE, stdout=log, stderr=log,
+                                        creationflags=media.CREATE_NO_WINDOW)
+            except Exception as exc:
+                failure = f"Could not resume the recording: {exc}"
+                break
+            seg = {"file": path.relative_to(session).as_posix(), "t0_unix": round(t0_seg, 3)}
+            _save_recording(session, segments=done + [seg])   # findable by `process` if this host dies
+            if not _wait_live(proc, log_path, offset):
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait()
+                proc = None
+                path.unlink(missing_ok=True)
+                _save_recording(session, segments=done)
+                failure = "ffmpeg did not start again after the pause:\n" + _log_tail(log_path, offset)
+                break
+            live_at = time.time()
+            pauses[-1]["resumed_at_unix"] = round(live_at, 3)
+            _save_recording(session, pauses=pauses)
+            if mouse_log:
+                mouse_log.resume()
+            sessions.set_status(session, "recording", active_s=round(active_s, 3))
+            backend.notify.sound("resume", sounds)
         time.sleep(0.25)
 
     ended_unix = time.time()
-    clean = proc.poll() is None
-    if clean:
-        sessions.set_status(session, "stopping")
-        try:
-            proc.stdin.write(b"q")
-            proc.stdin.flush()
-            proc.wait(timeout=60)
-        except Exception:
-            proc.kill()
-            proc.wait()
+    clean = failure is None
+    if proc is not None:
+        if proc.poll() is None:
+            sessions.set_status(session, "stopping")
+            clean = _stop_ffmpeg(proc) and clean
+        else:
             clean = False
+        returncode = proc.returncode
+    else:
+        sessions.set_status(session, "stopping")
+        returncode = done[-1].get("ffmpeg_exit_code") if done else None
     mouse_stats = mouse_log.stop() if mouse_log else None
     log.close()
     stop_file.unlink(missing_ok=True)
+    pause_file.unlink(missing_ok=True)
     (root / sessions.ACTIVE_FILE).unlink(missing_ok=True)
+
+    if done:                                 # paused at least once: join the segments into recording.mkv
+        if proc is not None:
+            seg.update(end_unix=round(ended_unix, 3), ffmpeg_exit_code=proc.returncode)
+            done.append(segments.describe(session, seg))
+        if pauses and pauses[-1]["resumed_at_unix"] is None:
+            pauses[-1]["stopped_while_paused"] = True
+        _save_recording(session, segments=done, pauses=pauses,
+                        paused_s=round(sum((p["resumed_at_unix"] or ended_unix) - p["paused_at_unix"]
+                                           for p in pauses), 3))
+        try:
+            segments.finalize(session)
+        except Exception as exc:
+            clean = False
+            failure = (f"The recorded segments could not be joined: {exc} They are kept in "
+                       f"{session / segments.DIR}; retry with `afkmode talk process {session.name}`.")
 
     meta = sessions.read_json(session / "session.json", {})
     meta["recording"]["stopped_at"] = sessions.now_iso()
     meta["recording"]["ended_at_unix"] = round(ended_unix, 3)
-    meta["recording"]["ffmpeg_exit_code"] = proc.returncode
+    meta["recording"]["ffmpeg_exit_code"] = returncode
+    if not done:
+        meta["recording"]["active_intervals"] = [{"start_unix": round(t0, 3), "end_unix": round(ended_unix, 3),
+                                                  "offset_s": 0.0}]
     try:
         tl = media.timeline(out)
         meta["recording"]["timeline"] = tl
@@ -319,12 +494,13 @@ def host(session: Path) -> int:
 
     _run_end_hooks(session, cfg, meta, t0, ended_unix)
 
-    if not clean or proc.returncode not in (0, None):
-        sessions.set_status(session, "interrupted", error=f"ffmpeg ended unexpectedly (exit code {proc.returncode}); "
-                            "the partial recording is kept. See ffmpeg.log.")
+    if failure or not clean or returncode not in (0, None):
+        error = failure or (f"ffmpeg ended unexpectedly (exit code {returncode}); the partial recording is kept. "
+                            "See ffmpeg.log.")
+        sessions.set_status(session, "interrupted", error=error)
         backend.notify.sound("error", sounds)
         backend.notify.message("Point and Talk: recording interrupted",
-                               f"ffmpeg stopped unexpectedly. The partial recording is kept in\n{session}", error=True)
+                               f"{error}\n\nWhat was recorded is kept in\n{session}", error=True)
     else:
         sessions.set_status(session, "recorded")
         backend.notify.sound("stop", sounds)
@@ -364,9 +540,13 @@ def _run_end_hooks(session: Path, cfg: dict, meta: dict, started_unix: float, en
         _, path = cfgmod.resolve_project(cfg, name)
         if path is None and project.get("path"):
             path = Path(project["path"])
-        file_start = ((meta.get("recording") or {}).get("timeline") or {}).get("file_start")
+        rec = meta.get("recording") or {}
+        file_start = (rec.get("timeline") or {}).get("file_start")
+        active_intervals = rec.get("active_intervals")
         ext = extensions.Extensions(cfg)
         ctx = _context(session, name, path, cfg, started_at_unix=started_unix, ended_at_unix=ended_unix)
-        extensions.finish_session(session, cfg, ext, ctx, file_start)
+        if active_intervals:
+            ctx["active_intervals_unix"] = [[iv["start_unix"], iv["end_unix"]] for iv in active_intervals]
+        extensions.finish_session(session, cfg, ext, ctx, file_start, active_intervals)
     except Exception:
         (session / "hooks-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
