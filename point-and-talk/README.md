@@ -178,7 +178,7 @@ talk:
     mic_device: null                      # `afkmode talk devices` lists the names; null = first microphone
     system_device: null                   # optional loopback device, recorded as audio track 2
   capture:
-    monitor: 0                            # or window_title: "My Game" (GDI capture), region: [x, y, w, h]
+    monitor: 0                            # or "cursor" (the screen the pointer is on); window_title: "My Game" (GDI capture), region: [x, y, w, h]
     fps: 30
     log_mouse: true                       # cursor position and clicks to mouse.csv
     encoder: auto                         # auto = h264_nvenc when available, else libx264
@@ -204,6 +204,7 @@ talk:
   open_folder: true
   overlay: true
   overlay_position: top-right             # top-left, bottom-right, bottom-left
+  overlay_mic: true                       # show the microphone being recorded under the badge
 ```
 
 Review command placeholders: `{session_id}`, `{session_dir}`, `{project_root}`, `{model}`, `{adapter}` and `{prompt}` (the built-in prompt that invokes the skill). The review runs in the project's checkout. With several `accounts`, a tiny probe request picks the first one that is not at its usage limit or signed out. Environment overrides: `AFKMODE_TALK_SESSIONS_DIR`, `AFKMODE_TALK_MODEL`, `AFKMODE_TALK_DEVICE`.
