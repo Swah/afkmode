@@ -359,10 +359,11 @@ function scanProject(project, { days = 3, now = Date.now(), costs = new Map() } 
     if (task && !record && !l?.end && !l?.interrupted && !l?.stopped) {
       l = { ...l, end: { at: task.ended, outcome: task.outcome } };
     }
-    const trace = logs.has(key) && statOrNull(logs.get(key))?.isFile() ? logs.get(key) : '';
+    const candidate = logs.has(key) ? statOrNull(logs.get(key)) : null;
+    const traceStat = candidate?.isFile() ? candidate : null;
+    const trace = traceStat ? logs.get(key) : '';
     const taskDir = taskDirs.get(key) || '';
     const c = classify({ record, ledger: l, watcherAlive, now });
-    const traceStat = trace ? statOrNull(trace) : null;
     const d = runDetails(root, issue, run, trace, taskDir, traceStat ? traceStat.size : -1);
     const round = taskDir && path.join(taskDir, record?.round > 1 ? `round-${Number(record.round)}` : '');
     const modified = (name) => (round && statOrNull(path.join(round, name))?.mtimeMs) || 0;
@@ -477,12 +478,12 @@ function describeFile(rel) {
   return '';
 }
 
-function listRunFiles(project, issue, run) {
+function listRunFiles(project, issue, run, requestedId = null) {
   // Only queue output under this exact run. Never follow links or expose arbitrary task artifacts.
   const found = findRun(project, issue, run);
   if (!found) return null;
   const files = [];
-  if (found.trace) {
+  if (found.trace && !requestedId) {
     const st = statOrNull(found.trace);
     files.push({ id: 'trace', name: `slots/${issue}-${run}.log`, kind: 'readable trace', size: st ? st.size : 0, mtime: st ? st.mtime.toISOString() : '', path: found.trace });
   }
@@ -490,11 +491,16 @@ function listRunFiles(project, issue, run) {
     const walk = (dir, rel) => {
       let entries = [];
       try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
-      entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const ent of entries) {
         const full = path.join(dir, ent.name), relName = rel ? `${rel}/${ent.name}` : ent.name;
         if (ent.isSymbolicLink()) continue;
-        if (ent.isDirectory()) { walk(full, relName); continue; }
+        // Chunk reads only need the requested branch. Match entries from disk so a
+        // client-supplied path is never used to open a file or follow a junction.
+        if (ent.isDirectory()) {
+          if (!requestedId || requestedId.startsWith(`task/${relName}/`)) walk(full, relName);
+          continue;
+        }
+        if (requestedId && requestedId !== `task/${relName}`) continue;
         if (!ent.isFile() || !/^(?:.+\.(?:out|err|log|jsonl)|(?:task|prompt)\.md|(?:[\w-]+-result|result|permissions|review-wait|status)\.json)$/i.test(ent.name)) continue;
         const st = statOrNull(full);
         if (!st?.isFile()) continue;
@@ -510,9 +516,9 @@ function listRunFiles(project, issue, run) {
 
 function resolveRunFile(project, issue, run, fileId) {
   // Only a file listRunFiles returned, and only inside the project's state root.
-  if (typeof fileId !== 'string') return null;
+  if (typeof fileId !== 'string' || (fileId !== 'trace' && !fileId.startsWith('task/'))) return null;
   // Reading the trace should not require a directory walk per chunk.
-  const listing = fileId === 'trace' ? findRun(project, issue, run) : listRunFiles(project, issue, run);
+  const listing = fileId === 'trace' ? findRun(project, issue, run) : listRunFiles(project, issue, run, fileId);
   if (!listing) return null;
   const file = fileId === 'trace' ? listing.trace && { id: 'trace', path: listing.trace } : listing.files.find((f) => f.id === fileId);
   if (!file) return null;
