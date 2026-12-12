@@ -7,7 +7,7 @@ A local Windows watcher that turns GitHub `[agent-task]` issues into checked com
 ## 🔄 How it works
 
 1. 📝 **You queue an issue.** Give it the `[agent-task]` title prefix, then add the `agent:ready` label last.
-2. ⚙️ **The watcher claims it,** picks an account with spare quota, and runs Claude, Codex or Qwen in a fresh git worktree.
+2. ⚙️ **The watcher claims it,** picks an account with spare quota, and runs Claude, Codex, Qwen or (opt-in) Antigravity in a fresh git worktree.
 3. ✅ **The checks run, then the work publishes** atomically to your branch. If a check fails, the agent gets a fix round; if it still fails, the work is parked on a recovery branch with its logs.
 
 ## 📋 Daily commands
@@ -21,7 +21,6 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 | `START_AGENT_QUEUE.cmd /dry-run /once` | Previews what each slot would claim right now (claims nothing) |
 | `START_AGENT_QUEUE.cmd` | ▶️ **Starts the watcher.** Add `/parallel:2` to run 2 slots (the default is 5) |
 | `START_AGENT_QUEUE.cmd /status` | Shows what every slot is doing |
-| `START_AGENT_QUEUE.cmd /dashboard` | Opens the [dashboard](#dashboard): every project's runs and their complete logs in your browser |
 | `START_AGENT_QUEUE.cmd /stats` | [Local cost history](#local-cost-history) by model, effort and difficulty |
 | `START_AGENT_QUEUE.cmd /usage` | Shows each account's 5-hour and weekly usage |
 | `START_AGENT_QUEUE.cmd /pause` and `/resume` | Keeps polling but claims nothing, and undoes that |
@@ -29,39 +28,6 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 | `START_AGENT_QUEUE.cmd /stop-now` | 🚨 Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and the tasks are parked |
 
 > 💡 `/stop-issue:N` and `/resume-issue:N` stop and resume a single issue.
-
-## Dashboard
-
-Run `START_AGENT_QUEUE.cmd /dashboard` to start the server if needed and open **http://127.0.0.1:8765/**.
-Slot watchers start the same server silently. Starting or finishing a task never opens a tab with the default settings.
-Use `/dashboard:status` to check the server and `/dashboard:stop` to stop it, including before switching engine versions.
-Closing the page, stopping the server or a dashboard failure leaves workers alone.
-
-The page refreshes from local files every two seconds. Filter by repository, status, time period or text.
-Each project, issue and run ID identifies a separate attempt. Select **all time** and enable **waits** to include older runs and deferred starts.
-The watcher reports ready issues only while idle. Account readings and cooldowns are snapshots.
-Costs show recorded tokens and available quota changes, which can include other account activity. A dash indicates unavailable data.
-
-Click a run to read its slot trace from line one. Use the file selector for provider events, agent errors, checks, reviews and publication output.
-The viewer loads chunks, renders visible lines and searches loaded text. **Follow** tracks new output until you scroll back.
-**Raw** and **Download** serve the original bytes. Bookmark the page to reopen the same run and file.
-
-Retries and normal worktree cleanup keep `.agent-run/slots/<issue>-<run>.log`, `.agent-run/task-<issue>-<run>/` and the queue ledger.
-Only `slots/<issue>.json` describes the current slot. Missing or never-recorded logs cannot be recovered.
-Legacy serial runs may have only provider output. A missing process marks a stale slot interrupted. Missing outcomes are shown as unknown.
-
-Watchers register their state directories in `<SharedState>\projects.json`. Use the same shared state and port across projects.
-For explicit roots, stop the server first and run `node queue/tools/queue/dashboard/server.js --root <project>` from the engine checkout. Repeat `--root` for more projects.
-The server needs only Node.js. It binds to IPv4 loopback, rejects foreign hosts and cross-origin data requests, and offers read-only access to known run logs.
-Local programs can read those logs, which may contain sensitive output. Do not forward the port. Server diagnostics go to `<SharedState>\dashboard\server.log` when launched by the queue.
-
-| `Dashboard.` key | Default | Meaning |
-|---|---|---|
-| `Port` | `8765` | Loopback port of the page. A port held by another program is reported, and the queue runs on without the dashboard. |
-| `AutoStart` | `true` | A parallel watcher starts the server (never a browser) when it is not running. |
-| `TraceTabs` | `false` | The older per-slot terminal trace tabs (`Watch-QueueTrace.ps1 -All -Follow`). Off by default because each new Windows Terminal tab brings the terminal to the foreground. |
-
-For manual debugging, run `powershell -NoProfile -File queue\tools\queue\Watch-QueueTrace.ps1 -RepoRoot <project> -Issue N` from the engine checkout.
 
 ## Local cost history
 
@@ -92,7 +58,7 @@ Create an issue titled `[agent-task] Short description`, re-read it, then add th
 queue_schema: 1
 priority: 50          # lower runs first (default 50)
 difficulty: high      # low | high | complex (low if omitted)
-agent: any            # any | claude | codex | qwen
+agent: any            # any | claude | codex | qwen | antigravity
 run_tests: true       # true: also run the build and test gates (false if omitted; check gates always run)
 depends_on: []        # issue numbers that must be closed first
 target_branch: main
@@ -132,6 +98,18 @@ An optional Claude Console API account is a last resort for high-difficulty task
 
 **Before changing billing settings**, run `Set-QueueApiAccount.ps1 -RevokeAttestation` to disable API use and revoke the previous approval. Replacing the key also invalidates the approval and test. Reconfirm the free-only conditions with `-Attest` and enable again only when they hold. `-Disable` pauses API use without revoking the approval. The queue does not independently verify Console billing settings or enforce a local credit balance: changing them without revoking the attestation can lead to paid usage.
 
+### Antigravity workers (opt-in)
+
+Google permits afkmode to invoke the official Antigravity CLI (`agy`) headlessly. The worker supports the operator's own personal Google account on included Gemini plan quota. See the [dated policy check](../docs/antigravity-worker-policy.md) for account, authentication and billing restrictions.
+
+1. Install the official `agy` (verified against 1.5.30) on a host that supports the [Antigravity terminal sandbox](https://antigravity.google/docs/sandbox/). Run `agy` and choose Google OAuth for your personal account. Use the same Windows user for the watcher. Use a profile and workspace free of custom hooks, plugins, MCP servers and shell permission overrides.
+2. Keep AI credits off: in `~/.gemini/antigravity-cli/settings.json`, `useG1Credits` absent or `false`, and no `modelProvider` or `gcp.project`. A run is refused otherwise, and every session also passes `useG1Credits: false`.
+3. Add one account, `{ Provider: antigravity, Name: gemini }`, after confirming that the active login uses your personal plan with overages off. Leave `Home` unset. To opt in, add `antigravity` to `AutoOrder`, start the watcher with `-Agent antigravity`, or pin a task with `agent: antigravity`.
+
+The worker needs both the five-hour and weekly Gemini quota windows from `agy usage --json`. The queue applies its usual floors, reserve and cooldowns and selects at most one worker for this account at a time. Use `Models.antigravity` to choose Gemini model slugs available on your plan (`agy models`).
+
+Antigravity runs fresh implementation rounds on low- and high-difficulty tasks. Owner refinements are picked up when a new claim builds its task packet. Each round uses a job object and worktree, requests sandboxed shell execution and installs a temporary guard at `.agents/hooks.json`. The runner removes its guard before writing the structured result, and the host owns validation and publication.
+
 ## 📦 Requirements
 
 Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (for the worker guard hook) and `afkmode` on `PATH`.
@@ -142,7 +120,7 @@ Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (
 
 The full reference. Everything above is the short version.
 
-A local Windows watcher turns trusted `[agent-task]` issues of one GitHub repository into tested commits. It claims an issue, runs an agent CLI (Claude, Codex, Qwen) in an isolated git worktree, runs the project's gates on the result, and publishes atomically to the project's branch. Quota-aware account selection, time budgets, check-ins, judgment runs, fix rounds, decision verdicts, follow-up filing and crash recovery are part of the engine. Workers edit their own worktree; the host owns GitHub labels, git, gates, preservation and publication.
+A local Windows watcher turns trusted `[agent-task]` issues of one GitHub repository into tested commits. It claims an issue, runs an agent CLI (Claude, Codex, Qwen, Antigravity) in an isolated git worktree, runs the project's gates on the result, and publishes atomically to the project's branch. Quota-aware account selection, time budgets, check-ins, judgment runs, fix rounds, decision verdicts, follow-up filing and crash recovery are part of the engine. Workers edit their own worktree; the host owns GitHub labels, git, gates, preservation and publication.
 
 The owner starts and stops the watcher. Agents prepare tasks, preview the queue and supervise it on request; they never start live workers on their own initiative.
 
@@ -179,11 +157,10 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Project` | `Name`, `EngineApi` (1), `MarkerPrefix` (lower-case words and dashes; prefixes the host's issue markers), `AgentEnvironment`, `GateEnvironment`, `HumanLaunchers`, `RefusedCommands`, `RefusedGateCommands`, `LinkedFolders`, `LaunchGuidance`, `AllowedPaths`, `PromptFile`, `PreflightHint`, `RepairScope`. An unknown key or another engine API stops the start. |
 | `Repository`, `DefaultBranch` | Opt-in binding (`AgentQueue.Binding.ps1`): every entry point refuses another repository, a checkout whose origin is not that repository or a root that is not the work tree root; only tasks for `DefaultBranch` are admitted. |
 | `GitHubUser`, `TrustedAuthors` | The `gh` login the queue acts as (its token is used for the queue's own processes only) and the issue authors it will admit. |
-| `Accounts` | Agent accounts in fallback order: `Provider` (`claude`, `codex`, `qwen`), `Name`, `Home`, and optionally `Disabled` (kept in the list, out of the queue and the account tools), `Kind` (`api` for a credits account), `Weight`, `HighModel`, `WindowsSandbox` (`unelevated`, the default, or `elevated`, which raises a UAC prompt), `PingModels`, `ExpectedPlan`. |
+| `Accounts` | Agent accounts in fallback order: `Provider` (`claude`, `codex`, `qwen`, `antigravity`), `Name`, `Home`, and optionally `Disabled` (kept in the list, out of the queue and the account tools), `Kind` (`api` for a credits account), `Weight`, `HighModel`, `WindowsSandbox` (`unelevated`, the default, or `elevated`, which raises a UAC prompt), `PingModels`, `ExpectedPlan`. |
 | `Gates` | The checks run on a change: `Name`, `Scope` (`game`, `queue` or none = always), `Command`, `Arguments`, `TimeoutMinutes`. A gate with `Kind: check` is a project check run by `afkmode check` (it also takes `Requires`, `MaxAttempts`), see "Project checks". |
 | `NonGamePaths`, `GameInputPaths`, `QueuePaths` | Which paths skip the `game` gates, which documents still count as game input, and which paths trigger the `queue` gates. Empty by default: every change runs every gate. |
 | `Models`, `AutoOrder`, `HeadroomFloor`, `MandatoryReservePercent`, `Parallel`, `Judgment`, `Review`, `GeminiReview`, `RunBudget` and others | Engine settings; see the comments in `queue.defaults.psd1`. |
-| `Dashboard` | `Port` (8765), `AutoStart` (true) and `TraceTabs` (false) of the local dashboard; see "Dashboard". |
 | `WorktreeRetentionDays`, `EvidenceUpload` | How long a blocked, failed or owner-stopped run's worktree is retained (days, default 7; 0 = none) and whether evidence images are also attached to GitHub (`none`, the default, or `release`). See "Worktree lifecycle and review evidence". |
 | `UsageReadDisableMcpServers` | Names of tool servers (MCP) switched off while a Codex account's usage is read, besides those its own `config.toml` lists. Empty by default. |
 | `Patterns` | What the engine recognises in the project's own tooling; see "Patterns" below. |
@@ -380,7 +357,7 @@ origin: owner-design
 |---|---|
 | `priority` | Lower runs first among eligible tasks. |
 | `difficulty` | `low`, `high`, `complex`, by reasoning difficulty. Omitted or unknown means `low`. |
-| `agent` | `any` (the default), `codex`, `claude` or `qwen`. Pin only when the task needs that runtime. |
+| `agent` | `any` (the default), `codex`, `claude`, `qwen` or `antigravity`. Pin only when the task needs that runtime. |
 | `run_tests` | `true` runs the changed-path gates before the commit. If omitted it is `false`: see "Which gates run". |
 | `validation` | `light` (default) or `full`. |
 | `depends_on` | Issue numbers; the task waits until each is closed. |

@@ -12,19 +12,6 @@ if /i "%~1"=="/stats" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Show-QueueStats.ps1" %*
     exit /b
 )
-rem /dashboard opens the read-only local dashboard (started hidden if needed); /dashboard:stop, /dashboard:status.
-if /i "%~1"=="/dashboard" (
-    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-QueueDashboard.ps1" -Open
-    exit /b
-)
-if /i "%~1"=="/dashboard:stop" (
-    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-QueueDashboard.ps1" -Stop
-    exit /b
-)
-if /i "%~1"=="/dashboard:status" (
-    powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-QueueDashboard.ps1" -Status
-    exit /b
-)
 rem Universal agent queue launcher: one entry point for the queue and its helpers.
 rem
 rem   START_AGENT_QUEUE.cmd [agent] [model] [thinking] [options]
@@ -71,8 +58,6 @@ rem   /smoke, smoke       opt-in integration smoke (ended at 180 s): a real para
 rem                       stub workers, budget timeout, stop-now, process cleanup, refused
 rem                       publication. The host runs it as a gate for queue tooling changes.
 rem   /status             every slot of the running watcher (Supervise-AgentQueue.ps1 status)
-rem   /dashboard          open the read-only local dashboard (http://127.0.0.1:8765/): every project's
-rem                       runs and their complete logs; /dashboard:stop ends the server, never a task
 rem   /ready              admissible issues, pick order and dependency waits (reads GitHub)
 rem   /usage              print every account's real 5-hour and weekly usage; add /raw
 rem                       to include the provider's raw reply
@@ -328,7 +313,6 @@ echo.
 echo   /test (or test)      fast offline queue checks (seconds)
 echo   /smoke (or smoke)    opt-in queue integration smoke (180 s cap)
 echo   /status              the running watcher's slots
-echo   /dashboard           open the local queue dashboard (/dashboard:stop ends it)
 echo   /ready               admissible issues, pick order, dependency waits
 echo   /usage [/raw]        each account's real 5-hour and weekly usage
 echo   /init                create the agent:* labels on GitHub

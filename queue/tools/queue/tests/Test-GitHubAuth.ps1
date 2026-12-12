@@ -93,12 +93,9 @@ $start = {
     return [pscustomobject]@{ Process = $p; Out = $p.StandardOutput.ReadToEndAsync(); Err = $p.StandardError.ReadToEndAsync() }
 }
 $printed = New-Object Text.StringBuilder
-$slowFactor = if (Test-Path variable:script:SlowFactor) { [double]$script:SlowFactor } elseif ($env:AGENT_QUEUE_TEST_CAP_SECONDS -match '^\d{2,5}$' -and [int]$env:AGENT_QUEUE_TEST_CAP_SECONDS -gt 150) { [int]$env:AGENT_QUEUE_TEST_CAP_SECONDS / 150.0 } else { 1.0 }
-$fixtureTimeoutMs = [int][Math]::Ceiling(40000 * $slowFactor)
 $finish = {
     param($Run)
-    if (-not $Run.Process.WaitForExit($fixtureTimeoutMs)) { try { $Run.Process.Kill() } catch { }; throw "a fixture process did not end within $([int][Math]::Ceiling($fixtureTimeoutMs / 1000.0)) s" }
-    $Run.Process.WaitForExit()
+    if (-not $Run.Process.WaitForExit(40000)) { $Run.Process.Kill(); throw 'a fixture process did not end' }
     $text = $Run.Out.Result + $Run.Err.Result
     $null = $printed.AppendLine($text)
     return [pscustomobject]@{ ExitCode = $Run.Process.ExitCode; Text = $text; Json = $(try { ($Run.Out.Result -split '\r?\n' | Where-Object { $_.StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json } catch { $null }) }

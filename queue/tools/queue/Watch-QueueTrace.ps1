@@ -7,9 +7,7 @@
   readable output alongside host status and errors. Raw provider streams stay in events.jsonl.
 
   It only reads files: closing its window never touches the run, and it can be started and stopped
-  at any time while the watcher runs. The dashboard (START_AGENT_QUEUE.cmd /dashboard, README.md
-  "Dashboard") shows every run's complete logs without opening any window; this script is the
-  terminal alternative.
+  at any time while the watcher runs.
 
 .EXAMPLE
   powershell -NoProfile -File tools\queue\Watch-QueueTrace.ps1 -Issue 42
@@ -21,8 +19,6 @@
   Terminal (wt.exe) the tabs open in the terminal window you run this from (or, from a plain
   console, in one Windows Terminal window named agent-queue-trace); without it, or with
   -Windows, each slot gets its own console window (-Minimized to keep them out of the way).
-  Every new tab or window takes the foreground, so the watcher starts this only with
-  queue.Dashboard.TraceTabs: true.
 #>
 param(
     [int]$Issue = 0,

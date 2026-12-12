@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('claude', 'codex', 'qwen')][string]$Runtime,
+    [Parameter(Mandatory)][ValidateSet('claude', 'codex', 'qwen', 'antigravity')][string]$Runtime,
     [Parameter(Mandatory)][string]$RepoRoot,
     [Parameter(Mandatory)][string]$PromptPath,
     [Parameter(Mandatory)][string]$ResultPath,
@@ -38,13 +38,13 @@ param(
     [string]$ApiKeyFile = ''
 )
 
-# One entry point for every agent CLI. The contract is the same for all three: read the prompt,
+# One entry point for every agent CLI. The contract is the same for all of them: read the prompt,
 # let the agent work in $RepoRoot, leave a task-result JSON at $ResultPath, write the raw event
 # stream to $EventsPath, and return a single object with the exit code. The host validates the
 # result; nothing here decides whether the task succeeded.
 #
-# The agent is kept off git and GitHub: Claude and Qwen through deny rules, Codex through its
-# workspace-write sandbox (which protects .git).
+# The agent is kept off git and GitHub: Claude, Qwen and Antigravity through deny rules, Codex through
+# its workspace-write sandbox (which protects .git).
 #
 # Every CLI runs in a job object (AgentQueue.Process.ps1): test windows and servers it leaves
 # behind are stopped when it is done, so a finished task never hangs the host.
@@ -56,6 +56,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'AgentQueue.Common.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Permissions.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Slots.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.Antigravity.ps1')
 # Mandatory, independent of optional live refinements. Inherited by wrapper and
 # delegated CLI launches; no machine/user environment or desktop settings change.
 if ($null -eq (Get-Command node -ErrorAction SilentlyContinue)) { throw 'The queue worker guard requires node; refusing an unguarded run.' }
@@ -88,8 +89,9 @@ $StatusPath = Join-Path (Split-Path -Parent $EventsPath) 'status.json'
 $ProcessLogPath = Join-Path (Split-Path -Parent $EventsPath) 'processes.log'
 if (-not $RunId) { $RunId = 'agent-' + [guid]::NewGuid().ToString('N').Substring(0, 12) }
 $script:FinalResultEvent = $null
+$script:AgyModelMismatch = ''
 $script:QuietFailure = $false
-$provider = @{ claude = 'Claude'; codex = 'Codex'; qwen = 'Qwen' }[$Runtime]
+$provider = @{ claude = 'Claude'; codex = 'Codex'; qwen = 'Qwen'; antigravity = 'Antigravity' }[$Runtime]
 $display = New-QueueDisplay $provider (Get-Content -Raw -Encoding UTF8 -LiteralPath $SchemaPath | ConvertFrom-Json)
 
 function Write-QueueRunnerEvent {
@@ -128,6 +130,7 @@ function Write-QueueRunnerEvent {
     }
     if ($Runtime -eq 'claude' -and (Get-Prop $event 'type') -eq 'result') { $script:FinalResultEvent = $event }
     if ($Runtime -eq 'qwen') { Read-QwenEvent -Event $event }
+    if ($Runtime -eq 'antigravity') { Read-AntigravityEvent -Event $event; return }
     Show-QueueProviderEvent $display $event
 }
 
@@ -536,6 +539,124 @@ QWEN RESULT HANDOFF (overrides only the final-message instruction above):
     return $code
 }
 
+# ---- Antigravity (opt-in; AgentQueue.Antigravity.ps1) -----------------------------------------
+
+function Read-AntigravityEvent {
+    <# agy stream-json: every line has an `event` (init, step_update, result). #>
+    param($Event)
+    $now = [datetime]::UtcNow
+    switch ([string](Get-Prop $Event 'event')) {
+        'init' {
+            $reported = [string](Get-Prop (Get-Prop $Event 'init') 'model')
+            if ($reported -and $Model -and $reported -cne $Model) {
+                $script:AgyModelMismatch = "Antigravity reported model '$reported', expected '$Model'."
+                Write-QueueProviderError $display $script:AgyModelMismatch $now
+            }
+        }
+        'step_update' {
+            $step = Get-Prop $Event 'step_update'
+            $tool = Get-Prop $step 'tool_info'
+            $state = [string](Get-Prop $step 'state')
+            switch ([string](Get-Prop $step 'step_type')) {
+                'tool' {
+                    $name = [string](Get-Prop $step 'tool_name')
+                    if ($state -eq 'ERROR') {
+                        Show-QueueToolFailure $display ([string](Get-Prop (Get-Prop $tool 'error') 'message')) 'A tool reported an error.' $now
+                    }
+                    elseif ($state -eq 'ACTIVE') {
+                        $kind = switch ($name) { 'run_command' { 'Bash' } { $_ -in @('read_file', 'view_file', 'grep_search', 'find_by_name', 'list_dir') } { 'Read' } { $_ -in @('write_file', 'edit_file', 'write_to_file','replace_file_content', 'multi_replace_file_content', 'sed_file') } { 'Write' } default { $name } }
+                        Set-QueueToolActivity $display $kind ([string](Get-Prop (Get-Prop $tool 'parameters') 'CommandLine'))
+                    }
+                }
+                'agent_response' { if ($state -eq 'DONE') { Write-QueueNarrative $display ([string](Get-Prop $step 'text_delta')) $now } }
+            }
+        }
+        'result' {
+            $script:FinalResultEvent = $Event
+            $display.Activity = ''
+            $result = Get-Prop $Event 'result'
+            $status = [string](Get-Prop $result 'status')
+            if ($status -cne 'SUCCESS') { Write-QueueProviderError $display ("run ended {0}: {1}" -f $status, [string](Get-Prop $result 'error')) $now }
+        }
+    }
+    Show-QueueActivity $display $now
+}
+
+function Invoke-AntigravityRun {
+    $ErrorActionPreference = 'Stop'
+    if ($ReadOnly -or $NoEdits -or $ResumeSession) { throw 'Antigravity runs only fresh implementation sessions (no judgments, reviews or resumed sessions).' }
+    if (-not (Test-AgyWorkerModel -Model $Model)) { throw "Antigravity workers need an explicit Gemini model (the Gemini quota group); got '$Model'." }
+    $cli = Resolve-AgyWorkerCli
+    Assert-AgyWorkerProfile -Cli $cli -WorkingDirectory $RepoRoot
+    # The guard hook goes where agy loads workspace hooks. A project file there would be overwritten, so refuse.
+    $hooksPath = Join-Path $RepoRoot ($script:AgyWorkerHooksRelative -replace '/', '\')
+    $hooksDirectory = Split-Path -Parent $hooksPath
+    $hooksParent = Get-Item -LiteralPath $hooksDirectory -Force -ErrorAction SilentlyContinue
+    if ($null -ne $hooksParent -and (-not $hooksParent.PSIsContainer -or ($hooksParent.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+        throw 'Antigravity run refused: .agents must be a local directory inside the worktree.'
+    }
+    $createdDirectory = -not (Test-Path -LiteralPath $hooksDirectory)
+    $taskDirectory = Split-Path -Parent $ResultPath
+    $settingsPath = Join-Path $taskDirectory 'agy-queue-settings.json'
+    [IO.File]::WriteAllText($settingsPath, (New-AgyWorkerSettingsJson -Worktree $RepoRoot), $utf8)
+    $hookSource = Join-Path $taskDirectory 'agy-queue-hooks.json'
+    [IO.File]::WriteAllText($hookSource, (New-AgyWorkerHooksJson -GuardScript (Join-Path $PSScriptRoot 'godot-launch-hook.js')), $utf8)
+
+    $arguments = @('--input-format', 'stream-json', '--output-format', 'stream-json', '--sandbox', '--mode', 'accept-edits',
+        '--disable-slash-commands', '--settings', $settingsPath, '--json-schema', $SchemaPath, '--model', $Model)
+    if ($MaxMinutes -gt 0) { $arguments += @('--print-timeout', ('{0}s' -f [int][Math]::Ceiling($MaxMinutes * 60))) }
+    # ReadAllText: Get-Content's string carries PS* note properties that Windows PowerShell's ConvertTo-Json would serialize.
+    $message = @{ event = 'user'; message = @{ content = [IO.File]::ReadAllText($PromptPath, $utf8) } } | ConvertTo-Json -Compress -Depth 5
+
+    # Subscription routing only: no key, ADC or project reaches agy. The guard file itself is a denied path.
+    $environment = @{}
+    foreach ($name in $script:AgyBillingEnvironment) { $environment[$name] = $null }
+    $denied = @($script:AgyWorkerHooksRelative, '.git') + @(ConvertFrom-Json -InputObject $env:AGENT_QUEUE_DENIED_PATHS)
+    $environment['AGENT_QUEUE_DENIED_PATHS'] = ConvertTo-Json -Compress -InputObject $denied
+
+    $previous = $null
+    $writer = $null
+    $wroteHook = $false
+    try {
+        if ($createdDirectory) { $null = New-Item -ItemType Directory -Path $hooksDirectory }
+        [IO.File]::Move($hookSource, $hooksPath)
+        $wroteHook = $true
+        $writer = [IO.StreamWriter]::new($EventsPath, $false, $utf8)
+        $writer.AutoFlush = $true
+        $previous = Set-QueueEnvironment -Values $environment
+        $code = Invoke-QueueAgentProcess -FilePath $cli -Arguments $arguments -WorkingDirectory $RepoRoot -StderrPath $StderrPath `
+            -StdinText ($message + "`n") -OnLine { param($line) Write-QueueRunnerEvent $line } -OnIdle { Show-QueueActivity $display } -QuietNoticeMinutes 0 `
+            -Done { $null -ne $script:FinalResultEvent } -FinishedGraceSeconds $FinishedGraceSeconds -MaxMinutes $MaxMinutes -OwnedPrefix $RepoRoot `
+            -RunId $RunId -ProcessLogPath $ProcessLogPath -LeftoverGraceSeconds $LeftoverGraceSeconds -StatusPath $StatusPath
+    }
+    finally {
+        if ($null -ne $writer) { $writer.Dispose() }
+        if ($null -ne $previous) { $null = Set-QueueEnvironment -Values $previous }
+        if ($wroteHook) { Remove-QueueAgyWorkerHook -Worktree $RepoRoot -RequireMatch }
+        if ($createdDirectory -and (Test-Path -LiteralPath $hooksDirectory) -and -not (Get-ChildItem -LiteralPath $hooksDirectory -Force | Select-Object -First 1)) {
+            Remove-Item -LiteralPath $hooksDirectory -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $result = Get-Prop $script:FinalResultEvent 'result'
+    $status = [string](Get-Prop $result 'status')
+    if ($status -cne 'SUCCESS') {
+        # The host classifies quota and login failures from stderr.
+        [IO.File]::AppendAllText($StderrPath, ("Antigravity run ended {0}: {1}`n" -f $status, [string](Get-Prop $result 'error')), $utf8)
+        if ($code -eq 0) { $code = 1 }
+    }
+    if ($script:AgyModelMismatch) {
+        [IO.File]::AppendAllText($StderrPath, ($script:AgyModelMismatch + "`n"), $utf8)
+        return 1
+    }
+    if ($code -ne 0) { return $code }
+    $structured = Get-Prop $result 'structured_output'
+    if ($null -ne $structured) { [IO.File]::WriteAllText($ResultPath, ($structured | ConvertTo-Json -Depth 20), $utf8) }
+    elseif ($null -ne $result) { $null = Save-ResultFromText -Text ([string](Get-Prop $result 'response')) -Path $ResultPath }
+    if (-not (Test-ResultFile -Path $ResultPath)) { Write-Host "Antigravity produced no parseable task result. Logs: $EventsPath and $StderrPath" }
+    return $code
+}
+
 $previousEncoding = [Console]::OutputEncoding
 $previousErrorAction = $ErrorActionPreference
 $previousProject = $null
@@ -551,6 +672,7 @@ try {
         'claude' { Invoke-ClaudeRun }
         'codex'  { Invoke-CodexRun }
         'qwen'   { Invoke-QwenRun }
+        'antigravity' { Invoke-AntigravityRun }
     }
     if ($display.UnrecognizedSummary) {
         Write-Host "[$provider] Some public reasoning summary output could not be displayed. See events.jsonl."

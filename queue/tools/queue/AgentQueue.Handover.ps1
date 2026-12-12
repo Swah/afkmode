@@ -35,7 +35,7 @@ function Get-QueueHandoverRuntime {
        when it has one (`agent:` metadata), else the other model family. #>
     param([string]$StoppedProvider = '', [string]$WatcherAgent = 'auto', [string]$TaskAgent = 'any')
     if ($WatcherAgent -and $WatcherAgent -ne 'auto') { return $WatcherAgent }
-    if ($TaskAgent -in @('claude', 'codex', 'qwen')) { return 'auto' }
+    if ($TaskAgent -in @('claude', 'codex', 'qwen', 'antigravity')) { return 'auto' }
     switch ($StoppedProvider) { 'claude' { return 'codex' } 'codex' { return 'claude' } default { return 'claude' } }
 }
 

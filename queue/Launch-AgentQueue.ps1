@@ -34,18 +34,6 @@ if ($QueueArguments.Count -and $QueueArguments[0] -ieq '/stats') {
     & (Join-Path $PSScriptRoot 'tools\queue\Show-QueueStats.ps1') -ProjectRoot $projectRoot -Options $QueueArguments
     exit $LASTEXITCODE
 }
-# The dashboard is local and read-only too: /dashboard starts it if needed and opens it, /dashboard:stop and
-# /dashboard:status manage the server. Like /stats it fetches no engine and starts no watcher.
-if ($QueueArguments.Count -and $QueueArguments[0] -imatch '^/dashboard(:stop|:status)?$') {
-    $dashboardCommand = $Matches[1]
-    $dashboardSection = if (Test-Path -LiteralPath (Join-Path $projectRoot '.afkmode/config.yml')) { Get-QueueResolvedSection -ProjectRoot $projectRoot } else { @{} }
-    $dashboardSettings = Get-QueueDashboardSettings -Section $dashboardSection
-    $dashboardArguments = @{ Port = $dashboardSettings.Port; SharedState = $(if ($env:AGENT_QUEUE_SHARED_STATE) { $env:AGENT_QUEUE_SHARED_STATE } else { Get-QueueDefaultSharedState $dashboardSection }) }
-    switch ($dashboardCommand) { ':stop' { $dashboardArguments.Stop = $true } ':status' { $dashboardArguments.Status = $true } default { $dashboardArguments.Open = $true } }
-    $global:LASTEXITCODE = 0
-    & (Join-Path $PSScriptRoot 'tools\queue\Start-QueueDashboard.ps1') @dashboardArguments
-    exit $LASTEXITCODE
-}
 # This launcher owns the settings of its watcher run: they are resolved once, written to a file of this run
 # (<project>\.agent-run\engine\settings-<pid>-<ticks>.json) that every process of the watcher reads, and the
 # file is deleted when the launcher ends.

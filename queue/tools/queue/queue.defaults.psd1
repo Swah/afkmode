@@ -23,8 +23,9 @@
     # Agent accounts, in fallback order. Selection ranks the accounts that are not cooling down by how
     # much unspent capacity is about to be forfeited, so several subscriptions share the queue; config
     # order only breaks ties. None by default: list them in the profile (queue.Accounts).
-    #   Provider: claude | codex | qwen        Home: the account's config directory (~ = user profile)
-    # claude -> CLAUDE_CONFIG_DIR, codex -> CODEX_HOME, qwen -> local Ollama (no home needed).
+    #   Provider: claude | codex | qwen | antigravity        Home: the account's config directory (~ = user profile)
+    # claude -> CLAUDE_CONFIG_DIR, codex -> CODEX_HOME, qwen -> local Ollama (no home needed),
+    # antigravity -> the machine's one agy login, Gemini quota group (no home; opt-in, README "Antigravity workers").
     # Other keys: Name, Kind ('api' for a credits account), Weight (default 1.0; below 1 spends the account
     # less eagerly), HighModel (replaces the `high` model for that account), WindowsSandbox ('unelevated'
     # (default) or 'elevated'; the elevated backend raises a UAC prompt), PingModels and ExpectedPlan
@@ -49,7 +50,8 @@
     # account less eagerly than an equivalent personal one).
 
     # Which provider a task runs on when the watcher is started with -Agent auto. A task can ask
-    # for one runtime with `agent: claude|codex` in its metadata.
+    # for one runtime with `agent: claude|codex` in its metadata. Antigravity is opt-in: add it here
+    # (with an antigravity account) or pin it, never by default.
     AutoOrder = @('claude', 'codex')
 
     # Model and effort per provider and difficulty (`difficulty: low|high|complex` in the issue metadata).
@@ -62,6 +64,8 @@
         claude = @{ low = @{ Model = 'claude-sonnet-5-5'; Effort = 'medium' }; high = @{ Model = 'claude-opus-5-5'; Effort = 'high' }; complex = @{ Model = 'claude-opus-5-5'; Effort = 'high' } }
         codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.2-sol'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' } }
         qwen   = @{ low = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' }; high = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' } }
+        # Gemini slugs only (`agy models`); the slug carries the thinking level.
+        antigravity = @{ low = @{ Model = 'gemini-4-hydrogen-medium'; Effort = 'none' }; high = @{ Model = 'gemini-4-neon-high'; Effort = 'none' } }
     }
 
     # When a provider says the account is out of quota, skip that account for this long.
@@ -79,11 +83,6 @@
     # Host gate runs at once on this machine, across all slots, whatever Parallel is (four parallel
     # suites once took 45 minutes each).
     GateConcurrency = 2
-    # The read-only local dashboard (README.md, "Dashboard"): every project's runs and complete logs at
-    # http://127.0.0.1:<Port>/. AutoStart: a parallel watcher starts it hidden when it is not running; only
-    # START_AGENT_QUEUE.cmd /dashboard opens a browser. TraceTabs: the older per-slot terminal tabs
-    # (Watch-QueueTrace.ps1 -All -Follow), off because each new Windows Terminal tab takes the foreground.
-    Dashboard = @{ Port = 8765; AutoStart = $true; TraceTabs = $false }
     # Worktree retention (README.md, "Worktree lifecycle and review evidence"). A published success
     # removes its worktree; a blocked, failed or owner-stopped run, or one whose worker asked
     # (preserve_worktree, owner_review), keeps it this many days (0 = remove at once). An experiment

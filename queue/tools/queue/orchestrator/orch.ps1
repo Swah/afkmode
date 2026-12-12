@@ -6,7 +6,7 @@ param(
     # run: implement = the task; fix = a follow-up round (review findings, merge conflict, empty report);
     # review = an independent read-only review of the task's diff.
     [ValidateSet('implement', 'fix', 'review')][string]$Kind = 'implement',
-    [ValidateSet('auto', 'claude', 'codex', 'qwen')][string]$Runtime = 'auto',
+    [ValidateSet('auto', 'claude', 'codex', 'qwen', 'antigravity')][string]$Runtime = 'auto',
     # 'auto', an account name from the queue settings, or provider:name.
     [string]$Account = 'auto',
     [string]$Model = '',
@@ -184,22 +184,9 @@ function Get-SessionId {
 }
 
 function Get-Usage {
-    <# Token totals from the runner's event log (Claude: the result event; Codex: turn.completed). #>
     param([string]$EventsPath)
-    $u = [ordered]@{ input = 0; cached = 0; output = 0; cost_usd = $null }
-    if (-not (Test-Path -LiteralPath $EventsPath)) { return $u }
-    foreach ($line in [IO.File]::ReadLines($EventsPath)) {
-        if ($line -notmatch '"type"\s*:\s*"(result|turn\.completed)"') { continue }
-        try { $e = $line | ConvertFrom-Json } catch { continue }
-        $usage = Get-Prop $e 'usage'
-        if ($null -eq $usage) { continue }
-        $u.input += [long](Get-Prop $usage 'input_tokens')
-        $u.cached += [long](Get-Prop $usage 'cache_read_input_tokens') + [long](Get-Prop $usage 'cached_input_tokens')
-        $u.output += [long](Get-Prop $usage 'output_tokens')
-        $cost = Get-Prop $e 'total_cost_usd'
-        if ($null -ne $cost) { $u.cost_usd = [double]$cost }
-    }
-    return $u
+    $usage = Get-QueueRunUsage -EventsPath $EventsPath
+    return [ordered]@{ input = $usage.input; cached = $usage.cached; output = $usage.output; cost_usd = $usage.cost_usd }
 }
 
 function Invoke-Run {

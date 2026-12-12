@@ -190,11 +190,6 @@ Invoke-QueueParallelHost -RepoRoot '$main' -Repository 'owner/repo' -Config (Get
                 $null = Assert-That ($done1 -match 'queue probe: passed' -and $done1 -match 'game gate: skipped') 'the host ran only the gate the change needed: the queue probe passed, the failing game gate was skipped'
                 [IO.File]::WriteAllText((Join-Path $state 'STOP_AFTER_CURRENT'), '')
                 $null = Assert-That (Wait-SmokeUntil -Seconds 10 -Condition { $hostProc.HasExited }) 'and the host stops cleanly when asked to drain'
-                $end = Get-Content -LiteralPath (Join-Path $state 'queue-ledger.jsonl') -Encoding UTF8 | ForEach-Object { $_ | ConvertFrom-Json } |
-                    Where-Object { $_.kind -eq 'slot-end' -and $_.issue -eq 1 } | Select-Object -Last 1
-                $null = Assert-That ($end.title -eq (& $issue 1).title -and
-                    (Test-Path -LiteralPath (Join-Path $state "slots\1-$($end.run).log")) -and
-                    (Test-Path -LiteralPath (Join-Path $state "task-1-$($end.run)\events.jsonl"))) 'the dashboard retains the finished run title, trace and provider events after publication and cleanup'
                 $report = & python -B (Join-Path $PSScriptRoot 'queue_stats.py') $state $state owner/repo --json | ConvertFrom-Json
                 $attempt = $report.attempts[0]
                 $null = Assert-That ($report.attempts.Count -eq 1 -and $attempt.published -and $attempt.repo -eq 'owner/repo' -and

@@ -3,7 +3,7 @@ param(
     [string]$Repository = '',
     # GitHub account to act as (default: GitHubUser of the queue settings).
     [string]$GitHubUser = '',
-    [ValidateSet('auto', 'claude', 'codex', 'qwen')][string]$Agent = 'auto',
+    [ValidateSet('auto', 'claude', 'codex', 'qwen', 'antigravity')][string]$Agent = 'auto',
     # 'auto', an account name from the queue settings, or provider:name.
     [string]$Account = 'auto',
     [string]$Model = '',
@@ -95,31 +95,15 @@ catch { throw "Another queue watcher already owns this checkout ($lockPath)." }
 
 try {
     $null = Assert-QueueGitLfsReady -RepoRoot $repoRoot
-    Register-QueueStateRoot -StateRoot $runRoot -Repository $Repository
+    Register-QueueStateRoot -StateRoot $runRoot
     Set-QueueEngineMark -Name 'current'
     if ($useSlots) {
         # Parallel slots: tasks run in worktrees, so this checkout may be dirty; the single-slot
         # stale claim (active-task.json) is still recovered first in case the last run was serial.
         Resolve-QueueStaleClaim -RepoRoot $repoRoot -Repository $Repository
-        # Read-only companions, started only after owning the watcher lock, never for dry runs or other
-        # watchers. The dashboard (README.md, "Dashboard") starts hidden when no copy runs yet, before the
-        # watcher's lifetime job exists, so it outlives this watcher; it never opens a browser, and a
-        # failure is only a warning. Per-slot terminal trace tabs are opt-in (Dashboard.TraceTabs): each
-        # new Windows Terminal tab takes the foreground.
-        $dashboard = $null
-        $previousExit = Get-Variable LASTEXITCODE -Scope Global -ValueOnly -ErrorAction SilentlyContinue
-        try {
-            $dashboard = Get-QueueDashboardSettings -Section $config
-            if ($dashboard.AutoStart -and -not (Get-QueueFakeGitHubRoot)) {
-                $global:LASTEXITCODE = 0
-                $null = Invoke-QueueWithoutGitHubCredential { & (Join-Path $PSScriptRoot 'Start-QueueDashboard.ps1') -Port $dashboard.Port -Quiet }
-                if ($LASTEXITCODE -eq 0) { Write-Host ("Queue dashboard (read-only): http://127.0.0.1:{0}/ - open it with START_AGENT_QUEUE.cmd /dashboard" -f $dashboard.Port) }
-                else { Write-Host 'The queue runs without the dashboard (see the warning above).' }
-            }
-        }
-        catch { Write-Warning "The queue dashboard could not start: $($_.Exception.Message). The queue runs without it." }
-        finally { $global:LASTEXITCODE = $previousExit }
-        if ($dashboard -and $dashboard.TraceTabs -and -not (Get-QueueFakeGitHubRoot)) {
+        # Read-only companion: one live trace tab/window per slot, including slots claimed later.
+        # Start only after owning the watcher lock, never for dry runs or other watchers.
+        if (-not (Get-QueueFakeGitHubRoot)) {
             try {
                 $traceScript = Join-Path $PSScriptRoot 'Watch-QueueTrace.ps1'
                 $psExe = (Get-Command powershell.exe -ErrorAction Stop).Source

@@ -119,6 +119,8 @@ if ($Part -eq 'fast') {
         if ($only.engine) { . (Join-Path $PSScriptRoot 'tests\Test-QueueSettings.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
         if ($only.engine) { . (Join-Path $PSScriptRoot 'tests\Test-StaleSettings.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
         if ($only.auth) { . (Join-Path $PSScriptRoot 'tests\Test-GitHubAuth.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
+        # The opt-in Antigravity worker: quota ranking and one stub runner launch (about 4 s).
+        if ($only.auth) { . (Join-Path $PSScriptRoot 'tests\Test-AntigravityWorker.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
         # Human-validation experiments: metadata, admission, evidence, completion, one stub run.
         # In the 'auth' part's process (the shortest), so the fast checks keep four parts side by side.
         if ($only.validation) { . (Join-Path $PSScriptRoot 'tests\Test-HumanValidation.ps1') -QueueDir $PSScriptRoot -Scratch $Scratch }
@@ -230,9 +232,6 @@ if ($Part -eq 'fast') {
             $workerGuard = Invoke-TestNative -File (Get-Command node).Source -Arguments @((Join-Path $PSScriptRoot 'tests\Test-WorkerGuard.js')) -Seconds 30
             Assert-That ($workerGuard.ExitCode -eq 0) 'node tests\Test-WorkerGuard.js passes: denied paths and a refuse-every-engine project, look-alikes allowed, a hook without its list fails closed'
             if ($workerGuard.ExitCode -ne 0) { Write-Host $workerGuard.Output }
-            $dashboardTest = Invoke-TestNative -File (Get-Command node).Source -Arguments @((Join-Path $PSScriptRoot 'tests\Test-QueueDashboard.js')) -Seconds 30
-            Assert-That ($dashboardTest.ExitCode -eq 0) 'node tests\Test-QueueDashboard.js passes: runs keyed by project and run, every attempt and its whole log readable across partial writes, stale records marked, loopback-only and read-only with no foreign host, cross-origin caller or path outside a run'
-            if ($dashboardTest.ExitCode -ne 0) { Write-Host $dashboardTest.Output }
         }
 
         Write-Host 'Who may be claimed'
@@ -772,9 +771,14 @@ exit 0
         Assert-That ($parent -eq 'agent-recovery/145/run1-2' -and $child -eq "agent-recovery/9/run2-2/$tip" -and $same -eq "agent-recovery/145/run1/$tip") 'a name that is a folder of refs, or sits under a branch, gets -2; the same commit reuses its ref'
         $null = & $rg @('checkout', '-q', '-b', 'queue/issue-145')
         [IO.File]::WriteAllText((Join-Path $rr 'a.txt'), "work`n")
+        $null = New-Item -ItemType Directory -Path (Join-Path $rr '.agents')
+        [IO.File]::WriteAllText((Join-Path $rr $script:AgyWorkerHooksRelative),
+            (New-AgyWorkerHooksJson -GuardScript (Join-Path $PSScriptRoot 'godot-launch-hook.js')))
         $kept = Save-QueuePreservedWork -RepoRoot $rr -Branch 'queue/issue-145' -IssueNumber 145 -RunId 'run1'
         $existing = (& $rg @('rev-parse', "agent-recovery/145/run1/$tip")).Trim()
         Assert-That ($kept -eq 'agent-recovery/145/run1-2' -and $existing -eq $tip -and (Test-QueueRunRecoveryRef -Ref "agent-recovery/145/run1-2/$tip" -IssueNumber 145 -RunId 'run1')) 'preserving work beside a candidate keeps both refs, and the run still recognises its renamed candidate'
+        Assert-That (((& $rg @('ls-tree', '-r', '--name-only', $kept)).Trim() -eq 'a.txt') -and
+            ((& $rg @('show', "${kept}:a.txt")).Trim() -eq 'work')) 'preserving interrupted work excludes the temporary Antigravity guard and keeps the worker edit'
 
 
         Write-Host 'What a stop may interrupt'
@@ -1774,9 +1778,6 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\tests\fixtures\base') -Destination $fixtureProject -Recurse
     $env:AFKMODE_CONFIG_DIR = Join-Path $scratchDir 'afkmode-config'
     $env:AFKMODE_PROFILE = Join-Path $scratchDir 'no-profile.yml'
-    # Share gate and map-proof slots within this fixture only. Concurrent offline suites
-    # otherwise spend their deadlines waiting on each other's stub recorders.
-    $env:AGENT_QUEUE_GATE_NAMESPACE = "AgentQueueFixture-$owner"
     # Parts stand in for the project at the engine folder (what the offline checks use when no project root is
     # set); a launcher's settings file for that root hands them the fixture's settings.
     $null = Get-QueueResolvedSection -ProjectRoot $fixtureProject -Refresh

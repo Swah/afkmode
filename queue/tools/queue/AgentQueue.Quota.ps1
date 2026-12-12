@@ -7,9 +7,16 @@ Set-StrictMode -Version Latest
 #   Codex  -> `codex app-server` JSON-RPC `account/rateLimits/read`
 #   Claude -> the read-only OAuth usage endpoint the account ping also uses (structured JSON), with
 #             `claude -p /usage` text as a fallback when the endpoint or the saved token is unavailable
-# Both return @{ FiveHour = @{ UsedPercent; ResetsAt (unix s) }; Weekly = @{ ... }; Source } ($null parts allowed).
+#   Antigravity (opt-in) -> `agy usage --json`, the Gemini quota group (AgentQueue.Antigravity.ps1)
+# All return @{ FiveHour = @{ UsedPercent; ResetsAt (unix s) }; Weekly = @{ ... }; Source } ($null parts allowed).
 # Unavailable or ambiguous telemetry is $null, never 100%: only a reported percentage is usage.
 # Everything must run under Windows PowerShell 5.1 (no ProcessStartInfo.ArgumentList, no ConvertFrom-Json -Depth).
+
+. (Join-Path $PSScriptRoot 'AgentQueue.Antigravity.ps1')
+
+# Providers whose accounts report rolling 5-hour and weekly usage windows (quota-ranked, rechecked,
+# measured for task cost). Others (local models) are unmetered.
+$script:QueueMeteredProviders = @('claude', 'codex', 'antigravity')
 
 # ---- Codex ------------------------------------------------------------------------------------
 
@@ -583,6 +590,7 @@ function Get-QueueAccountUsageWindows {
     $windows = switch ($Account.Provider) {
         'claude' { Get-ClaudeUsageWindows -ClaudeConfigDir $Account.Home -TimeoutSeconds 60 }
         'codex' { Get-CodexRateLimitWindows -CodexPath (Get-CodexRateLimitExecutable) -CodexHome $Account.Home -WorkingDirectory $RepoRoot -TimeoutSeconds 30 }
+        'antigravity' { Get-AntigravityUsageWindows -WorkingDirectory $RepoRoot -TimeoutSeconds 30 }
         default { throw "No usage reader for provider '$($Account.Provider)'." }
     }
     if ($null -ne $windows) {
