@@ -89,6 +89,12 @@
     # START_AGENT_QUEUE.cmd /dashboard opens it at any time. TraceTabs: the older per-slot terminal tabs
     # (Watch-QueueTrace.ps1 -All -Follow), off because each new Windows Terminal tab takes the foreground.
     Dashboard = @{ Port = 8765; AutoStart = $true; OpenOnStart = $true; TraceTabs = $false }
+    # Opt-in host-run headless browser for a project's web export (docs/browser-broker.md). Enabled: the
+    # project's choice (.afkmode/config.yml). Browser: the absolute path of the approved chrome.exe, msedge.exe
+    # or chrome-headless-shell.exe (machine.yml), outside every checkout; BrowserSha256 optionally pins it.
+    # ExportRoot: the project-relative export folder each task worktree serves (for example build/web).
+    BrowserBroker = @{ Enabled = $false; Browser = ''; BrowserSha256 = ''; ExportRoot = ''; IdleMinutes = 15; LifetimeMinutes = 360
+        StartSeconds = 45; MaxScreenshots = 400; MaxFileMegabytes = 512 }
     # Worktree retention (README.md, "Worktree lifecycle and review evidence"). A published success
     # removes its worktree; a blocked, failed or owner-stopped run, or one whose worker asked
     # (preserve_worktree, owner_review), keeps it this many days (0 = remove at once). An experiment

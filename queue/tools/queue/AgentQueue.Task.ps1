@@ -3,6 +3,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentQueue.IssueRequests.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Findings.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Completion.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.Browser.ps1')
 
 # One task from claim to outcome. The host does every git and GitHub mutation; the agent only edits files.
 
@@ -703,6 +704,8 @@ function Invoke-QueueTask {
     $refinementWatcher = $null
     $refinementLines = @()
     $channelOpen = $false
+    # The opt-in headless browser broker (AgentQueue.Browser.ps1); $null unless the project enables it.
+    $browserBroker = $null
     $notes = { param($text) if ($Worktree) { try { Add-QueueTaskNote -StateRoot $stateRoot -IssueNumber $IssueNumber -Text $text } catch { } } }
 
     try {
@@ -790,6 +793,14 @@ function Invoke-QueueTask {
             $budgetLine = Format-QueueBudgetLine -Policy (Get-QueueRunBudgetPolicy -Config $Config -Difficulty $difficulty -OverrideMinutes $override.Minutes -OverrideReason $override.Reason)
             foreach ($warning in @(Get-QueueAuthoringWarnings -Body $body)) { & $notes "authoring: $warning" }
         }
+        # A project that opted in (queue.BrowserBroker) gets its host-run headless browser before the worker
+        # starts; enabled but unable to start is a host error, never a worker told about a missing browser.
+        if ($Worktree -and -not $reviewResume) {
+            $hostCheckout = ''
+            try { $hostCheckout = Get-QueueRepoRoot } catch { }
+            $browserBroker = Start-QueueBrowserBroker -Config $Config -StateRoot $stateRoot -Work $work -IssueNumber $IssueNumber -RunId $runId -Checkout $hostCheckout -ProcessLog $processLog
+            if ($browserBroker) { & $notes ("headless browser broker: pid {0}, {1}, export {2}" -f $browserBroker.Pid, $browserBroker.Origin, $browserBroker.ExportRoot) }
+        }
         $packet = New-QueueTaskPacket -Issue $issue -Repository $Repository -Branch $branch -BaseSha $baseSha `
             -Account $account -Model $model -Difficulty $difficulty -RestoredWork $restored -RestoredConflicts $restoredConflicts `
             -TrustedLogins $trustedLogins -BudgetLine $budgetLine
@@ -806,6 +817,7 @@ function Invoke-QueueTask {
         $packet += "`n## Review evidence folder`n`n``$evidenceDir`` (also in the environment variable ``AGENT_QUEUE_EVIDENCE_DIR``)." +
             " Save screenshots, videos, contact sheets and other review artifacts for the owner there, not only in the worktree: this folder is outside your worktree, survives its removal whatever the outcome, and its files are listed in the host's issue comment." +
             " It is this issue's folder across attempts$(if ($earlierEvidence) { " and already holds $earlierEvidence file(s) from earlier attempts" }): use descriptive file names, overwrite your own earlier captures rather than duplicating them, and do not delete others. Never put secrets or credentials in it.`n"
+        $packet += Get-QueueBrowserPacketSection -Broker $browserBroker
         [IO.File]::WriteAllText($currentTask, $packet, [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText((Join-Path $taskRoot 'task.md'), $packet, [Text.UTF8Encoding]::new($false))
         $basePrompt = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'task-prompt.md')
@@ -1994,6 +2006,8 @@ function Invoke-QueueTask {
         # (Complete-QueueActiveClaim). A parallel slot's claim is its slot record instead.
         $script:QueueTaskEvidenceDir = ''
         $env:AGENT_QUEUE_EVIDENCE_DIR = $null
+        # The host-owned browser ends with the task whatever the outcome, a stop-issue park included.
+        Stop-QueueBrowserBroker -Broker $browserBroker
         if (-not $stopClaimed) {
             if ($channelOpen) { try { $null = Complete-QueueRefinementChannel -StatePath $refinementState -Repository $Repository -IssueNumber $IssueNumber -Watcher $refinementWatcher } catch { } }
             Remove-Item -LiteralPath $currentTask -Force -ErrorAction SilentlyContinue

@@ -290,7 +290,7 @@ function Test-QueueSettings {
         throw "queue.Repair.EngineIssueDetail must be 'structured' (the default) or 'full', not '$($Section['Repair']['EngineIssueDetail'])'."
     }
     $defaults = Import-PowerShellDataFile -LiteralPath (Join-Path $script:QueueConfigDir 'queue.defaults.psd1')
-    foreach ($name in 'Dashboard', 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {
+    foreach ($name in 'Dashboard', 'BrowserBroker', 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {
         if ($Section.ContainsKey($name) -and $Section[$name] -is [hashtable] -and $defaults[$name] -is [hashtable]) {
             foreach ($key in @($Section[$name].Keys)) {
                 if (-not $defaults[$name].ContainsKey($key)) { Write-Warning "Unknown queue setting $name.$key (the engine ignores it; check the spelling against queue.defaults.psd1)." }
