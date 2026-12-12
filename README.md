@@ -2,9 +2,15 @@
 
 **Take yourself out of the loop.** Point at your screen and talk to turn feedback into GitHub issues, then let Claude Code and Codex turn them into checked commits while you're away.
 
+## Philosophy
+
+The goal is to ship useful work faster with as little human coordination as possible. Agents should make routine decisions, solve problems and complete authorized work independently. afkmode favors standing authorization, automatic recovery and straightforward coordination over repeated approvals or speculative restrictions. Small, practical protections help preserve work and keep concurrent tasks moving; they are not a reason to add friction to ordinary development. Ask for the owner's input when it is genuinely needed, not as a default.
+
+The same principle guides contributions to afkmode itself: see [AGENTS.md](AGENTS.md).
+
 ## ✨ What it fixes
 
-- 🛑 **Agents stop to ask.** On routine, reversible choices the agent records the question, makes the reasonable call and keeps going. Risky ones (spending, credentials, anything irreversible) wait for your verdict.
+- 🛑 **Agents stop to ask.** The agent makes reasonable choices and keeps going, recording important decisions for later. Only consequential choices outside its existing authorization need your verdict.
 - 🧱 **One failure halts the batch.** Each task runs in its own git worktree. A failed task gets a fix round, then is parked with its work and logs while the other tasks keep running.
 - ✅ **Broken work reaches main.** Your project's checks run when an agent stops and again before anything is published, fast-forwards included.
 - 🔐 **Permission prompts stall the agent.** Permission recovery steers it toward a simpler command instead of waiting for you.

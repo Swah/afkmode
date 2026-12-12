@@ -100,7 +100,7 @@ target_branch: main
 ```
 
 - 🔀 **Routine choices:** the agent makes reversible decisions itself and records them.
-- ✋ **Big decisions:** spending, credentials, publishing outside the repository and irreversible changes stop the task as `agent:blocked`. You answer with a verdict label such as `decision:accept`, `decision:alt-1` or `decision:reject`.
+- ✋ **Decisions that need you:** the agent works independently within its authorization. If a consequential decision exceeds that authorization (for example, new spending, credential changes, external publication or irreversible data loss), it can ask for a verdict such as `decision:accept`, `decision:alt-1` or `decision:reject` while unrelated tasks keep moving.
 
 The full field list, decisions and follow-up issues are under "Writing tasks" in the reference below.
 
