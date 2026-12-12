@@ -473,8 +473,9 @@ function Invoke-QueueTask {
     $target = Get-MetadataValue -Body $body -Name 'target_branch'
     if (-not $target) { $target = $StartBranch }
     $branch = $target
-    if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target $target -Body $body)) {
-        return [pscustomobject]@{ Outcome = 'wait'; Reason = "target_branch '$target' is not the bound branch $(Get-QueueBoundBranch -Config $Config); nothing claimed."; RetryAt = (Get-Date).AddHours(1) }
+    $branchProblem = Get-QueueTargetBranchProblem -Config $Config -Target $target -Body $body
+    if ($branchProblem) {
+        return [pscustomobject]@{ Outcome = 'wait'; Reason = "#$IssueNumber is not claimable: $branchProblem; nothing claimed."; RetryAt = (Get-Date).AddHours(1) }
     }
     # An engine repair filed in this repository publishes only under the engine folder.
     Use-QueueTaskScope -Config $Config -Repository $Repository -Body $body
@@ -646,6 +647,8 @@ function Invoke-QueueTask {
     $fresh = Get-QueueIssue -Repository $Repository -Number $IssueNumber
     if ((Get-LabelNames -Issue $fresh) -notcontains 'agent:ready' -or [string]$fresh.state -ne 'OPEN' -or
         (Get-QueueAdmissionProblem -Body ([string]$fresh.body) -Labels @(Get-LabelNames -Issue $fresh) -Config $Config) -or
+        # the target chosen above must still be the one the issue declares (an owner edit re-decides it at the next claim)
+        -not [string]::Equals((Get-MetadataValue -Body ([string]$fresh.body) -Name 'target_branch'), (Get-MetadataValue -Body $body -Name 'target_branch'), [StringComparison]::Ordinal) -or
         ($reviewResume -and ((Get-QueuePreservedBranch -Issue $issue) -ne (Get-QueuePreservedBranch -Issue $fresh) -or
                 $taskContext -cne (Get-QueueReviewTaskContext -Issue $fresh -TrustedLogins $trustedLogins)))) {
         & $notStarted 'the issue was taken or changed before this watcher could claim it' 'withdrawn' ((Get-Date).AddSeconds(30))
@@ -1494,8 +1497,11 @@ function Invoke-QueueTask {
                                         -Body ("The independent review could not run: $models rejected the configured model (model_not_found). Fix the reviewer model for that account in the queue settings (Models, or the account's HighModel) to one the account offers, verified with ``tools/queue/Ping-AllAccounts.ps1``.`n`nAffected task: #$IssueNumber, preserved on its recovery branch.") `
                                         -Signature 'review:model-unsupported' -Affected @($IssueNumber) -Target $target -Config $Config
                                     if ($repair.Number -gt 0) { Set-QueueHold -StateRoot $stateRoot -IssueNumber $IssueNumber -RepairIssue $repair.Number -Reason 'review:model-unsupported' }
-                                    $what = if ($repair.Number -gt 0) { "Waiting for repair #$($repair.Number) ($($repair.State)) and a watcher restart." } else { "No repair task could be filed ($($repair.State))." }
-                                    return (& $park $(if ($repair.Number -gt 0) { 'agent:ready' } else { 'agent:infra-blocked' }) "**No compatible reviewer.** $($reviewed.Problem) $what The work is not published." 'released' "held for a reviewer-model repair")
+                                    $refused = [string]$repair.Refused
+                                    $what = if ($repair.Number -gt 0) { "Waiting for repair #$($repair.Number) ($($repair.State)) and a watcher restart." }
+                                        elseif ($refused) { "No repair task was filed: this queue could not claim it ($refused). Fix the reviewer model in the queue settings, then return this issue to ``agent:ready``." }
+                                        else { "No repair task could be filed ($($repair.State))." }
+                                    return (& $park $(if ($repair.Number -gt 0) { 'agent:ready' } elseif ($refused) { 'agent:blocked' } else { 'agent:infra-blocked' }) "**No compatible reviewer.** $($reviewed.Problem) $what The work is not published." $(if ($repair.Number -gt 0) { 'released' } else { 'blocked' }) $(if ($repair.Number -gt 0) { 'held for a reviewer-model repair' } else { 'reviewer-model repair not filed' }))
                                 }
                                 $label = if ($reviewed.Verdict -eq 'none') { 'agent:infra-blocked' } else { 'agent:blocked' }
                                 $head = switch ($reviewed.Verdict) {
@@ -1667,6 +1673,22 @@ function Invoke-QueueTask {
                         }
                     }
                     if (-not [bool]$mapSettings.Enabled) { $prepareMapProof = $null }
+                    # The publication fence: the issue as it is now must still send its work to this branch, and this
+                    # queue must still publish there (bound branch, AllowedTargetBranches or the experiment's own
+                    # branch). Otherwise nothing is pushed to it: the commit is kept on a recovery ref for the owner.
+                    $fenceBody = $body
+                    try { $fenceBody = [string](Get-QueueIssue -Repository $Repository -Number $IssueNumber).body } catch { Write-Warning "Publication fence: could not re-read #${IssueNumber}; checking the claimed text: $($_.Exception.Message)" }
+                    $fence = Get-QueuePublishTargetProblem -Config $Config -Target $target -Body $fenceBody
+                    if ($fence) {
+                        $fenceRef = "agent-recovery/$IssueNumber/$runId"
+                        $fenceKept = Invoke-QueueGit -RepoRoot $work -Arguments @('push', 'origin', "HEAD:refs/heads/$fenceRef")
+                        $fenceWhere = if ($fenceKept.ExitCode -eq 0) { "The commit is kept on ``$fenceRef``; the next claim restores it." } else { "The commit stays in the worktree ``$work`` (the recovery push failed: $($fenceKept.Output))." }
+                        $fenceMarker = if ($fenceKept.ExitCode -eq 0) { "<!-- $script:QueueMarkerPrefix-preserved branch=$fenceRef -->`n" } else { '' }
+                        & $notes "publication refused by the target-branch fence: $fence"
+                        Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body ("$fenceMarker**Not published: the target branch is no longer admitted.** $fence.`n`n$fenceWhere Nothing was pushed to ``$target``. Fix the setting or the issue, then return it to ``agent:ready``.")
+                        Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:blocked') -Remove @('agent:running')
+                        return [pscustomobject]@{ Outcome = 'blocked'; Reason = "publication fence: $fence" }
+                    }
                     # After a publication gate failed in this run, every later candidate is gated again,
                     # even one that is not a new merge: the task's own commit is no longer proof enough.
                     $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication `
@@ -1918,9 +1940,16 @@ function Invoke-QueueTask {
                             -Signature $failure.Signature -Affected @($IssueNumber) -Target $target -Config $Config `
                             -RepairTarget (Get-QueueDecisionField $decision 'repair_target') -RepairFile (Get-QueueDecisionField $decision 'repair_file')
                     }
-                    catch { $repair = [pscustomobject]@{ Number = 0; State = "could not be filed: $($_.Exception.Message)"; Repository = $Repository } }
+                    catch { $repair = [pscustomobject]@{ Number = 0; State = "could not be filed: $($_.Exception.Message)"; Repository = $Repository; Refused = '' } }
                     $name = if ($repair.Repository -ne $Repository) { "$($repair.Repository)#$($repair.Number)" } else { "#$($repair.Number)" }
                     & $done "repair $name ($($repair.State))"
+                    # A repair on a branch this queue does not publish to would never be claimed: nothing is filed or
+                    # held, and the owner gets the action that makes it possible (or fixes the tooling by hand).
+                    if ($repair.Number -le 0 -and $null -ne $repair.PSObject.Properties['Refused'] -and [string]$repair.Refused) {
+                        return (& $park 'agent:blocked' ("**Needs a repair of shared tooling that this queue cannot run.** $([string]$repair.Refused).`n`n" +
+                                "Nothing was filed and this task is not held behind a repair. Authorize the branch (the owner action above), then return this issue to ``agent:ready``: the next escalation files the repair on that branch. Or fix the tooling on ``$target`` yourself and requeue.`n`n" +
+                                "_What needs repairing (judgment run):_ $([string]$decision.issue_title)`n`n$([string]$decision.issue_body)") 'blocked' 'repair not admissible on the target branch')
+                    }
                     # Without a filed repair nothing would release a hold, and agent:ready would loop.
                     if ($repair.Number -le 0) { return (& $park 'agent:infra-blocked' "**Needs a repair of shared tooling, but none was filed ($($repair.State)).** $([string]$decision.issue_title)`n`n$([string]$decision.issue_body)" 'blocked' 'repair not filed') }
                     Set-QueueHold -StateRoot $stateRoot -IssueNumber $IssueNumber -RepairIssue $repair.Number -RepairRepository $repair.Repository -Reason $failure.Signature

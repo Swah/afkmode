@@ -4,10 +4,14 @@ Set-StrictMode -Version Latest
 # opt in through its configuration:
 #   Repository        'owner/name': every entry point refuses another repository, a checkout whose
 #                     origin is not that repository, a RepoRoot that is not the work tree root, and
-#                     tasks whose target_branch is not DefaultBranch (which then must be set), except a
-#                     visual experiment's own isolated branch (Get-QueueExperimentTargetProblem).
-#                     Without it the queue keeps the unbound behaviour (the repository comes from
-#                     -Repository or the checkout's origin; any target_branch is admitted).
+#                     tasks whose target_branch is not DefaultBranch (which then must be set), except an
+#                     exact entry of AllowedTargetBranches and a visual experiment's own isolated branch
+#                     (Get-QueueExperimentTargetProblem). Without it the queue keeps the unbound behaviour
+#                     (the repository comes from -Repository or the checkout's origin; any target_branch
+#                     is admitted).
+#   AllowedTargetBranches  exact branch names (no patterns) a bound queue may also publish ordinary tasks
+#                     to, closing them as usual. Read from the resolved host settings only, never from a
+#                     task's worktree; the queue's own namespaces are refused (Get-QueueTargetBranchProblem).
 #   WorkerDeniedPaths paths the worker guard hook refuses ('~' = user profile, '{checkout}' = the
 #                     host checkout); read from the host checkout, never from a worker's worktree.
 #   Project.RefusedGateCommands  regex on each gate's program and argument file names; a match is
@@ -78,17 +82,89 @@ function Assert-QueueRepoBinding {
     return $bound
 }
 
-function Test-QueueTargetBranchAllowed {
-    <# A bound queue admits only tasks for its branch (an empty target_branch means that branch), and a
-       visual experiment (requires_human_test_after: true, given -Body) for its own isolated branch: the
-       experiment rule already refuses the default branch and the queue's namespaces. An unbound queue
-       admits any target. #>
+function Get-QueueAllowedTargetBranchList {
+    <# The owner's exact allowlist of extra branches a bound queue may publish ordinary tasks to
+       (AllowedTargetBranches in the resolved queue settings), split into the usable entries and the refused
+       ones with why. An entry is one exact branch name: no wildcard, no pattern, nothing in the queue's own
+       recovery, publication or task namespaces, no HEAD. Pure. #>
+    param($Config)
+    $valid = New-Object System.Collections.Generic.List[string]
+    $refused = New-Object System.Collections.Generic.List[string]
+    $raw = @()
+    if ($Config -is [System.Collections.IDictionary] -and $Config.Contains('AllowedTargetBranches') -and $null -ne $Config['AllowedTargetBranches']) {
+        $raw = @($Config['AllowedTargetBranches'])
+    }
+    foreach ($entry in $raw) {
+        if ($entry -isnot [string]) { $refused.Add("'$entry' is not a branch name (a string)"); continue }
+        $name = $entry.Trim()
+        if (-not $name) { continue }
+        $why = Get-QueueAllowedTargetBranchEntryProblem -Name $name
+        if ($why) { $refused.Add("'$name' $why") } elseif (-not $valid.Contains($name)) { $valid.Add($name) }
+    }
+    return [pscustomobject]@{ Branches = @($valid.ToArray()); Refused = @($refused.ToArray()) }
+}
+
+function Get-QueueAllowedTargetBranchEntryProblem {
+    <# '' when Name may stand in AllowedTargetBranches, else why not. Pure. #>
+    param([AllowEmptyString()][string]$Name)
+    if ($Name -match '[*?\[\]{}\\^~:\s]') { return 'is refused: only exact branch names are allowed, no wildcard or pattern' }
+    if ($Name -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]*$' -or $Name -match '\.\.|//|/$|/\.|\.lock(?:/|$)|\.$') { return 'is refused: not a plain branch name' }
+    if ([string]::Equals($Name, 'HEAD', [StringComparison]::OrdinalIgnoreCase)) { return 'is refused: HEAD is not a branch' }
+    foreach ($prefix in @($script:QueueExperimentReservedPrefixes)) {
+        if ($Name.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { return "is refused: '$prefix' is the queue's own namespace" }
+    }
+    return ''
+}
+
+function Get-QueueTargetBranchProblem {
+    <# '' when a bound queue may publish this task to Target, else an actionable reason (the target, the
+       bound branch and the owner setting). Admitted: an empty target (the bound branch), the bound branch
+       (DefaultBranch), an exact entry of the owner's AllowedTargetBranches, and a visual experiment
+       (requires_human_test_after: true, given -Body) for its own isolated branch (the experiment rule
+       refuses the default branch and the queue's namespaces). An unbound queue admits any target.
+       Completion is decided elsewhere (AgentQueue.Completion.ps1): an allowed branch does not make a
+       task an experiment, and an experiment on an allowed branch still waits for the owner. #>
     param([Parameter(Mandatory)]$Config, [AllowEmptyString()][string]$Target = '', [AllowEmptyString()][string]$Body = '')
-    if (-not $Target -or -not (Test-QueueRepoBound -Config $Config)) { return $true }
-    if ([string]::Equals($Target, (Get-QueueBoundBranch -Config $Config), [StringComparison]::Ordinal)) { return $true }
-    return ($Body -and (Test-QueueRequiresHumanValidation -Body $Body) -and
-        [string]::Equals($Target, (Get-MetadataValue -Body $Body -Name 'target_branch'), [StringComparison]::Ordinal) -and
-        -not (Get-QueueExperimentTargetProblem -Body $Body -Config $Config))
+    if (-not $Target -or -not (Test-QueueRepoBound -Config $Config)) { return '' }
+    $bound = Get-QueueBoundBranch -Config $Config
+    if ([string]::Equals($Target, $bound, [StringComparison]::Ordinal)) { return '' }
+    $allowed = Get-QueueAllowedTargetBranchList -Config $Config
+    if ($allowed.Branches -ccontains $Target) { return '' }
+    $experiment = $Body -and (Test-QueueRequiresHumanValidation -Body $Body)
+    if ($experiment -and [string]::Equals($Target, (Get-MetadataValue -Body $Body -Name 'target_branch'), [StringComparison]::Ordinal)) {
+        $why = Get-QueueExperimentTargetProblem -Body $Body -Config $Config
+        if (-not $why) { return '' }
+        return "target_branch '$Target' is refused for this experiment: $why"
+    }
+    $text = "target_branch '$Target' is not admitted: this queue is bound to '$bound' (DefaultBranch) and '$Target' is not in AllowedTargetBranches"
+    $near = @($allowed.Branches | Where-Object { [string]::Equals($_, $Target, [StringComparison]::OrdinalIgnoreCase) })
+    if ($near.Count) { $text += " (it lists '$($near[0])'; names are compared exactly)" }
+    $entryWhy = Get-QueueAllowedTargetBranchEntryProblem -Name $Target
+    if ($entryWhy) { return "$text, and it cannot be: '$Target' $entryWhy. Owner action: set target_branch to '$bound' or to a branch of its own" }
+    return "$text. Owner action: add '$Target' to queue.AllowedTargetBranches in this project's settings (.afkmode/config.yml or your profile) and restart the watcher, or set target_branch to '$bound'"
+}
+
+function Test-QueueTargetBranchAllowed {
+    <# Whether a bound queue may publish to Target (Get-QueueTargetBranchProblem says why not). #>
+    param([Parameter(Mandatory)]$Config, [AllowEmptyString()][string]$Target = '', [AllowEmptyString()][string]$Body = '')
+    return (-not (Get-QueueTargetBranchProblem -Config $Config -Target $Target -Body $Body))
+}
+
+function Get-QueuePublishTargetProblem {
+    <# The publication fence: '' when the work of the issue with Body may be pushed to Target now, else why
+       not. Target must be the branch the issue declares (or, when it declares none, the bound branch), and
+       that branch must still be admitted (Get-QueueTargetBranchProblem). Run right before a push, with the
+       issue as it is then, so an edited target or a narrowed allowlist never publishes elsewhere. #>
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Target, [AllowEmptyString()][string]$Body = '')
+    $declared = Get-MetadataValue -Body $Body -Name 'target_branch'
+    if ($declared -and -not [string]::Equals($Target, $declared, [StringComparison]::Ordinal)) {
+        return "the work would go to '$Target', but the issue's target_branch is now '$declared'"
+    }
+    if (-not $declared -and (Test-QueueRepoBound -Config $Config)) {
+        $bound = Get-QueueBoundBranch -Config $Config
+        if (-not [string]::Equals($Target, $bound, [StringComparison]::Ordinal)) { return "the issue sets no target_branch, so its work goes only to the bound branch '$bound', not '$Target'" }
+    }
+    return (Get-QueueTargetBranchProblem -Config $Config -Target $Target -Body $Body)
 }
 
 function Get-QueueWorkerDeniedPaths {

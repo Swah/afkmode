@@ -593,6 +593,10 @@ switch ($Command) {
         $wt = [string]$item.worktree
         $target = [string]$item.target_branch
         if (-not $target) { $target = Get-BatchTargetBranch -Body ([string]$issueObj.body) }
+        # The publication fence: the issue as it is now still sends its work to this branch, and this queue
+        # still publishes there (AgentQueue.Binding.ps1). Nothing is committed or pushed otherwise.
+        $fence = Get-QueuePublishTargetProblem -Config $config -Target $target -Body ([string]$issueObj.body)
+        if ($fence) { throw "Issue #$Issue cannot be published to '$target': $fence." }
         # Explicit text wins; otherwise the worker's .agent-scratch\agy-result.json supplies it, so the
         # granted publish command needs no free-text arguments (README.md).
         $text = Resolve-AgyPublishText -Result (Read-AgyWorkerResult -Worktree $wt) -CommitTitle $CommitTitle `

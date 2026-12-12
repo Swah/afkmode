@@ -121,7 +121,7 @@ These live under `queue:`. Keys keep their PascalCase.
 
 - 👤 **Profile (`profile.yml`):** `Accounts` (in fallback order), `GitHubUser`, `Engine.Pin` (optional: a troubleshooting override of the engine commit; by default watchers run the latest `origin/main`)
 - 💻 **Machine (`machine.yml`):** `Engine.Checkout` (your clone of this repository)
-- 📦 **Project (`.afkmode/config.yml`):** `Project`, `Repository`, `DefaultBranch`, `TrustedAuthors`, `Gates`
+- 📦 **Project (`.afkmode/config.yml`):** `Project`, `Repository`, `DefaultBranch`, `AllowedTargetBranches` (optional), `TrustedAuthors`, `Gates`
 
 > 🛡️ **Guardrails:** a project-check gate (`Kind: check`) runs before the commit and again before every publication, fast-forwards included. A task that changes `.afkmode/` or the check configuration is parked for your review instead of being judged by its own change.
 
@@ -189,7 +189,8 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | Top-level key | Meaning |
 |---|---|
 | `Project` | `Name`, `EngineApi` (1), `MarkerPrefix` (lower-case words and dashes; prefixes the host's issue markers), `AgentEnvironment`, `GateEnvironment`, `HumanLaunchers`, `RefusedCommands`, `RefusedGateCommands`, `LinkedFolders`, `LaunchGuidance`, `AllowedPaths`, `PromptFile`, `PreflightHint`, `RepairScope`. An unknown key or another engine API stops the start. |
-| `Repository`, `DefaultBranch` | Opt-in binding (`AgentQueue.Binding.ps1`): every entry point refuses another repository, a checkout whose origin is not that repository or a root that is not the work tree root; only tasks for `DefaultBranch` are admitted. |
+| `Repository`, `DefaultBranch` | Opt-in binding (`AgentQueue.Binding.ps1`): every entry point refuses another repository, a checkout whose origin is not that repository or a root that is not the work tree root; only tasks for `DefaultBranch` are admitted, plus `AllowedTargetBranches` and a visual experiment's own branch (see "Target branches"). |
+| `AllowedTargetBranches` | A bound queue only: exact branch names (no wildcards or patterns) that ordinary tasks may also target. They publish and close like `DefaultBranch` tasks. Empty by default. Names in the queue's own namespaces (`agent-recovery/`, `agent-publication/`, `queue/issue-`, `orch/issue-`, `refs/`) and `HEAD` are refused. See "Target branches". |
 | `GitHubUser`, `TrustedAuthors` | The `gh` login the queue acts as (its token is used for the queue's own processes only) and the issue authors it will admit. |
 | `Accounts` | Agent accounts in fallback order: `Provider` (`claude`, `codex`, `qwen`, `antigravity`), `Name`, `Home`, and optionally `Disabled` (kept in the list, out of the queue and the account tools), `Kind` (`api` for a credits account), `Weight`, `HighModel`, `WindowsSandbox` (`unelevated`, the default, or `elevated`, which raises a UAC prompt), `PingModels`, `ExpectedPlan`. |
 | `Gates` | The checks run on a change: `Name`, `Scope` (`game`, `queue` or none = always), `Command`, `Arguments`, `TimeoutMinutes`. A gate with `Kind: check` is a project check run by `afkmode check` (it also takes `Requires`, `MaxAttempts`), see "Project checks". |
@@ -365,6 +366,8 @@ The judgment step names the target of a repair. `game` (the default) files it in
 
 A held task is released when its repair issue is closed as not planned, or closed as completed while the running engine commit is a strict descendant of the commit recorded when the task was held (a fix lives upstream, so it cannot be recognised by a commit message; a rollback to an older engine releases nothing): restart the watcher once the fix is merged, and it starts on the latest engine.
 
+**A repair must be claimable before anything waits on it.** A `game` repair goes to the affected task's own `target_branch` (the bound `DefaultBranch` when it has none), never silently to another branch. Before the queue files a repair, finds an existing one or holds a task, it checks the repair with the same admission rules as any task. A repair for a branch this queue does not publish to (not `DefaultBranch` and not in `AllowedTargetBranches`, an experiment branch included) is not filed. The task is parked `agent:blocked` with the owner action instead of being held behind a repair nothing would ever claim. Authorize the branch, restart the watcher and return the task to `agent:ready`, and the next escalation files the repair. A hold whose repair is already listed but not claimable says so in the idle report, `/dry-run` and `ready`. The hold stays until the repair lands or is closed.
+
 ### Optional features
 
 - **Human validation.** `requires_human_test_after: true` makes the host publish a visual experiment with its evidence manifest (`docs/visual-experiments/<slug>/evidence.json`) and leave the issue open as `agent:needs-human-validation` for the owner.
@@ -398,10 +401,39 @@ origin: owner-design
 | `run_tests` | `true` runs the changed-path gates before the commit. If omitted it is `false`: see "Which gates run". |
 | `validation` | `light` (default) or `full`. |
 | `depends_on` | Issue numbers; the task waits until each is closed. |
-| `target_branch` | The bound branch or empty. Anything else is never admitted. |
+| `target_branch` | Empty (the bound branch), the bound branch, an exact `AllowedTargetBranches` entry, or a visual experiment's own branch. Anything else is never claimed, and `/dry-run`, `ready`, the idle report and the dashboard say why. See "Target branches". |
 | `checkin_minutes`, `budget_minutes` with `budget_reason` | Optional cadence and active budget. |
 
 Never ask a worker to wait for the owner: split the work so the queued task builds what lets the owner act, and a later task depends on it.
+
+### Target branches
+
+A bound queue (`Repository` set) publishes to `DefaultBranch`. Two other kinds of target are admitted, and they are separate decisions:
+
+- **Where work may be published** is the owner's branch allowlist, `AllowedTargetBranches`. An ordinary task (no `requires_human_test_after`, or `false`) whose `target_branch` is listed is claimed, gated, published to that branch and closed `agent:done`, like a `DefaultBranch` task. Nothing is merged into `DefaultBranch`. Repairs escalated from such a task go to the same branch and are admitted the same way.
+- **How the task completes** is `requires_human_test_after`. `true` (with `queue_schema: 2`) is a visual experiment. It may target its own isolated branch without an allowlist entry, but still needs its evidence manifest and stays open for the owner (`agent:needs-human-validation`), whichever branch it targets. Removing the flag from a task on an allowed branch changes how it completes, not whether it is claimed.
+
+The allowlist is read from the queue's resolved settings (the profile, the project's `.afkmode/config.yml`, `machine.yml` and `local.yml`, as the watcher's launcher resolved them at start), never from a task's worktree or an issue. Entries are exact, case-sensitive branch names. Wildcards, patterns, `HEAD` and the queue's own namespaces are refused, and `/dry-run` lists each refused entry. Only trusted authors' issues are considered at all, so an issue can choose among the branches the owner allowed and nothing else.
+
+```yaml
+queue:
+  Repository: owner/my-game
+  DefaultBranch: main
+  # Ordinary tasks may also target these exact branches (published there and closed; never merged into main).
+  AllowedTargetBranches:
+    - codex/leaf-peek
+```
+
+Every claim path applies the same rule: the parallel host, the single watcher, the Antigravity batch and the orchestrator. It is checked again on the fresh issue at claim time and right before each push (a publication fence). If the issue's `target_branch` changed or the branch is no longer allowed, nothing is pushed: the commit is kept on a recovery ref and the task is parked `agent:blocked` with the reason. `Resume-QueuePublication.ps1` applies the fence with the settings of its own checkout, never the recovery checkout's.
+
+**Why a ready task is not claimed.** A task for a branch the queue does not publish to stays listed as *not admissible*, with the target, the bound branch and the setting to change. It is not hidden. `/dry-run` prints `N eligible of M admissible, K ready but not admissible` and one `not picked:` line per task. The watcher's idle report and `status` count the not-admissible tasks separately from waits for dependencies, accounts or capacity, and the dashboard marks them. "No ready tasks" means no open trusted `agent:ready` task.
+
+**Migrating a queue that has stranded tasks.** Engines before this change dropped a ready task for a non-default branch without a word, unless it was an experiment, and could hold a task behind a repair on such a branch that was never claimed:
+
+1. Run `START_AGENT_QUEUE.cmd /dry-run`. Each stranded task, and each held task whose repair is not claimable, is listed with the exact branch.
+2. For each branch you approve, add it to `AllowedTargetBranches` in the project's settings and restart the watcher (settings are read at start). The task and its repair become claimable, and the repair runs first. A held task is released by the usual rule: its repair closes, then the watcher restarts.
+3. For a branch you do not approve, change the task's `target_branch` (or close it), and close its repair as not planned. A held task is released at the next watcher start after that.
+4. A visual experiment needs nothing: its rules are unchanged.
 
 **Decisions.** Decide routine, reversible choices within the task and record them in the result's `design_decisions`. Escalate spending, credentials and account changes, anything published outside the repository, irreversible data loss and changes to another repository: the worker reports the blocker, and the owner settles it through a decision issue with one verdict label (`decision:accept`, `decision:alt-1` to `decision:alt-3`, `decision:amend` after an owner comment, or `decision:reject`). The host turns an accepted verdict into a standalone task.
 

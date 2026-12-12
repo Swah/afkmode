@@ -15,6 +15,9 @@ queue:
     LaunchGuidance: Use tools/engine.ps1 --headless --audio-driver Dummy for unattended checks.   # appended to a refused-launch message (default: generic)
   Repository: example-owner/example-project   # opt-in binding: the queue refuses any other repository
   DefaultBranch: main
+  # Exact branch names ordinary tasks may also target (published there and closed, never merged into main).
+  # No wildcards; the queue's own namespaces are refused. Default: none. queue/README.md, "Target branches".
+  # AllowedTargetBranches: [feature/long-running-branch]
   TrustedAuthors: [example-owner]
   WorkerDeniedPaths: ["~/.ssh", "{checkout}/local"]   # paths the worker guard refuses in any tool call
 

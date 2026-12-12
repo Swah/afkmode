@@ -10,8 +10,10 @@ $script:QueueRestartAnnounced = @{}
 # ---- Ready rows and picks ---------------------------------------------------------------------
 
 function Get-QueueReadyRows {
-    <# Every admissible agent:ready / agent:running issue, with its open dependencies and how many
-       other admissible issues wait on it (unblocks). #>
+    <# Every trusted agent:ready / agent:running queue issue, with its open dependencies and how many
+       other listed issues wait on it (unblocks). An issue the queue may not claim (metadata, or a
+       target_branch this queue does not publish to) stays listed with its problem, so the dry run, the
+       idle report, `ready` and the dashboard say why instead of showing nothing. #>
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)]$Config, [string]$RunnerAgent = 'auto')
     $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
     $open = @{}
@@ -25,11 +27,11 @@ function Get-QueueReadyRows {
             $body = [string]$i.body
             if (-not ([string]$i.title).StartsWith([string]$Config.TitlePrefix)) { continue }
             if ($trusted -notcontains [string]$i.author.login) { continue }
-            if (-not (Test-QueueTargetBranchAllowed -Config $Config -Target (Get-MetadataValue -Body $body -Name 'target_branch') -Body $body)) { continue }
             $labels = @(Get-LabelNames -Issue $i)
-            # An unknown schema or a finished experiment is not queue work at all; an experiment whose
-            # metadata is unsafe stays listed, so the idle report says why it is not claimed.
-            if ((Get-MetadataValue -Body $body -Name 'queue_schema') -notin @('1', '2') -or $labels -contains $script:QueueValidationLabel) { continue }
+            # A finished experiment waiting for the owner is not ready work. A missing or unknown schema,
+            # unsafe experiment metadata and a branch this queue does not publish to stay listed with
+            # their problem, so the idle report says why they are not claimed.
+            if ($labels -contains $script:QueueValidationLabel) { continue }
             if (@($labels | Where-Object { $script:QueueBlockedLabels -contains $_ }).Count) { continue }
             $problem = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $Config
             $agent = Get-QueueTaskAgent -Body $body
@@ -158,7 +160,10 @@ function Get-QueueReadyDiagnosis {
        open dependency that is not itself admissible (blocked, not a queue task); it is called once
        per such issue. Pure apart from DescribeIssue. #>
     param([object[]]$Rows = @(), [int[]]$Busy = @(), [hashtable]$Holds = @{}, [int[]]$LocalOnly = @(), [hashtable]$Deferred = @{},
-        [string]$RunnerAgent = 'auto', [scriptblock]$DescribeIssue = $null, [datetime]$Now = (Get-Date))
+        [string]$RunnerAgent = 'auto', [scriptblock]$DescribeIssue = $null, [datetime]$Now = (Get-Date),
+        # The queue's repository: a hold on a repair of this repository that is listed but not admissible
+        # says so (the task would otherwise wait for a repair the queue can never claim).
+        [string]$Repository = '')
     $byNumber = @{}
     foreach ($r in @($Rows)) { $byNumber[[int]$r.n] = $r }
     $described = @{}
@@ -193,7 +198,14 @@ function Get-QueueReadyDiagnosis {
         if (-not $r.agent_ok) { $why.Add("pinned to agent '$($r.agent)'; this watcher runs '$RunnerAgent'") }
         if ($Holds.ContainsKey([string]$r.n)) {
             $h = $Holds[[string]$r.n]
-            $why.Add(("held for repair #{0} ({1})" -f $h.repair, $h.reason))
+            $text = "held for repair #{0} ({1})" -f $h.repair, $h.reason
+            $repairRow = Get-QueueHoldRepairRow -Hold $h -ByNumber $byNumber -Repository $Repository
+            if ($null -ne $repairRow -and $null -ne $repairRow.PSObject.Properties['problem'] -and [string]$repairRow.problem) {
+                $taskProblem = if ($null -ne $r.PSObject.Properties['problem']) { [string]$r.problem } else { '' }
+                $text += $(if ($taskProblem -ceq [string]$repairRow.problem) { ", which is not claimable either, for the same reason" } else { ", which is not claimable: $($repairRow.problem)" }) +
+                    "; the hold stays until the repair lands or is closed"
+            }
+            $why.Add($text)
         }
         if (Test-QueueDeferred -Deferred $Deferred -IssueNumber $r.n -Now $Now) {
             $w = $Deferred[[string]$r.n]
@@ -220,9 +232,25 @@ function Get-QueueReadyDiagnosis {
             else { $why.Add('waits on ' + (& $describe ([int]$d))) }
         }
         foreach ($w in @($own[[int]$r.n])) { $why.Add($w) }
-        $out += [pscustomobject]@{ n = [int]$r.n; title = [string]$r.title; eligible = ($why.Count -eq 0); why = @($why.ToArray()) }
+        $admissible = -not ($null -ne $r.PSObject.Properties['problem'] -and [string]$r.problem)
+        $out += [pscustomobject]@{ n = [int]$r.n; title = [string]$r.title; eligible = ($why.Count -eq 0); admissible = $admissible; why = @($why.ToArray()) }
     }
     return @($out)
+}
+
+function Get-QueueHoldRepairRow {
+    <# The listed row of the repair a hold waits on, when that repair is in this queue's own repository;
+       $null otherwise (an engine repair upstream, a closed or unlisted repair). Pure. #>
+    param($Hold, [hashtable]$ByNumber = @{}, [string]$Repository = '')
+    if ($null -eq $Hold) { return $null }
+    $get = { param($n) if ($Hold -is [System.Collections.IDictionary]) { if ($Hold.Contains($n)) { $Hold[$n] } else { $null } } elseif ($null -ne $Hold.PSObject.Properties[$n]) { $Hold.$n } else { $null } }
+    $where = [string](& $get 'repository')
+    if ($where -and $Repository -and -not [string]::Equals($where, $Repository, [StringComparison]::OrdinalIgnoreCase)) { return $null }
+    if ($where -and -not $Repository) { return $null }
+    $repair = 0
+    try { $repair = [int](& $get 'repair') } catch { return $null }
+    if ($repair -le 0 -or -not $ByNumber.ContainsKey($repair)) { return $null }
+    return $ByNumber[$repair]
 }
 
 function Get-QueueCooldownLines {
@@ -289,7 +317,9 @@ function Format-QueueIdleReport {
     param([object[]]$Diagnosis = @(), [int]$Running = 0, [int]$Parallel = 1, [string[]]$Cooldowns = @(), [string]$State = 'running', [datetime]$Now = (Get-Date))
     $ready = @($Diagnosis).Count
     $eligible = @($Diagnosis | Where-Object { $_.eligible }).Count
-    $lines = @(('{0:HH:mm:ss} Watcher {1}: {2} of {3} slots busy; {4} ready issue(s), {5} eligible to claim now.' -f $Now, $State, $Running, $Parallel, $ready, $eligible))
+    $refused = @($Diagnosis | Where-Object { $null -ne $_.PSObject.Properties['admissible'] -and -not $_.admissible }).Count
+    $lines = @(('{0:HH:mm:ss} Watcher {1}: {2} of {3} slots busy; {4} ready issue(s), {5} eligible to claim now{6}.' -f $Now, $State, $Running, $Parallel, $ready, $eligible,
+            $(if ($refused) { ", $refused not admissible (owner action below)" } else { '' })))
     foreach ($d in @($Diagnosis | Where-Object { -not $_.eligible })) { $lines += ('   #{0} {1}: {2}' -f $d.n, $d.title, (@($d.why) -join '; ')) }
     if (@($Cooldowns).Count) { $lines += ('   accounts cooling down: ' + (@($Cooldowns) -join '; ')) }
     return $lines
