@@ -1,0 +1,219 @@
+[CmdletBinding()]
+param(
+    [string]$Repository = '',
+    # GitHub account to act as (default: GitHubUser of the queue settings).
+    [string]$GitHubUser = '',
+    [ValidateSet('auto', 'claude', 'codex', 'qwen')][string]$Agent = 'auto',
+    # 'auto', an account name from the queue settings, or provider:name.
+    [string]$Account = 'auto',
+    [string]$Model = '',
+    [string]$Thinking = '',
+    [ValidateRange(10, 3600)][int]$PollSeconds = 60,
+    # Process one task (or none) and exit.
+    [switch]$Once,
+    # List what the queue would pick and with which account/model; claim nothing, change nothing.
+    [switch]$DryRun,
+    # Commit locally but do not push (recovery branches stay local too).
+    [switch]$NoPublish,
+    # Slots working at once, each in its own worktree. 0 = Parallel from the queue settings (5).
+    # 1 = one supervised slot; RunBudget.Enabled=false retains the legacy in-checkout path.
+    [ValidateRange(0, 16)][int]$Parallel = 0,
+    # Spend what is left of every account: no headroom floor, a 1% reserve (DrainReservePercent), the
+    # emptiest account first. For accounts about to reset. Passed explicitly to slot children.
+    [switch]$Drain
+)
+
+# The shared agent queue. One watcher per checkout:
+#   open issue + agent:ready + "[agent-task]" title + owner-authored + queue_schema: 1 (2: an experiment)
+#   -> claim (agent:running) -> agent works -> host gates, commit, push -> comment, agent:done, close.
+#   An experiment (requires_human_test_after: true) instead stays open with its screenshots and
+#   agent:needs-human-validation (AgentQueue.Completion.ps1, README.md "Visual experiments").
+# Controls (files in .agent-run/): PAUSE = keep polling but claim nothing; STOP_AFTER_CURRENT = exit
+# after the current task. Docs: README.md.
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'AgentQueue.Modules.ps1')
+foreach ($modulePath in @(Get-QueueModulePaths -Profile 'watcher')) { . $modulePath }
+Write-Host 'Queue publication protocol: remote-fenced-v1 (atomic push; restart every watcher after queue script updates).'
+
+if (Disable-QueueConsoleQuickEdit) { Write-Host 'Text selection is off in this window, so a click cannot pause the queue.' }
+
+if ($Drain) {
+    Write-Host 'DRAIN mode: no headroom floor, 1% reserve, emptiest account first. Quota-refused accounts still cool down.'
+}
+if (-not $DryRun -and -not (Get-QueueFakeGitHubRoot) -and [string]::IsNullOrWhiteSpace($env:AGENT_QUEUE_PROJECT_ROOT)) { throw 'Start the queue from a project launcher (Launch-AgentQueue.ps1 -Project <checkout>, or the START_AGENT_QUEUE.cmd beside its settings).' }
+$repoRoot = Get-QueueRepoRoot
+Set-Location $repoRoot
+$config = Get-QueueConfig -RepoRoot $repoRoot
+$config['Drain'] = [bool]$Drain
+$runRoot = Get-QueueRunRoot -RepoRoot $repoRoot
+foreach ($command in @('git', 'gh')) {
+    if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "Required command is not on PATH: $command" }
+}
+# Before anything touches GitHub: the queue's own account, whatever gh account is globally active.
+$Repository = Connect-QueueBoundGitHub -Config $config -GitHubUser $GitHubUser -Repository $Repository -RepoRoot $repoRoot -Write -Git -NoPush:$NoPublish
+try {   # until the end of the script: its finally puts the caller's environment back
+if (-not (Get-QueueFakeGitHubRoot)) { Write-Host "GitHub: $Repository as $env:AGENT_QUEUE_GITHUB_USER (this queue's processes only)." }
+$startBranch = [string]$config.DefaultBranch
+if (-not $startBranch) { $startBranch = Get-QueueCurrentBranch -RepoRoot $repoRoot }
+if ($Parallel -le 0) { $Parallel = [int](Get-QueueConfigValue -Config $config -Name 'Parallel' -Default 1) }
+$useSlots = $Parallel -gt 1 -or (Get-QueueRunBudgetPolicy -Config $config).Enabled
+if ($useSlots) {
+    foreach ($modulePath in @(Get-QueueModulePaths -Profile 'watcher-slots')) { . $modulePath }
+}
+
+if ($DryRun -and $useSlots) {
+    $null = Show-QueueParallelDryRun -Repository $Repository -Config $config -StateRoot $runRoot -Count $Parallel -Agent $Agent -Account $Account -Model $Model -Thinking $Thinking
+    return
+}
+if ($DryRun) {
+    Write-Host "Dry run for $Repository (branch $startBranch). Nothing is claimed."
+    $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent
+    if ($null -eq $pick) { Write-Host 'No eligible agent:ready issue.'; return }
+    $body = [string]$pick.Issue.body
+    $selection = Select-QueueAgentAccount -Config $config -RunRoot $runRoot -RunnerAgent $Agent `
+        -TaskAgent (Get-QueueTaskAgent -Body $body) -PinnedAccount $Account
+    Write-Host ("Next: #{0} {1} (priority {2}, difficulty {3}, agent {4})" -f $pick.Number, $pick.Issue.title, $pick.Priority,
+        (Get-QueueDifficulty -Body $body), (Get-QueueTaskAgent -Body $body))
+    foreach ($line in @(Format-QueueAccountSelection -Selection $selection)) { Write-Host $line }
+    if ($null -eq $selection.Account) { Write-Host ("No account available: {0}" -f $selection.Reason) }
+    else {
+        $resolved = Resolve-QueueModel -Config $config -Provider $selection.Account.Provider -Difficulty (Get-QueueDifficulty -Body $body) `
+            -ModelOverride $Model -ThinkingOverride $Thinking -AccountEntry $selection.Account
+        Write-Host ("Would run on {0} / model {1} / effort {2}; run_tests={3}" -f $selection.Account.Key,
+            $(if ($resolved.Model) { $resolved.Model } else { '<cli default>' }), $resolved.Effort, (Test-QueueFlag -Body $body -Name 'run_tests' -Default $false))
+    }
+    return
+}
+
+# One watcher per checkout: hold an exclusive lock for the lifetime of the process.
+$traceMonitor = $null
+$lockPath = Join-Path $runRoot 'queue-host.lock'
+try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+catch { throw "Another queue watcher already owns this checkout ($lockPath)." }
+
+try {
+    $null = Assert-QueueGitLfsReady -RepoRoot $repoRoot
+    Register-QueueStateRoot -StateRoot $runRoot -Repository $Repository
+    Set-QueueEngineMark -Name 'current'
+    if ($useSlots) {
+        # Parallel slots: tasks run in worktrees, so this checkout may be dirty; the single-slot
+        # stale claim (active-task.json) is still recovered first in case the last run was serial.
+        Resolve-QueueStaleClaim -RepoRoot $repoRoot -Repository $Repository
+        # Read-only companions, started only after owning the watcher lock, never for dry runs or other
+        # watchers. The dashboard (README.md, "Dashboard") starts hidden when no copy runs yet, before the
+        # watcher's lifetime job exists, so it outlives this watcher; it never opens a browser, and a
+        # failure is only a warning. Per-slot terminal trace tabs are opt-in (Dashboard.TraceTabs): each
+        # new Windows Terminal tab takes the foreground.
+        $dashboard = $null
+        $previousExit = Get-Variable LASTEXITCODE -Scope Global -ValueOnly -ErrorAction SilentlyContinue
+        try {
+            $dashboard = Get-QueueDashboardSettings -Section $config
+            if ($dashboard.AutoStart -and -not (Get-QueueFakeGitHubRoot)) {
+                $global:LASTEXITCODE = 0
+                $null = Invoke-QueueWithoutGitHubCredential { & (Join-Path $PSScriptRoot 'Start-QueueDashboard.ps1') -Port $dashboard.Port -Quiet }
+                if ($LASTEXITCODE -eq 0) { Write-Host ("Queue dashboard (read-only): http://127.0.0.1:{0}/ - open it with START_AGENT_QUEUE.cmd /dashboard" -f $dashboard.Port) }
+                else { Write-Host 'The queue runs without the dashboard (see the warning above).' }
+            }
+        }
+        catch { Write-Warning "The queue dashboard could not start: $($_.Exception.Message). The queue runs without it." }
+        finally { $global:LASTEXITCODE = $previousExit }
+        if ($dashboard -and $dashboard.TraceTabs -and -not (Get-QueueFakeGitHubRoot)) {
+            try {
+                $traceScript = Join-Path $PSScriptRoot 'Watch-QueueTrace.ps1'
+                $psExe = (Get-Command powershell.exe -ErrorAction Stop).Source
+                $traceArgs = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+                    '-File', ('"' + $traceScript + '"'), '-All', '-Follow', '-Quiet',
+                    '-RepoRoot', ('"' + $repoRoot + '"'), '-ParentProcessId', [string]$PID)
+                # Run in the watcher's actual console/Windows Terminal session. A hidden
+                # console loses the launching terminal context and can open detached windows
+                # instead of adding the per-agent tabs that a manual -All -Follow uses.
+                $traceMonitor = Invoke-QueueWithoutGitHubCredential { Start-Process -FilePath $psExe -ArgumentList $traceArgs -NoNewWindow -PassThru }
+                Write-Host 'Read-only agent trace monitor started (one tab/window per running slot).'
+            }
+            catch {
+                Write-Warning "Trace monitor could not start: $($_.Exception.Message). Start it manually with Watch-QueueTrace.ps1 -All -Follow."
+            }
+        }
+        Write-Host ("Agent queue watching {0}: {1} parallel slots from {2} (agent: {3}, account: {4}). PAUSE / STOP_AFTER_CURRENT live in {5}" -f
+            $Repository, $Parallel, $startBranch, $Agent, $Account, $runRoot)
+        Invoke-QueueParallelHost -RepoRoot $repoRoot -Repository $Repository -Config $config -Parallel $Parallel -Agent $Agent -Account $Account `
+            -Model $Model -Thinking $Thinking -StartBranch $startBranch -PollSeconds $PollSeconds -Once:$Once -NoPublish:$NoPublish
+        return
+    }
+    Resolve-QueueStaleClaim -RepoRoot $repoRoot -Repository $Repository
+    # Processes an earlier, crashed or killed watcher's runs left behind in this checkout.
+    try { $null = Invoke-QueueProcessSweep -Stale -Checkout $repoRoot -OwnedPrefix $repoRoot -LogPath (Join-Path $runRoot 'process-sweeps.log') -Phase 'watcher start' }
+    catch { Write-Warning "Could not check for leftovers of earlier runs: $($_.Exception.Message)" }
+    Write-Host ("Agent queue watching {0} on branch {1} (agent: {2}, account: {3}). PAUSE / STOP_AFTER_CURRENT live in {4}" -f
+        $Repository, $startBranch, $Agent, $Account, $runRoot)
+
+    $stopFile = Join-Path $runRoot 'STOP_AFTER_CURRENT'
+    $pauseFile = Join-Path $runRoot 'PAUSE'
+    $nextBranchCleanup = [DateTime]::MinValue
+    $wasIdle = $false
+    while ($true) {
+        if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force; Write-Host 'Stop requested; exiting.'; break }
+        if (Test-Path -LiteralPath $pauseFile) {
+            Write-Host 'Paused (delete .agent-run\PAUSE to resume).'
+            Start-Sleep -Seconds $PollSeconds
+            if ($Once) { break }
+            continue
+        }
+
+        $sleep = $PollSeconds
+        try {
+            # Also catches tasks closed elsewhere, including while this watcher is idle.
+            if (-not $NoPublish -and [DateTime]::UtcNow -ge $nextBranchCleanup) {
+                Remove-QueueObsoleteRecoveryBranches -RepoRoot $repoRoot -Repository $Repository
+                $nextBranchCleanup = [DateTime]::UtcNow.AddHours(1)
+            }
+            Invoke-QueueAddonMaintenance -StateRoot $runRoot -Repository $Repository -Config $config -Idle:$wasIdle -NoPublish:$NoPublish
+            $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent
+            $wasIdle = $null -eq $pick
+            if ($null -eq $pick) { Write-Host ('{0:HH:mm:ss} No ready tasks.' -f (Get-Date)) }
+            else {
+                $outcome = Invoke-QueueTask -RepoRoot $repoRoot -Repository $Repository -Config $config -IssueNumber $pick.Number `
+                    -RunnerAgent $Agent -AccountPin $Account -ModelOverride $Model -ThinkingOverride $Thinking `
+                    -StartBranch $startBranch -NoPublish:$NoPublish
+                Complete-QueueCostTask $outcome
+                # Only reached when the task returned; after Ctrl+C the claim file stays for the next start.
+                Complete-QueueActiveClaim -RepoRoot $repoRoot
+                Write-Host ("Task #{0}: {1} - {2}" -f $pick.Number, $outcome.Outcome, $outcome.Reason)
+                if ($outcome.Outcome -eq 'wait') {
+                    if ($outcome.RetryAt) { $sleep = [int][Math]::Max($PollSeconds, [Math]::Min(300, ([datetime]$outcome.RetryAt - (Get-Date)).TotalSeconds)) }
+                    Write-Host ("Waiting: {0}" -f $outcome.Reason)
+                }
+                else {
+                    $sleep = 5
+                    $labels = @()
+                    try { $labels = Get-LabelNames -Issue (Get-QueueIssue -Repository $Repository -Number $pick.Number) } catch { }
+                    if ($labels -contains 'agent:checkpoint-after') {
+                        Write-Host 'agent:checkpoint-after was set on that task; stopping.'
+                        Set-QueueIssueLabels -Repository $Repository -Number $pick.Number -Remove @('agent:checkpoint-after')
+                        break
+                    }
+                }
+            }
+        }
+        catch {
+            # GitHub or network trouble: never crash the watcher, just back off.
+            Write-Warning "Queue pass failed: $($_.Exception.Message)"
+            $sleep = [Math]::Max($PollSeconds, 120)
+        }
+        if ($Once) { break }
+        Start-Sleep -Seconds $sleep
+    }
+}
+finally {
+    # The monitor never controls workers; ending it leaves the read-only trace tabs alone.
+    if ($null -ne $traceMonitor) {
+        try { if (-not $traceMonitor.HasExited) { $traceMonitor.Kill() } } catch { }
+        $traceMonitor.Dispose()
+    }
+    $lock.Dispose()
+    Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+}
+}
+finally { Restore-QueueGitHubAuth }

@@ -1,0 +1,154 @@
+@{
+    # Non-secret queue settings. Credentials stay inside each account's own home directory.
+
+    # Engine defaults. The settings of a project, the user and this machine come from `afkmode config`
+    # (the `queue:` section of the profile, the project's .afkmode/config.yml, machine.yml and local.yml);
+    # it is merged over this file: mappings merge key by key, lists and scalars replace, and a null never overrides a default. See README.md, "Settings".
+
+    TrustedAuthors = @()
+
+    # Issue title prefix and the label that admits an issue. Only issues authored by the repository
+    # owner (or a login in TrustedAuthors) are ever claimed.
+    TitlePrefix    = '[agent-task]'
+
+    # GitHub account the queue acts as, for gh and git alike, whichever account `gh auth switch` made
+    # active. Its login must be stored in GitHub CLI (gh auth login). Set it in the profile or the
+    # machine layer, or with /github-user:<name>. Name only: the token stays in GitHub CLI.
+    GitHubUser     = ''
+
+    # Branch the queue commits to when an issue does not set target_branch. Empty = the branch
+    # that is checked out when the watcher starts.
+    DefaultBranch  = ''
+
+    # Agent accounts, in fallback order. Selection ranks the accounts that are not cooling down by how
+    # much unspent capacity is about to be forfeited, so several subscriptions share the queue; config
+    # order only breaks ties. None by default: list them in the profile (queue.Accounts).
+    #   Provider: claude | codex | qwen        Home: the account's config directory (~ = user profile)
+    # claude -> CLAUDE_CONFIG_DIR, codex -> CODEX_HOME, qwen -> local Ollama (no home needed).
+    # Other keys: Name, Kind ('api' for a credits account), Weight (default 1.0; below 1 spends the account
+    # less eagerly), HighModel (replaces the `high` model for that account), WindowsSandbox ('unelevated'
+    # (default) or 'elevated'; the elevated backend raises a UAC prompt), PingModels and ExpectedPlan
+    # (account ping only).
+    Accounts = @()
+    # Tool servers (MCP) to switch off, besides those an account's own config.toml lists, while a Codex
+    # account's usage is read (Get-AccountUsage.ps1, the account ping). None by default.
+    UsageReadDisableMcpServers = @()
+    # Logins the account ping (Ping-AllAccounts.ps1) should also check but the queue never uses.
+    PingAccounts = @()
+
+    # Quota-aware ranking (README.md, "Accounts"). Claude and Codex accounts report their
+    # rolling 5-hour and weekly usage; an account holds "a whole task" when both windows have at least
+    # this much headroom left. Below MandatoryReservePercent in either window an account is skipped
+    # entirely. If no account holds a whole task but one refills within MaxReadyWaitSeconds the queue
+    # waits for it; past that the least-short account runs rather than idling for hours.
+    HeadroomFloor           = @{ FiveHour = 40.0; Weekly = 15.0 }
+    RedeemBankedResets      = $false   # opt-in per machine; needs Resets.RedeemCommand
+    MandatoryReservePercent = 10.0
+    MaxReadyWaitSeconds     = 1800
+    # An account entry may also set Weight (default 1.0; e.g. 0.75 to spend a shared/business
+    # account less eagerly than an equivalent personal one).
+
+    # Which provider a task runs on when the watcher is started with -Agent auto. A task can ask
+    # for one runtime with `agent: claude|codex` in its metadata.
+    AutoOrder = @('claude', 'codex')
+
+    # Model and effort per provider and difficulty (`difficulty: low|high|complex` in the issue metadata).
+    # An empty model lets the CLI use its own default. An account entry may set HighModel to replace
+    # the `high` model for that account only, but verify that model is supported by the
+    # account first; unsupported models fail
+    # immediately with HTTP 400 model_not_found. `-Model` also accepts short aliases: codex luna|terra|sol|astra,
+    # claude opus|sonnet|fable (resolved in AgentQueue.Accounts.ps1).
+    Models = @{
+        claude = @{ low = @{ Model = 'claude-sonnet-5-5'; Effort = 'medium' }; high = @{ Model = 'claude-opus-5-5'; Effort = 'high' }; complex = @{ Model = 'claude-opus-5-5'; Effort = 'high' } }
+        codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.2-sol'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' } }
+        qwen   = @{ low = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' }; high = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' } }
+    }
+
+    # When a provider says the account is out of quota, skip that account for this long.
+    CapacityCooldownMinutes = 60
+    # A quota cooldown (quota window exhausted, capacity stop, spent) is rechecked from fresh read-only usage
+    # telemetry at most this often per account, shared by every watcher; one that fresh usage contradicts
+    # ends early. Provider throttles, login and model cooldowns are never rechecked.
+    QuotaRecheckMinutes = 5
+
+    # ---- Parallel slots (README.md, "Parallel slots") ------------------------------
+    # Tasks at once, each in .agent-scratch\worktrees\<issue>. START_AGENT_QUEUE.cmd /parallel:<n>
+    # overrides it; 1 is one supervised worktree slot when RunBudget is enabled (the default).
+    # With RunBudget.Enabled=false, 1 retains the legacy in-checkout serial path.
+    Parallel       = 5
+    # Host gate runs at once on this machine, across all slots, whatever Parallel is (four parallel
+    # suites once took 45 minutes each).
+    GateConcurrency = 2
+    # The read-only local dashboard (README.md, "Dashboard"): every project's runs and complete logs at
+    # http://127.0.0.1:<Port>/. AutoStart: a parallel watcher starts it hidden when it is not running; only
+    # START_AGENT_QUEUE.cmd /dashboard opens a browser. TraceTabs: the older per-slot terminal tabs
+    # (Watch-QueueTrace.ps1 -All -Follow), off because each new Windows Terminal tab takes the foreground.
+    Dashboard = @{ Port = 8765; AutoStart = $true; TraceTabs = $false }
+    # Worktree retention (README.md, "Worktree lifecycle and review evidence"). A published success
+    # removes its worktree; a blocked, failed or owner-stopped run, or one whose worker asked
+    # (preserve_worktree, owner_review), keeps it this many days (0 = remove at once). An experiment
+    # awaiting owner validation keeps it until the issue is closed or loses the validation label.
+    WorktreeRetentionDays = 7
+    # Review evidence (screenshots, videos) always stays in .agent-run\evidence\<issue> on this machine.
+    # 'release' also attaches its images to a pre-release `agent-evidence` of the repository (never
+    # committed, no Git LFS) and shows them inline in the issue comments; 'none' (default) does not.
+    EvidenceUpload = 'none'
+    # Each run already in flight on an account is charged this much of its windows before ranking.
+    InFlightCost   = @{ FiveHour = 15.0; Weekly = 3.0 }
+    # Default: no independent code review. Keep model capacity for implementation.
+    # Switch Review on for a requested independent audit.
+    Review         = $false
+    GeminiReview   = @{ Enabled = $false; TimeoutSeconds = 180; CooldownMinutes = 60 }
+    MaxFixRounds   = 2
+    # A fix round starts a fresh session (task notes + diff + brief) instead of resuming once the
+    # implementer's context passed this many tokens.
+    FixFreshAboveTokens = 150000
+    # Short read-only Claude runs that decide when coded recovery is not enough, and check in on
+    # running tasks. Caps stop judgment loops; past them the coded outcome (a label) applies.
+    Judgment = @{ Enabled = $true; Provider = 'claude'; Model = 'claude-sonnet-5-5'; Effort = 'medium'
+        MaxPerIssue = 4; MaxPerIncident = 2; MaxCheckinsPerIssue = 8; MaxMinutes = 20 }
+    # Time budget per implementer run in parallel slots (README.md, "Time budget"),
+    # in ACTIVE minutes: only time in the slot's 'agent' phase counts, never gates, reviews,
+    # quota waits or earlier attempts. Background judgment does not pause a worker's clock.
+    # Distinct from check-ins (a cadence) and from gate
+    # timeouts. Warn: a coded nudge. Decide: a mandatory budget judgment, outside
+    # MaxCheckinsPerIssue, at most MaxJudgmentsPerRun per run, coded nudge as the fallback; it may
+    # grant MaxExtensions extension(s) of at most ExtensionMinutes for a named remaining step. Max:
+    # a controlled stop and hand-over that keeps the work (a running tool command gets
+    # FinishGraceMinutes first). An issue may set `budget_minutes` WITH a `budget_reason` (capped at
+    # OverrideCeilingMinutes; warn and decide at 3/8 and 3/4 of it).
+    RunBudget = @{ Enabled = $true
+        low  = @{ WarnMinutes = 45;  DecideMinutes = 90;  MaxMinutes = 120 }
+        high = @{ WarnMinutes = 120; DecideMinutes = 240; MaxMinutes = 300 }
+        ExtensionMinutes = 45; MaxExtensions = 1; FinishGraceMinutes = 15; MaxJudgmentsPerRun = 2; OverrideCeilingMinutes = 600 }
+    # Repair tasks the judgment step may file for shared tooling (kind: repair, admitted at once).
+    # MaxOpen counts per repository.
+    # Repair: engine faults are filed in EngineRepository (none by default: a fault is then parked) for a
+    # person to fix upstream; they get no automatic-pickup label unless EngineAutoQueue is $true.
+    Repair = @{ Enabled = $true; MaxOpen = 2; EngineRepository = $null; EngineAutoQueue = $false; EngineIssueDetail = 'structured'; EvidenceInProject = $false }
+    # Resets: RedeemCommand is an optional argv (program and arguments) the queue runs to spend a banked
+    # usage reset on an account, with the account's provider, name and home as the last three arguments.
+    # It stays out of the engine because it is provider-specific. Used only with RedeemBankedResets.
+    Resets = @{ RedeemCommand = @() }
+    # Engine: Checkout is this machine's clone of the engine repository. Each start runs the latest origin/main
+    # (fetched then; copied to <project>\.agent-run\engine\<sha>). Pin, a full sha, is a troubleshooting override
+    # that runs that commit instead; empty or 'latest' is the default. See README.md, "Engine selection".
+    Engine = @{ Checkout = ''; Pin = '' }
+    # Machine-wide account state (cooldowns, usage, in-flight runs). Empty = %LOCALAPPDATA%\AgentQueue.
+    SharedState = ''
+    # Patterns: what the engine recognises in a project's own tooling. Every value is empty by default; the
+    # engine's built-in recognition (its own checks, headless Godot, `python -m http.server`) always applies and
+    # these add to it. README.md, "Patterns".
+    #   CheckCommands      regex: shell commands that count as a check or test run (the run time budget's
+    #                      activity count).
+    #   ValidationCommands regex: shell commands the live display labels "Validation tool activity".
+    #   EvidenceDirs       project-relative folders of evidence (screenshots, recordings, logs): written by a
+    #                      busy worker, never part of its diff; also watched for the last write.
+    #   RepairableLogs     regex over staged project-relative paths (forward slashes): UTF-8 log files whose
+    #                      trailing whitespace the host may trim before the whitespace check. Empty = never.
+    #   TestProcesses      regex over a python/node command line: processes a per-test cleanup may stop.
+    #   MeasurementUnits   extra units (for example entry-day) a finding's measurement comparison understands.
+    Patterns = @{ CheckCommands = ''; ValidationCommands = ''; EvidenceDirs = @(); RepairableLogs = ''; TestProcesses = ''; MeasurementUnits = @() }
+    # One text-only subscription Haiku call for an ambiguous defect finding.
+    FindingMatch = @{ Enabled = $true; TimeoutSeconds = 60 }
+}

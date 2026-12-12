@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "afkmode-point-and-talk"
+version = "0.1.0"
+description = "Point and Talk: record your screen while you point and talk, then get a transcript, frames at the moments you point, and findings."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["afkmode-core>=0.1.0", "PyYAML>=6", "Pillow>=10.1"]
+
+[project.optional-dependencies]
+# Local speech-to-text. Without it everything but transcription works.
+# PyAV is pinned below 16: faster-whisper 1.2.1 passes `metadata_errors` to av.open(), which PyAV 19
+# refuses (15.1.0 works; 16 to 18 untested).
+transcribe = ["faster-whisper==1.2.1", "av<16", "numpy"]
+# CUDA 12 runtime libraries that CTranslate2 loads on NVIDIA GPUs (transcription falls back to the CPU without them).
+cuda = ["nvidia-cublas-cu12==12.*", "nvidia-cudnn-cu12==9.*"]
+test = ["pytest>=7"]
+
+[project.scripts]
+afkmode-talk = "afkmode_talk.cli:main"
+
+[project.gui-scripts]
+afkmode-talk-hotkeys = "afkmode_talk.cli:gui_main"
+
+[project.entry-points."afkmode.commands"]
+talk = "afkmode_talk.cli:register"
+
+[project.entry-points."afkmode.defaults"]
+talk = "afkmode_talk:DEFAULTS_FILE"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/afkmode_talk"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"skills/point-and-talk-review" = "afkmode_talk/skill"
+
+[tool.hatch.build.targets.sdist]
+include = ["src/afkmode_talk", "skills", "tests", "README.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

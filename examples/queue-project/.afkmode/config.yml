@@ -1,0 +1,77 @@
+# Sample project config for the agent queue (queue/). The project's own part: its identity, the gates and the
+# paths that decide which gates run. Accounts, the GitHub login and the engine pin belong in your profile
+# (the commented block at the end shows them); nothing personal is committed here.
+# Quote Engine.Pin: a hex sha made of digits plus one "e" would otherwise read as a number.
+
+queue:
+  Project:
+    Name: Example
+    EngineApi: 1
+    MarkerPrefix: example-queue          # lower-case words and dashes; prefixes the host's issue markers
+    PromptFile: tools/queue/queue.prompt.md   # extra rules every worker gets (optional)
+    LinkedFolders: [tools/editor]           # ignored folders of the host checkout each task worktree links (default: none)
+    HumanLaunchers: ['Launch *.cmd']     # leaf names or wildcards of launchers a gate may never run (default: none)
+    RefusedCommands: '(?i)launch\s+[^"]+\.cmd' # regex the worker hook and gate runner refuse (default: none)
+    LaunchGuidance: Use tools/engine.ps1 --headless --audio-driver Dummy for unattended checks.   # appended to a refused-launch message (default: generic)
+  Repository: example-owner/example-project   # opt-in binding: the queue refuses any other repository
+  DefaultBranch: main
+  TrustedAuthors: [example-owner]
+  WorkerDeniedPaths: ["~/.ssh", "{checkout}/local"]   # paths the worker guard refuses in any tool call
+
+  # Which gates a change needs. A "game" gate is skipped when every changed path is under NonGamePaths;
+  # a "queue" gate runs when a changed path is under QueuePaths; a gate with no Scope always runs.
+  NonGamePaths: [docs/, README.md, tools/queue/]
+  QueuePaths: [tools/queue/]
+  Gates:
+    - Name: Tests
+      Scope: game
+      Command: python
+      Arguments: [-m, pytest, -q]
+      TimeoutMinutes: 10
+    # An ordinary gate a project check cannot run without (for a Godot project: the asset import that fills the
+    # import cache the checks read). It runs under run_tests: false too, because the check Requires it.
+    - Name: Asset import
+      Scope: game
+      Command: tools/engine.ps1
+      Arguments: [--headless, --import]
+      TimeoutMinutes: 20
+    # A project check (README.md, "Project checks"): the engine runs `afkmode check` for the task against a
+    # snapshot taken before the worker starts, on every publishable completion (a fast-forward and run_tests:
+    # false included). It takes no Command, Arguments or Scope: the engine builds the command. A task that
+    # changes .afkmode/, a path in ProtectedPaths or a folder holding a program the check
+    # configuration runs is parked for the owner (list files a check only reads, such as rule tables).
+    - Name: Project checks
+      Kind: check
+      Requires: [Asset import]
+      ProtectedPaths: []
+      TimeoutMinutes: 15
+      MaxAttempts: 2
+
+  # What the engine recognises in the project's own tooling (README.md, "Patterns"). All optional; each adds to
+  # what the engine always recognises. Regular expressions in single quotes: a double-quoted YAML string
+  # interprets backslashes.
+  Patterns:
+    CheckCommands: 'tools[/\\]check\.py|tests/smoke\.gd'
+    ValidationCommands: 'tools[/\\]check\.py|tests/smoke\.gd'
+    EvidenceDirs: [docs/qa]
+    RepairableLogs: '^docs/qa/[^/]+-evidence/[^/]+\.log$'
+    TestProcesses: '(^|[\\/\s"])(serve\.py|capture\.mjs)\b'
+    MeasurementUnits: [entry-day]
+
+  Repair:
+    EngineRepository: example-owner/queue-engine   # engine faults are filed here for a person; omit to park the task
+
+# In the profile (afkmode's private layer), not in the project:
+#
+# queue:
+#   GitHubUser: example-owner
+#   Accounts:
+#     - { Provider: claude, Name: main, Home: "~/.claude" }
+#     - { Provider: codex, Name: main, Home: "~/.codex", WindowsSandbox: unelevated }
+#   Engine:
+#     Pin: "0123456789abcdef0123456789abcdef01234567"
+#
+# In machine.yml: Engine.Checkout, this machine's clone of the engine repository.
+#   queue:
+#     Engine:
+#       Checkout: C:/path/to/afkmode

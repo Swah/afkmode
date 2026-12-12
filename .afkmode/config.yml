@@ -1,0 +1,46 @@
+# afkmode runs its own task queue (queue/README.md): `tools\queue\START_AGENT_QUEUE.cmd` from this checkout.
+# The project's part only. Accounts, GitHubUser and the engine pin are in your profile, Engine.Checkout in
+# machine.yml (examples/queue-project/.afkmode/config.yml shows where each goes).
+
+queue:
+  Project:
+    Name: afkmode
+    EngineApi: 1
+    MarkerPrefix: afkmode-queue
+    # A task never drives the live queue of this repository (or the account tools): it runs the engine's
+    # offline suites instead. Read-only commands (cat, rg, Get-Content...) that only name these files stay allowed.
+    RefusedCommands: '^\s*(\.\s+|call\s+|cmd(\.exe)?\s+/c\s+|(powershell|pwsh)(\.exe)?\s.*-File\s+)?[''"]?[^\s''"]*(START_AGENT_QUEUE\.cmd|STOP_AGENT_QUEUE\.cmd|PING_ALL_ACCOUNTS\.cmd|(Launch|Start|Stop|Supervise)-AgentQueue\.ps1|Ping-AllAccounts\.ps1|Set-QueueApiAccount\.ps1|Sync-QueueAccountQuota\.ps1|Resume-QueuePublication\.ps1)'
+    LaunchGuidance: A queued task never starts, stops or supervises the live queue; run queue/tools/queue/Test-AgentQueue.ps1 (and -Smoke) for the engine's offline checks.
+  Repository: Swah/afkmode
+  DefaultBranch: main
+  TrustedAuthors: [Swah]
+
+  # Component tests skip changes that only touch the engine or docs; the engine suites run only when the
+  # engine changed. Privacy and tool tests always run.
+  NonGamePaths: [queue/, docs/, .github/, README.md, CONTRIBUTING.md, AGENTS.md, CLAUDE.md, SECURITY.md]
+  QueuePaths: [queue/]
+  Gates:
+    - Name: Privacy scan
+      Command: python
+      Arguments: [tools/privacy_scan.py, --all, --profile-denylist]
+      TimeoutMinutes: 5
+    - Name: Tool tests
+      Command: python
+      Arguments: [-m, pytest, tools, -q, -p, no:cacheprovider]
+      TimeoutMinutes: 5
+    - Name: Component tests
+      Scope: game
+      Command: python
+      Arguments: [tools/run_component_tests.py]
+      TimeoutMinutes: 20
+    - Name: Queue engine checks
+      Scope: queue
+      Command: queue/tools/queue/Test-AgentQueue.ps1
+      TimeoutMinutes: 15
+    - Name: Antigravity validation verbs
+      Scope: queue
+      Command: queue/tools/queue/Test-AgyValidation.ps1
+      TimeoutMinutes: 5
+
+  Patterns:
+    CheckCommands: 'pytest|privacy_scan\.py|run_component_tests\.py|Test-AgentQueue\.ps1|Test-AgyValidation\.ps1|Test-QueueSmoke\.ps1'

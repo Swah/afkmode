@@ -1,0 +1,254 @@
+# 🎙️ Point and Talk (`afkmode talk`)
+
+**Stop typing bug reports.** Press a hotkey, point at your screen and talk through what you see. Press it again when you're done. afkmode transcribes locally, grabs the frames you pointed at, and an agent turns your feedback into separate findings and, if you approve them, queue tasks.
+
+## ✨ What you get
+
+- 🎥 **Screen and mic recording.** FFmpeg captures your screen (GPU-accelerated when available), your microphone and the cursor position. Nothing records until you start it.
+- 🧠 **Local transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs on your GPU or CPU, so transcription never leaves your machine.
+- 🖼️ **Only the frames you need.** Exact frames, ranges, contact sheets and short clips are extracted on demand, never a folder of hundreds of screenshots.
+- 🔍 **Agent review and triage.** An agent reads the transcript and frames against your code, walks you through the findings one by one, and files only the issues you approve. Note that the review step sends the transcript and frames to your agent's model provider.
+
+## ⚡ Quick install (Windows)
+
+Prerequisites: Windows 10 or 11, a microphone, and FFmpeg (`winget install --id Gyan.FFmpeg -e`).
+
+```
+uv tool install "afkmode-core @ git+https://github.com/Swah/afkmode#subdirectory=core" --with "afkmode-point-and-talk[transcribe,cuda] @ git+https://github.com/Swah/afkmode#subdirectory=point-and-talk"
+afkmode talk fetch-model
+afkmode talk doctor
+```
+
+`fetch-model` downloads the speech model once, so transcription works offline afterwards. `doctor` checks that everything is ready. No NVIDIA GPU? Use `[transcribe]` instead of `[transcribe,cuda]`.
+
+## 🛠️ One-time setup
+
+```
+afkmode talk setup     # creates Start-menu entries and starts the hotkey listener at sign-in
+```
+
+Use `--dry-run` to preview and `--remove` to undo. Rerun `setup` after changing hotkeys or projects.
+
+To enable the agent review, link the skills into your agent's skills folder (for example `~/.claude/skills/`): `afkmode talk skill-path` prints where `point-and-talk-review` is, and the `point-and-talk/skills/point-and-talk-triage` folder of the afkmode repository is the triage skill.
+
+## 🎬 Daily use
+
+Press your hotkey to start, talk while you point, press it again to stop. Or use the command line:
+
+```
+afkmode talk start [--project NAME]    # start recording
+afkmode talk stop                      # stop (transcribes if auto_process is on)
+afkmode talk list                      # sessions, newest first
+afkmode talk review [SESSION]          # open the agent review
+```
+
+Each session is a folder holding `recording.mkv`, `transcript.md`, `transcript.json`, `session.json` and `mouse.csv`.
+
+## ⚙️ Basic config
+
+Add to `profile.yml`. Hotkeys are read from the profile and machine files, and hardware settings fit best in `machine.yml`:
+
+```yaml
+projects:
+  my-game: ~/code/my-game
+
+talk:
+  default_project: my-game
+  hotkey: Ctrl+Alt+Shift+R           # toggles recording for the default project
+  general_hotkey: Ctrl+Alt+Shift+G   # records with no project, never opens a review (default: none)
+  hotkeys:
+    my-game: Ctrl+Alt+Shift+M
+  audio:
+    mic_device: null                 # null = first microphone; `afkmode talk devices` lists them
+  capture:
+    monitor: 0
+    fps: 30
+  transcription:
+    model: large-v3-turbo
+    language: auto                   # detected per segment, so mixed languages work; or a code such as en
+  auto_process: true                 # transcribe as soon as a recording stops (default true)
+  auto_review: false                 # true opens an agent review when a hotkey recording's transcript is ready (default false)
+```
+
+## 🔌 Optional extras
+
+- 📋 **Project review rules:** point `talk.review.adapter` at a markdown file with your project's conventions.
+- 🎮 **Game events and plugins:** feed a JSON-lines event log (`talk.events.file`) or a Python plugin (`group: talk`) so in-game events line up with video frames. See "Extension points" in the reference below, and the "Plugins" section of [docs/architecture.md](../docs/architecture.md#plugins).
+
+---
+
+## Reference
+
+Point and Talk: record your screen while you point at things and talk about what you see. You get a transcript with timestamps, frames at the moments you point (the cursor is logged next to the video), and an agent review that turns the session into separate findings, each with its own images. Press a hotkey, point and talk, press it again.
+
+- **Recording.** FFmpeg captures the screen (Desktop Duplication with NVENC when available, GDI otherwise) and your microphone on its own track. Nothing records unless you start it. Windows only for now.
+- **Transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper), run locally (CUDA when it works, CPU otherwise), with word timestamps, voice-activity detection and mixed-language speech. Transcription never leaves your machine. The optional review step (`afkmode talk review`, or `auto_review: true`) runs your agent CLI on the transcript and the frames it extracts, so that content goes to your agent's model provider.
+- **Evidence.** Exact frames, ranges, contact sheets, short clips, one-frame glitch scans and cursor lookups on demand. No screenshots are produced in bulk.
+- **Review.** The `point-and-talk-review` skill (in `skills/`) reads the transcript, pulls only the frames it needs, checks the code and your issues, and reports findings. It files issues only when you ask.
+- **Triage.** The `point-and-talk-triage` skill (in `skills/`) reuses the review's findings (or runs the review first), walks you through them one decision at a time, and files only the ones you approve as queue tasks, with screenshots, in the project's own repository. It never files without your explicit yes.
+
+Depends only on `afkmode-core`.
+
+### Install
+
+```
+afkmode install talk
+```
+
+This runs `uv tool install` with the tool added to `afkmode-core`. Add the speech-to-text libraries as an extra, and the CUDA runtime if you have an NVIDIA GPU:
+
+```
+uv tool install "afkmode-core @ git+https://github.com/Swah/afkmode#subdirectory=core" --with "afkmode-point-and-talk[transcribe,cuda] @ git+https://github.com/Swah/afkmode#subdirectory=point-and-talk"
+```
+
+Extras: `transcribe` (faster-whisper, PyAV below 16, numpy), `cuda` (cuBLAS and cuDNN wheels, about 2 GB). Without `transcribe` everything works except transcription.
+
+Prerequisites: Windows 10 or 11, FFmpeg and FFprobe on PATH (`winget install --id Gyan.FFmpeg -e`), a microphone. `afkmode talk fetch-model` downloads the model once so transcription works offline afterwards. `afkmode talk doctor` checks FFmpeg, the capture filter, NVENC, the microphone, the sessions folder, faster-whisper and CUDA.
+
+On other platforms the package imports and the analysis commands that only need an existing recording (`import`, `process`, `frames`, `sheet`, `mouse`, ...) work; recording, hotkeys, the overlay and `setup` say they are not supported yet.
+
+### Setup
+
+```
+afkmode talk setup --dry-run     # list what would be created
+afkmode talk setup               # create it and start the hotkey listener
+afkmode talk setup --remove      # delete what setup created and stop the listener
+```
+
+Setup creates Start-menu entries (`Point and Talk - ...`) that toggle a recording by clicking, and a Startup-folder entry that runs `afkmode-talk-hotkeys`, the resident listener (no console window), at every sign-in. The hotkeys belong to the listener. `--remove` deletes only shortcuts whose name starts with `Point and Talk`; other shortcuts are never touched. Rerun setup after changing hotkeys or projects.
+
+Link the review skill into your agent's skills folder once: `afkmode talk skill-path` prints where it is, for example `~/.claude/skills/point-and-talk-review`.
+
+The triage skill installs the same way. Link or copy the `point-and-talk/skills/point-and-talk-triage` folder of the afkmode repository into your agent's skills folder, for example `~/.claude/skills/point-and-talk-triage`. It needs the review skill installed as well. To file tasks it reads `Repository` from the project's `queue:` settings (see `queue/README.md`); without one it only reports.
+
+### Use
+
+```
+afkmode talk start [--project NAME]    # or press the hotkey
+afkmode talk stop
+afkmode talk list                      # sessions, newest first
+afkmode talk review [SESSION]          # open the agent review
+```
+
+### File an issue with evidence
+
+Issue filing needs the latest patched GitHub CLI (at least 2.106.1). On Windows run `winget upgrade --id GitHub.cli --exact`, or install the current version from the [GitHub CLI releases](https://github.com/cli/cli/releases). If needed, sign in with `gh auth login --hostname github.com --web` using an account with push access to the private project repository. OAuth from the GitHub CLI login supports uploads. Some token types can read and file issues but lack attachment access. `afkmode talk doctor` reports attachment CLI support as an optional check.
+
+Put a caption and local image reference under `## Reference images` in the draft, for example `![00:42 Offset hit target](./target.jpg)`. Repeat `--attach` for the selected files. Give each finding its own state path, kept with the local draft.
+
+```text
+afkmode talk file-issue --repo owner/project --title "Fix the hit target" --body-file draft.md --attach target.jpg --state finding.json
+```
+
+Resume with the same draft and state path if the result is unclear. The state and the issue's marker let the command recover an issue number after an interrupted creation and recover verified uploads after a partial edit. Inspect the issue before retrying unresolved uploads with `--retry-missing`. For queue tasks, add `agent:ready` after verifying evidence. Update any copied review and triage skills from this checkout or replace them with links. The old `publish-evidence` command has been removed.
+
+### Migrate existing evidence links
+
+Start with a dry run against a fresh checkout of the project default branch. Keep the state file private and outside the repository. The dry run inventories open and closed issues, pull request bodies, issue comments, pull request review comments, release bodies and matching tracked files. No assets are downloaded at this stage.
+
+```text
+afkmode talk migrate-evidence --repo owner/project --checkout ../project --state evidence-inventory.json
+```
+
+Review the inventory. Create an empty issue titled `Point and Talk evidence migration` in the same private repository, then rerun the command with `--apply <issue-number>`. Apply pins the source branch SHA, downloads only referenced media, records the old-to-new URL mapping, and updates only the relevant body fields. Keep the staging issue and state file so a retry can recover existing uploads. Reconcile failures in the staging issue before using `--retry-missing`. Use the same state file and issue number when resuming.
+
+Use a new dry run to verify the result. Open representative issues and comments as an authorized viewer to verify inline media. Resolve directory links and other manual references, including tracked reports, draft packets, wikis, discussions, cross-repository links and commit-pinned URLs. Approve cleanup separately only after the inventory is clear and access is verified. Branch deletion can leave historical objects in GitHub storage. The migration command leaves the branch and history intact.
+
+Other commands mirror what the review needs: `status`, `process`, `import` (a video from any screen recorder), `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `glitches`, `clip`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
+
+A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata), `mouse.csv` and, when configured, `events.jsonl` and `artifacts/`. Times everywhere are seconds on the recording file's timeline.
+
+### Configuration
+
+Settings live in the `talk` section of the afkmode configuration (profile, project config, machine overrides; see `afkmode config --section talk`). Defaults are in `src/afkmode_talk/defaults.yml`. Projects come from the afkmode registry (`projects:` in the profile or machine file); there is no private project file.
+
+```yaml
+# profile.yml (per user)
+projects:
+  my-game: ~/code/my-game
+talk:
+  sessions_dir: ~/Videos/afkmode          # default: <your videos folder>/afkmode
+  default_project: my-game                # what the main hotkey records
+  hotkey: Ctrl+Alt+Shift+R                # modifiers plus A-Z, 0-9 or F1-F24
+  general_hotkey: Ctrl+Alt+Shift+G        # records with no project; never opens a review
+  hotkeys:                                # one hotkey per project
+    my-game: Ctrl+Alt+Shift+M
+    other-app: Ctrl+Alt+Shift+O
+  audio:
+    mic_device: null                      # `afkmode talk devices` lists the names; null = first microphone
+    system_device: null                   # optional loopback device, recorded as audio track 2
+  capture:
+    monitor: 0                            # or window_title: "My Game" (GDI capture), region: [x, y, w, h]
+    fps: 30
+    log_mouse: true                       # cursor position and clicks to mouse.csv
+    encoder: auto                         # auto = h264_nvenc when available, else libx264
+    quality: 23
+  transcription:
+    model: large-v3-turbo                 # or a smaller model, or a local model folder
+    models_dir: null                      # keeps the model and Hugging Face caches in one place
+    language: auto                        # auto handles mixed languages; or a language code
+    device: auto                          # auto, cuda or cpu
+    initial_prompt: null                  # vocabulary hint: names used in your project
+  auto_process: true                      # transcribe when a recording stops
+  auto_review: true                       # open a review when a hotkey recording's transcript is ready (default false)
+  review:
+    command: [claude, --name, "Review {session_id}", --, "{prompt}"]   # argv; the default
+    model: null                           # {model} in the command; also used to probe accounts
+    accounts:                             # tried in order; empty = the CLI's default login
+      - {name: first, config_dir: null}
+      - {name: second, config_dir: ~/.claude-second}
+    adapter: "{project_root}/docs/talk-review.md"   # project-specific review instructions
+  events:
+    file: "{project_root}/logs/events.jsonl"        # game event log, see below
+  sounds: true
+  open_folder: true
+  overlay: true
+  overlay_position: top-right             # top-left, bottom-right, bottom-left
+```
+
+Review command placeholders: `{session_id}`, `{session_dir}`, `{project_root}`, `{model}`, `{adapter}` and `{prompt}` (the built-in prompt that invokes the skill). The review runs in the project's checkout. With several `accounts`, a tiny probe request picks the first one that is not at its usage limit or signed out. Environment overrides: `AFKMODE_TALK_SESSIONS_DIR`, `AFKMODE_TALK_MODEL`, `AFKMODE_TALK_DEVICE`.
+
+Hotkeys are read by the listener at start-up from the profile and machine files. Put them there, not in a project's config.
+
+### Extension points
+
+Plugins are listed under `plugins:` in a profile or project config, as `path/to/file.py:callable` (relative to the project root) or `module:callable`, with `group: talk` to load them only here. The callable receives the resolved afkmode configuration and returns an object (or a dict) with any of these hooks; all are optional:
+
+```python
+# .afkmode/talk_plugin.py
+def make(config):                       # entry: ".afkmode/talk_plugin.py:make"
+    class Plugin:
+        def session_start(self, context):
+            return {"build": "1.4.2", "scene": "level_3", "seed": 1234}      # stored in session.json "extra"
+
+        def collect_events(self, context):
+            return [{"t": 1767225605.2, "event": "level_start"}]              # optional extra event source
+
+        def session_end(self, context):
+            return [context["project_root"] / "logs" / "game.log"]            # copied to <session>/artifacts/
+    return Plugin()
+```
+
+```yaml
+plugins:
+  - {entry: ".afkmode/talk_plugin.py:make", group: talk}
+```
+
+`context` is a dict with `session_id`, `session_dir`, `project` (name), `project_root`, `config` (the talk settings), `started_at_unix` and, at the end, `ended_at_unix`. A failing plugin never fails a recording; its error is stored in `session.json` under `plugin_errors`.
+
+**Game events.** The recorder stores the recording's start and end wall-clock times. When it ends, the events from `talk.events.file` (a JSON-lines file; `{project_root}` is allowed) and from any plugin's `collect_events` are filtered to that window and written to `events.jsonl` in the session folder. Each event needs a timestamp in `t` (also accepted: `time`, `timestamp`, `ts`): unix seconds, or ISO 8601 (a time without a zone is local time). Each kept line gains `offset_s` (seconds since the recording started) and `video_s` (the same moment on the video's timeline, which is what transcript times and `frames` use), so an event lines up with a frame.
+
+**Review adapter.** `talk.review.adapter` points at a file of project-specific instructions (where reports and evidence go, code areas and documents to read first, issue conventions). The review prompt tells the agent to read it first.
+
+### Platform backends
+
+Screen capture (ddagrab/NVENC and gdigrab FFmpeg arguments), global hotkeys (`RegisterHotKey`), the overlay, notifications and sounds, and shortcuts sit behind small interfaces in `afkmode_talk/platform/`. Only Windows backends are implemented; elsewhere they raise a clear "not supported yet" error.
+
+### Develop
+
+```
+uv venv --python 3.10 && uv pip install -e ../core -e ".[transcribe]" pytest
+python -m pytest tests -q
+```
+
+Tests that need FFmpeg, the transcription model, a microphone or a desktop skip themselves when those are missing. Set `AFKMODE_TALK_TEST_MODEL` (a model name or folder) to run the transcription tests, and `AFKMODE_TALK_TEST_DEVICE` to choose `cuda` or `cpu`. The synthetic fixture builder uses Windows text-to-speech voices.

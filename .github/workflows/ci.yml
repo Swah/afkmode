@@ -1,0 +1,130 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Scan tracked files
+        run: python tools/privacy_scan.py --all
+      - name: Scan tests
+        run: |
+          python -m pip install pytest pyyaml
+          python -m pytest tools -q
+      - name: Scan commits in the pull request
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch origin "$BASE_REF"
+          python tools/privacy_scan.py --commits "origin/${BASE_REF}..${HEAD_SHA}"
+      - name: Scan commits pushed to main
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: python tools/privacy_scan.py --commits "${BEFORE_SHA}..${HEAD_SHA}"
+
+  gitleaks:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  components:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test each component in a fresh environment
+        shell: pwsh
+        run: |
+          $dirs = @(Get-ChildItem -Path . -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'pyproject.toml') })
+          if (Test-Path packs) {
+            $dirs += Get-ChildItem -Path packs -Directory | Where-Object { Test-Path (Join-Path $_.FullName 'pyproject.toml') }
+          }
+          if ($dirs.Count -eq 0) { Write-Host 'no components yet'; exit 0 }
+          foreach ($d in $dirs) {
+            $rel = Resolve-Path -Relative $d.FullName
+            $rel = $rel -replace '^\.[\\/]', '' -replace '\\', '/'
+            Write-Host "== $rel"
+            $venv = Join-Path $env:RUNNER_TEMP ("venv-" + ($rel -replace '/', '-'))
+            python -m venv $venv
+            $py = Join-Path $venv 'Scripts/python.exe'
+            if ($rel -eq 'core') { & $py -m pip install ./core pytest } else { & $py -m pip install ./core "./$rel" pytest }
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+            if (Test-Path "$rel/tests") {
+              & $py -m pytest "$rel/tests" -q
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+          }
+
+  queue:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Install core (the engine reads its settings through afkmode config)
+        run: python -m pip install ./core
+      - name: Give git an identity (the engine commits preserved work in its test repositories)
+        run: |
+          git config --global user.name "queue-ci"
+          git config --global user.email "queue-ci@example.invalid"
+      - name: Queue engine, fast checks
+        shell: powershell
+        env:
+          # A two-core runner is slower than a workstation; the suites' own caps are 90 s and 60 s.
+          AGENT_QUEUE_TEST_CAP_SECONDS: "420"
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgentQueue.ps1
+      - name: Queue engine, Antigravity validation verbs
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgyValidation.ps1
+
+  ci:
+    if: always()
+    needs: [privacy, gitleaks, components, queue]
+    runs-on: ubuntu-latest
+    steps:
+      - name: All required jobs passed
+        env:
+          PRIVACY: ${{ needs.privacy.result }}
+          GITLEAKS: ${{ needs.gitleaks.result }}
+          COMPONENTS: ${{ needs.components.result }}
+          QUEUE: ${{ needs.queue.result }}
+        run: |
+          echo "privacy=$PRIVACY gitleaks=$GITLEAKS components=$COMPONENTS queue=$QUEUE"
+          test "$PRIVACY" = success
+          test "$GITLEAKS" = success
+          test "$COMPONENTS" = success
+          test "$QUEUE" = success
+          echo ok

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "decision": { "type": "string", "enum": ["duplicate", "distinct", "uncertain"] },
+    "issue_number": { "type": "integer", "description": "For a duplicate, one supplied issue number. Otherwise 0." },
+    "new_evidence": { "type": "boolean", "description": "True only for a duplicate with distinct material reproduction evidence." }
+  },
+  "required": ["decision", "issue_number", "new_evidence"]
+}
