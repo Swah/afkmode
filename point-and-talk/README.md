@@ -218,7 +218,7 @@ talk:
   open_folder: true
   overlay: true
   overlay_position: top-right             # top-left, bottom-right, bottom-left
-  overlay_mic: true                       # show the microphone being recorded under the badge
+  overlay_mic: true                       # show the microphone being recorded on the badge
 ```
 
 Review command placeholders: `{session_id}`, `{session_dir}`, `{project_root}`, `{model}`, `{adapter}` and `{prompt}` (the built-in prompt that invokes the skill). The review runs in the project's checkout. With several `accounts`, a tiny probe request picks the first one that is not at its usage limit or signed out. Environment overrides: `AFKMODE_TALK_SESSIONS_DIR`, `AFKMODE_TALK_MODEL`, `AFKMODE_TALK_DEVICE`.
