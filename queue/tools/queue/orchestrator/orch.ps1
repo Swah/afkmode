@@ -114,7 +114,7 @@ function Invoke-Ready {
                 n = [int]$i.number; title = ([string]$i.title).Replace([string]$config.TitlePrefix, '').Trim()
                 state = $(if ($labels -contains 'agent:running') { 'running' } else { 'ready' })
                 priority = (Get-QueuePriority -Body $body); difficulty = (Get-QueueDifficulty -Body $body)
-                agent = (Get-QueueTaskAgent -Body $body); run_tests = (Test-QueueFlag -Body $body -Name 'run_tests' -Default $false)
+                agent = (Get-QueueTaskAgent -Body $body); account = (Get-QueueTaskAccount -Body $body); run_tests = (Test-QueueFlag -Body $body -Name 'run_tests' -Default $false)
                 open_deps = @($deps | Where-Object { $open.ContainsKey($_) }); unblocks = 0; problem = $problem
             }
         }
@@ -124,7 +124,7 @@ function Invoke-Ready {
     foreach ($r in $rows) { foreach ($d in $r.open_deps) { if ($byNumber.ContainsKey($d)) { $byNumber[$d].unblocks++ } } }
     foreach ($r in @($rows | Sort-Object @{ e = { $_.state -ne 'ready' -or $_.open_deps.Count -gt 0 } }, priority, n)) {
         Out-Line ([ordered]@{ n = $r.n; state = $r.state; eligible = ($r.state -eq 'ready' -and $r.open_deps.Count -eq 0 -and -not $r.problem); not_admissible = [string]$r.problem
-                priority = $r.priority; difficulty = $r.difficulty; agent = $r.agent; unblocks = $r.unblocks
+                priority = $r.priority; difficulty = $r.difficulty; agent = $r.agent; account = $r.account; unblocks = $r.unblocks
                 open_deps = $r.open_deps; run_tests = $r.run_tests; title = $r.title })
     }
 }
@@ -199,7 +199,9 @@ function Invoke-Run {
     $body = [string]$issueObj.body
     $difficulty = if ($Kind -eq 'review') { 'high' } else { Get-QueueDifficulty -Body $body }
     $taskAgent = if ($Kind -eq 'review') { 'any' } else { Get-QueueTaskAgent -Body $body }
-    $selection = Select-QueueAgentAccount -Config $config -RunRoot $runRoot -RunnerAgent $Runtime -TaskAgent $taskAgent -PinnedAccount $Account
+    # The issue's account pin binds its implementation and fix runs, never a review (README.md, "Pinning a task to an account").
+    $taskAccount = if ($Kind -eq 'review') { 'auto' } else { Get-QueueTaskAccount -Body $body }
+    $selection = Select-QueueAgentAccount -Config $config -RunRoot $runRoot -RunnerAgent $Runtime -TaskAgent $taskAgent -PinnedAccount $Account -TaskAccount $taskAccount
     if ($null -eq $selection.Account) {
         Out-Line ([ordered]@{ issue = $Issue; kind = $Kind; status = 'no-account'; reason = $selection.Reason; retry_at = [string]$selection.RetryAt })
         return

@@ -146,6 +146,10 @@ function Get-BatchEligibility {
         return [pscustomobject]@{ Eligible = $false; Reason = 'missing agent:ready label'; Issue = $issueObj }
     }
     $taskAgent = Get-QueueTaskAgent -Body $body
+    $taskAccount = Get-QueueTaskAccount -Body $body
+    if ($taskAccount -ne 'auto') {
+        return [pscustomobject]@{ Eligible = $false; Reason = "pinned to account '$taskAccount'; the Antigravity batch never runs pinned tasks (a queue watcher does)"; Issue = $issueObj }
+    }
     if ($taskAgent -ne 'any') {
         return [pscustomobject]@{ Eligible = $false; Reason = "agent affinity '$taskAgent' is incompatible with Antigravity batch"; Issue = $issueObj }
     }

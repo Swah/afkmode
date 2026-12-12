@@ -21,6 +21,8 @@ function Start-QueueSlotProcess {
         checkin_minutes = [int]$Row.checkin_minutes; difficulty = $Row.difficulty; pid = 0; pid_ticks = 0
         budget_override_min = $(if ($rowNames -contains 'budget_minutes') { [double]$Row.budget_minutes } else { 0.0 })
         budget_override_reason = $(if ($rowNames -contains 'budget_reason') { [string]$Row.budget_reason } else { '' })
+        # The issue's own account pin ('auto' when none); account (set when the run chooses) is the actual one.
+        requested_account = $(if ($rowNames -contains 'account') { [string]$Row.account } else { '' })
     }
     $ps = (Get-Command powershell.exe).Source
     $arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'Invoke-QueueSlot.ps1'),
@@ -136,11 +138,14 @@ function Show-QueueParallelDryRun {
        pick to its account as the live host would. #>
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$StateRoot, [int]$Count = 5,
         [string]$Agent = 'auto', [string]$Account = 'auto', [string]$Model = '', [string]$Thinking = '', [scriptblock]$QuotaReader = $null)
-    $rows = @(Get-QueueReadyRows -Repository $Repository -Config $Config -RunnerAgent $Agent)
+    $rows = @(Get-QueueReadyRows -Repository $Repository -Config $Config -RunnerAgent $Agent -RunnerAccount $Account)
     $busy = @(Get-QueueSlotRecords -StateRoot $StateRoot | Where-Object { Test-QueueSlotRunning -Record $_ } | ForEach-Object { [int]$_.issue })
     # The waits the watcher recorded (watcher.json), so the dry run matches what it would pick.
     $waits = Read-QueueWatcherDeferred -StateRoot $StateRoot
     $picks = @(Select-QueueSlotPicks -Rows $rows -Count $Count -Busy $busy -Holds (Get-QueueHolds -StateRoot $StateRoot) -Deferred $waits)
+    # In launch order: issues pinned to an account start first (Select-QueueLaunchWave), so the accounts
+    # shown for the unpinned picks are the ones they would get beside them.
+    $picks = @(@($picks | Where-Object { [string]$_.account -and [string]$_.account -ne 'auto' }) + @($picks | Where-Object { -not ([string]$_.account -and [string]$_.account -ne 'auto') }))
     $inFlight = Get-QueueInFlightAccounts -StateRoot $StateRoot
     $refused = @($rows | Where-Object { $_.state -eq 'ready' -and [string]$_.problem })
     Write-Host ("Parallel dry run for {0}: {1} slot(s), {2} running, {3} eligible of {4} admissible, {5} ready but not admissible. Nothing is claimed." -f $Repository, $Count, $busy.Count,
@@ -153,15 +158,16 @@ function Show-QueueParallelDryRun {
     $i = 0
     foreach ($p in $picks) {
         $i++
-        $sel = Select-QueueAgentAccount -Config $Config -RunRoot $StateRoot -RunnerAgent $Agent -TaskAgent $p.agent -Difficulty ([string]$p.difficulty) -PinnedAccount $Account -InFlight $inFlight -QuotaReader $QuotaReader
+        $sel = Select-QueueAgentAccount -Config $Config -RunRoot $StateRoot -RunnerAgent $Agent -TaskAgent $p.agent -Difficulty ([string]$p.difficulty) -PinnedAccount $Account `
+            -TaskAccount ([string]$p.account) -InFlight $inFlight -QuotaReader $QuotaReader
         $what = 'no account available: ' + $sel.Reason
         if ($null -ne $sel.Account) {
             $m = Resolve-QueueModel -Config $Config -Provider $sel.Account.Provider -Difficulty $p.difficulty -ModelOverride $Model -ThinkingOverride $Thinking -AccountEntry $sel.Account
             $what = '{0} / {1} / {2} ({3})' -f $sel.Account.Key, $(if ($m.Model) { $m.Model } else { '<cli default>' }), $m.Effort, $sel.Tier
             if ($inFlight.ContainsKey($sel.Account.Key)) { $inFlight[$sel.Account.Key]++ } else { $inFlight[$sel.Account.Key] = 1 }
         }
-        $line = ('{0}. #{1} {2} | priority {3}, {4}, agent {5}, unblocks {6}{7} -> {8}' -f $i, $p.n, $p.title, $p.priority, $p.difficulty, $p.agent, $p.unblocks,
-            $(if ($p.repair) { ', REPAIR' } else { '' }), $what)
+        $line = ('{0}. #{1} {2} | priority {3}, {4}, agent {5}{9}, unblocks {6}{7} -> {8}' -f $i, $p.n, $p.title, $p.priority, $p.difficulty, $p.agent, $p.unblocks,
+            $(if ($p.repair) { ', REPAIR' } else { '' }), $what, $(if ([string]$p.account -ne 'auto') { ", account pin $($p.account)" } else { '' }))
         Write-Host $line
         $lines += $line
     }
@@ -792,14 +798,15 @@ function Invoke-QueueParallelHost {
                     }
                     if (-not $engineMarked -and ((Get-Date) - $watcherStarted).TotalSeconds -ge 60) { Set-QueueEngineMark -Name 'last-good'; $engineMarked = $true }
                     foreach ($released in @(Update-QueueHolds -StateRoot $stateRoot -Repository $Repository -WatcherStarted $watcherStarted)) { Write-Host "Hold released: #$released (its repair landed)." }
-                    $rows = @(Get-QueueReadyRows -Repository $Repository -Config $Config -RunnerAgent $Agent)
+                    $rows = @(Get-QueueReadyRows -Repository $Repository -Config $Config -RunnerAgent $Agent -RunnerAccount $Account)
                     $holds = Get-QueueHolds -StateRoot $stateRoot
                     # A restart may change pins/configuration. Account state or slot exits may clear capacity sooner.
                     $stamp = [IO.File]::GetLastWriteTimeUtc((Join-Path (Get-QueueAccountStateRoot $stateRoot) 'account-state.json')).Ticks
                     $stamp = "$stamp/$($running -join ',')"
                     foreach ($row in $rows) {
                         $wait = $deferred[[string]$row.n]
-                        if ($wait -and $wait['capacity'] -and ($stamp -ne $capacityStamp -or $wait['capacity'] -ne "$($row.agent)/$($row.difficulty)")) {
+                        # An edited agent, difficulty or account pin re-decides the wait at once.
+                        if ($wait -and $wait['capacity'] -and ($stamp -ne $capacityStamp -or $wait['capacity'] -ne "$($row.agent)/$($row.difficulty)/$($row.account)")) {
                             $deferred.Remove([string]$row.n)
                         }
                     }
@@ -876,10 +883,11 @@ function Select-QueueLaunchWave {
     $inFlight = Get-QueueInFlightAccounts -StateRoot $StateRoot
     $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
     $review = [bool](Get-QueueConfigValue -Config $Config -Name Review -Default $false)
+    $wave = New-Object System.Collections.Generic.List[object]
     foreach ($row in $Candidates) {
         $journal = Read-QueueJson -Path (Get-QueueIssueRequestJournalPath $StateRoot $Repository $row.n)
         if ($journal -and -not $journal.done) {
-            $row
+            $wave.Add($row)
             if (--$Count -le 0) { break }
             continue
         }
@@ -895,12 +903,17 @@ function Select-QueueLaunchWave {
         }
         if ($pick -and -not $pick.Account) {
             $until = Get-QueueWaitUntil -RetryAt $pick.RetryAt
-            $Deferred[[string]$row.n] = @{ until = $until.ToString('o'); reason = $pick.Reason; capacity = "$($row.agent)/$($row.difficulty)" }
+            $Deferred[[string]$row.n] = @{ until = $until.ToString('o'); reason = $pick.Reason; capacity = "$($row.agent)/$($row.difficulty)/$($row.account)" }
             Write-Host ("#{0} deferred until {1:HH:mm}: {2}" -f $row.n, $until, $pick.Reason)
             continue
         }
         if ($pick) { $inFlight[$pick.Account.Key] = 1 + [int]$inFlight[$pick.Account.Key] }
-        $row
+        $wave.Add($row)
         if (--$Count -le 0) { break }
     }
+    # Issues pinned to an account start first: their slot records count on that account at once
+    # (Get-QueueInFlightAccounts), so unpinned slots of the same wave choose among the other accounts.
+    $pinned = { param($r) $null -ne $r.PSObject.Properties['account'] -and [string]$r.account -and [string]$r.account -ne 'auto' }
+    foreach ($row in $wave) { if (& $pinned $row) { $row } }
+    foreach ($row in $wave) { if (-not (& $pinned $row)) { $row } }
 }

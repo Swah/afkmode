@@ -386,10 +386,13 @@ $script:QueueSlotStartLogged = $false
 
 function Add-QueueSlotStartRow {
     param([Parameter(Mandatory)][string]$StateRoot, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$RunId,
-        [Parameter(Mandatory)][string]$Start, [string]$Why = '', $RetryAt = $null, [string]$Preserved = '', [string]$Account = '', $Reuse = $null)
+        [Parameter(Mandatory)][string]$Start, [string]$Why = '', $RetryAt = $null, [string]$Preserved = '', [string]$Account = '', $Reuse = $null,
+        # The issue's own account pin (`account:`), 'auto' when none: account is what the run actually got.
+        [string]$RequestedAccount = '')
     if ($script:QueueSlotStartLogged) { return }
     $row = [ordered]@{ kind = 'slot-start'; issue = $IssueNumber; run = $RunId; start = $Start; start_why = $Why
         retry_at = $(if ($RetryAt) { try { ([datetime]$RetryAt).ToString('o') } catch { [string]$RetryAt } } else { '' }); preserved = $Preserved; account = $Account }
+    if ($RequestedAccount) { $row['requested_account'] = $RequestedAccount }
     if ($null -ne $script:QueueSlotLaunch) { foreach ($k in @($script:QueueSlotLaunch.Keys)) { $row[$k] = $script:QueueSlotLaunch[$k] } }
     if ($null -ne $Reuse) { foreach ($k in @($Reuse.Keys)) { $row[$k] = $Reuse[$k] } }
     try { Add-QueueLedger -StateRoot $StateRoot -Record $row; $script:QueueSlotStartLogged = $true }
@@ -468,6 +471,9 @@ function Invoke-QueueTask {
     # An engine repair filed in this repository publishes only under the engine folder.
     Use-QueueTaskScope -Config $Config -Repository $Repository -Body $body
     $taskAgent = Get-QueueTaskAgent -Body $body
+    # The issue's own account pin: a strict pin for every implementation round of this run (selection,
+    # resume, rerun on another runtime); 'auto' when it has none.
+    $taskAccount = Get-QueueTaskAccount -Body $body
     # Phase writes arbitrate stops against critical sections. A failed write must prevent entry.
     $phase = { param($name, $fields) if ($null -ne $OnPhase) { & $OnPhase $name $fields } }
     $stopClaimed = $false
@@ -505,7 +511,7 @@ function Invoke-QueueTask {
         $reuse.diff_why = "no work started ($Why)" + $(if ($preserved) { "; $preserved stays the issue's preserved work" } else { '' })
         $reuse.session = 'none'; $reuse.session_why = 'no worker started'
         Add-QueueSlotStartRow -StateRoot $stateRoot -IssueNumber $IssueNumber -RunId $RunId -Start $Start -Why $Why -RetryAt $RetryAt -Preserved $preserved `
-            -Account $(if ($null -ne $account) { [string]$account.Key } else { '' }) -Reuse $reuse
+            -Account $(if ($null -ne $account) { [string]$account.Key } else { '' }) -RequestedAccount $taskAccount -Reuse $reuse
     }
     # a finished experiment waiting for the owner or an experiment without its own explicit branch,
     # or an unknown schema is never claimed, whoever asked for it (a stale pick, a manual -Issue).
@@ -557,7 +563,7 @@ function Invoke-QueueTask {
         # one codex account and emptied its 5-hour window between them.
         Invoke-QueueStateLocked -Name (Join-Path $stateRoot 'account-selection') -Action {
             $chosen = & $pickImplementation (Get-QueueInFlightAccounts -StateRoot $stateRoot -ExcludeRun $RunId)
-            if ($null -ne $chosen.Account) { & $phase 'account' @{ account = $chosen.Account.Key } }
+            if ($null -ne $chosen.Account) { & $phase 'account' @{ account = $chosen.Account.Key; requested_account = $taskAccount } }
             $chosen
         }
     }
@@ -770,7 +776,7 @@ function Invoke-QueueTask {
         elseif ($reviewResume) { $reuse.session_why = 'a deferred review reuses the completed result; no implementer session starts unless the review sends it back' }
         elseif ($Worktree -and $preserved) { $reuse.session_why = 'the earlier worktree is gone, so its session (tied to that worktree and account) is not resumed; the restored diff and the task notes carry the work over' }
         if ($Worktree) {
-            Add-QueueSlotStartRow -StateRoot $stateRoot -IssueNumber $IssueNumber -RunId $runId -Start 'claimed' -Preserved $preserved -Account ([string]$account.Key) -Reuse $reuse
+            Add-QueueSlotStartRow -StateRoot $stateRoot -IssueNumber $IssueNumber -RunId $runId -Start 'claimed' -Preserved $preserved -Account ([string]$account.Key) -RequestedAccount $taskAccount -Reuse $reuse
             try { & $phase 'claimed' @{ reuse_worktree = $reuse.worktree; reuse_diff = $reuse.diff; reuse_session = $reuse.session; reuse_why = ('worktree: {0}; diff: {1}; session: {2}' -f $reuse.worktree_why, $reuse.diff_why, $reuse.session_why) } }
             catch { if (Test-QueueStopClaimedError $_) { throw } }
             & $notes ("attempt {0}: worktree {1} ({2}); diff {3} ({4}); session {5} ({6})" -f $runId, $reuse.worktree, $reuse.worktree_why, $reuse.diff, $reuse.diff_why, $reuse.session, $reuse.session_why)
@@ -1041,7 +1047,7 @@ function Invoke-QueueTask {
                 $script:QueueCostTask.data.capacity = $true
                 $until = Set-QueueCapacityStopCooldown -RunRoot $stateRoot -Account $account -Config $Config -Text $stopText
                 $recovery = & $keepForRelease "$($account.Key) stopped for capacity" $true
-                return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId `
+                return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId -AccountPin $taskAccount `
                     -Reason "$($account.Key) stopped for capacity and is cooling down until $($until.ToString('o'))."))
             }
 
@@ -1074,7 +1080,7 @@ function Invoke-QueueTask {
                 & $notes "$why Recovery: $decision."
                 if ($retries -lt 2 -and -not $NoPublish) {
                     $recovery = & $keepForRelease $why $false
-                    return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId `
+                    return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId -AccountPin $taskAccount `
                         -Reason "<!-- $script:QueueMarkerPrefix-permission-retry run=$runId provider=$($account.Provider) -->`n$why Automatic recovery $($retries + 1)/2; prefer another eligible provider. Logs: ``$roundDir``."))
                 }
                 return (& $park 'agent:infra-blocked' "$why Automatic recovery limit reached ($retries/2); existing work is retained. Logs: ``$roundDir``." 'blocked' $why)
@@ -1093,7 +1099,7 @@ function Invoke-QueueTask {
                         $recovery = & $keepForRelease "$($account.Key) hit a $kind problem" $true
                         $until = (Get-Date).AddHours(12)
                         Set-QueueAccountCooldown -RunRoot $stateRoot -Account $account -Until $until -Reason $kind
-                        return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId `
+                        return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId -AccountPin $taskAccount `
                                 -Reason "$($account.Key) hit a $kind problem ($($model.Model)) and is skipped until $($until.ToString('o'))."))
                     }
                     $exitCode = if ($null -ne $run -and $run.PSObject.Properties.Name -contains 'ExitCode') { $run.ExitCode } else { -1 }
@@ -1145,7 +1151,7 @@ function Invoke-QueueTask {
                         $recovery = & $keepForRelease "$($account.Key) hit a $kind limit" $true
                         $minutes = 720
                         Set-QueueAccountCooldown -RunRoot $stateRoot -Account $account -Minutes $minutes -Reason $kind
-                        return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId `
+                        return (& $released (Open-QueueRelease -Repository $Repository -Number $IssueNumber -Recovery $recovery -RunId $runId -AccountPin $taskAccount `
                                 -Reason "$($account.Key) hit a $kind limit; it is cooling down for $minutes minutes."))
                     }
                     $owner = ([string]$result.blocker_class -notin @('infrastructure_blocked', 'source_failed'))
@@ -1890,10 +1896,16 @@ function Invoke-QueueTask {
                 'rerun_other_runtime' {
                     $wanted = [string]$decision.runtime
                     $other = $null
+                    # The task's account pin (and the watcher's) survive a runtime switch: with a pin only
+                    # that account may rerun it, so a switch to another provider is refused.
                     if ($taskAgent -eq 'any' -or $taskAgent -eq $wanted) {
-                        $other = Select-QueueAgentAccount -Config $Config -RunRoot $stateRoot -RunnerAgent $wanted -InFlight (Get-QueueInFlightAccounts -StateRoot $stateRoot)
+                        $other = Select-QueueAgentAccount -Config $Config -RunRoot $stateRoot -RunnerAgent $wanted -PinnedAccount $AccountPin -TaskAccount $taskAccount `
+                            -InFlight (Get-QueueInFlightAccounts -StateRoot $stateRoot -ExcludeRun $runId)
                     }
-                    if ($null -eq $other -or $null -eq $other.Account) { & $done "refused: no $wanted account (task agent: $taskAgent)"; return (& $failure.Default) }
+                    if ($null -eq $other -or $null -eq $other.Account) {
+                        & $done ("refused: no $wanted account (task agent: $taskAgent{0})" -f $(if ($taskAccount -ne 'auto') { ", account pin $taskAccount" } else { '' }))
+                        return (& $failure.Default)
+                    }
                     $account = $other.Account
                     $model = Resolve-QueueModel -Config $Config -Provider $account.Provider -Difficulty $difficulty -AccountEntry $account
                     Register-QueueAccountUse -RunRoot $stateRoot -Account $account
@@ -2045,8 +2057,9 @@ function Complete-QueueActiveClaim {
 function Open-QueueRelease {
     <# Hands an issue back to the queue (agent:ready) with its partial work, e.g. after a quota refusal. #>
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][int]$Number, [string]$Recovery = '',
-        [Parameter(Mandatory)][string]$RunId, [Parameter(Mandatory)][string]$Reason)
-    $text = "<!-- $script:QueueMarkerPrefix-claim-withdrawn run=$RunId -->`n$Reason The task is back in the queue and will run on another account."
+        [Parameter(Mandatory)][string]$RunId, [Parameter(Mandatory)][string]$Reason, [string]$AccountPin = 'auto')
+    $next = if ($AccountPin -and $AccountPin -ne 'auto') { "waits for its pinned account ``$AccountPin`` (edit the issue's ``account:`` line to change or release the pin)" } else { 'will run on another account' }
+    $text = "<!-- $script:QueueMarkerPrefix-claim-withdrawn run=$RunId -->`n$Reason The task is back in the queue and $next."
     if ($Recovery) { $text = "<!-- $script:QueueMarkerPrefix-preserved branch=$Recovery -->`n" + $text + "`nPartial work is kept on ``$Recovery`` and will be restored." }
     Add-QueueIssueComment -Repository $Repository -Number $Number -Body $text
     Set-QueueIssueLabels -Repository $Repository -Number $Number -Add @('agent:ready') -Remove @('agent:running')
@@ -2082,8 +2095,11 @@ function Select-QueueResumeCapacity {
 function Select-QueueImplementationCapacity {
     param($Config, $StateRoot, $Issue, $RunnerAgent, $TaskAgent, $Difficulty, $AccountPin, $InFlight,
         [int]$AdmittedIssueNumber, [scriptblock]$ConfirmResetAdmission, [switch]$Preflight)
-    $options = @{ Config = $Config; RunRoot = $StateRoot; TaskAgent = $TaskAgent; Difficulty = $Difficulty; InFlight = $InFlight }
-    if ($RunnerAgent -eq 'auto' -and $TaskAgent -eq 'any' -and $AccountPin -eq 'auto' -and (Get-QueuePermissionRetryCount -Issue $issue) -gt 0) {
+    # The issue's own `account:` pin, read from the body this caller holds (the watcher's preflight and the
+    # child's claim read the same issue), so admission and the real claim make the same choice.
+    $taskAccount = Get-QueueTaskAccount -Body ([string]$Issue.body)
+    $options = @{ Config = $Config; RunRoot = $StateRoot; TaskAgent = $TaskAgent; Difficulty = $Difficulty; InFlight = $InFlight; TaskAccount = $taskAccount }
+    if ($RunnerAgent -eq 'auto' -and $TaskAgent -eq 'any' -and $AccountPin -eq 'auto' -and $taskAccount -eq 'auto' -and (Get-QueuePermissionRetryCount -Issue $issue) -gt 0) {
         $preferred = Select-QueueAgentAccount @options -RunnerAgent claude
         if ($preferred.Account) { return $preferred }
     }

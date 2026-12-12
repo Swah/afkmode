@@ -237,6 +237,11 @@ function Select-QueueAgentAccount {
           5. fallback: the least-short account runs rather than idling for hours.
         A pinned account still has to clear login and hard reserves. Returns Account = $null with
         RetryAt when nothing can run. -QuotaReader {param($account)} returns @{FiveHour;Weekly} or throws.
+
+        -TaskAccount is the issue's own `account: provider:name` pin (Get-QueueTaskAccount). It intersects
+        with the watcher's -PinnedAccount and the agent filters, and it is strict: only that account
+        competes, so a busy, cooling-down or spent pinned account gives Account = $null with RetryAt
+        (the issue waits; nothing falls back to another subscription or to API credits).
     #>
     param(
         [Parameter(Mandatory)]$Config,
@@ -247,6 +252,7 @@ function Select-QueueAgentAccount {
         # 'high' keeps the local Qwen model off the task unless the owner pinned it (task or watcher).
         [string]$Difficulty = '',
         [string]$PinnedAccount = 'auto',
+        [string]$TaskAccount = 'auto',
         [datetime]$Now = (Get-Date),
         [AllowNull()][scriptblock]$QuotaReader = $null,
         # Parallel slots: account key -> runs already in flight on it. Within every tier the account
@@ -265,6 +271,8 @@ function Select-QueueAgentAccount {
     $allowed = @($Config.AutoOrder)
     if ($RunnerAgent -ne 'auto') { $allowed = @($RunnerAgent) }
     elseif ($TaskAgent -eq 'antigravity') { $allowed = @('antigravity') }
+    # An explicit task account pin names its provider even when AutoOrder leaves that provider out.
+    elseif ($TaskAccount -and $TaskAccount -ne 'auto' -and $TaskAccount.Contains(':')) { $allowed = @(($TaskAccount -split ':', 2)[0]) }
     if ($TaskAgent -ne 'any') { $allowed = @($allowed | Where-Object { $_ -eq $TaskAgent }) }
     if ($ForReview) { $allowed = @($allowed | Where-Object { $_ -ne 'antigravity' }) }
     if ($Difficulty -in @('complex', 'modeling')) { $allowed = @($allowed | Where-Object { $_ -in @('claude', 'codex') }) }
@@ -282,12 +290,41 @@ function Select-QueueAgentAccount {
     if ($PinnedAccount -ne 'auto') {
         $candidates = @($candidates | Where-Object { $_.Name -eq $PinnedAccount -or $_.Key -eq $PinnedAccount })
     }
+    $taskPinned = $TaskAccount -and $TaskAccount -ne 'auto'
+    if ($taskPinned) {
+        $candidates = @($candidates | Where-Object { $_.Key -eq $TaskAccount })
+        if ($candidates.Count -eq 0) {
+            # Admission (Get-QueueTaskAccountProblem, Get-QueueTaskRunnerConflict) normally refuses these
+            # first; this is the selector's own word on why the pin cannot be honoured here.
+            $pinned = @($accounts | Where-Object { $_.Key -eq $TaskAccount }) | Select-Object -First 1
+            $why = if ($null -eq $pinned) { 'it is not an enabled account of this queue' }
+            elseif (-not (Test-QueueAccountPinMatch -RunnerAccount $PinnedAccount -Key $TaskAccount)) { "this watcher is pinned to account '$PinnedAccount'" }
+            elseif ($RunnerAgent -ne 'auto' -and $RunnerAgent -ne $pinned.Provider) { "this watcher runs only '$RunnerAgent'" }
+            elseif ($TaskAgent -ne 'any' -and $TaskAgent -ne $pinned.Provider) { "the task's agent is '$TaskAgent'" }
+            elseif ($pinned.Provider -eq 'qwen' -and $Difficulty -in @('complex', 'modeling')) { "difficulty $Difficulty does not run on Qwen" }
+            elseif ($pinned.Provider -eq 'qwen' -and @($InFlight.Keys | Where-Object { ([string]$_).StartsWith('qwen:') -and [int]$InFlight[$_] -gt 0 }).Count -gt 0) { $null }
+            elseif ($ForReview) { 'reviews do not use task pins' }
+            else { 'the runner or difficulty excludes it' }
+            if ($null -eq $why) {
+                # One local Qwen run at a time: the pinned Qwen account is busy, a wait.
+                return [pscustomobject]@{ Account = $null; RetryAt = $Now.AddMinutes(5); Reason = "Pinned account '$TaskAccount' (no fallback): another Qwen run is in flight."
+                    Tier = 'none'; Skipped = @([pscustomobject]@{ Name = $TaskAccount; Kind = 'temporary'; Reason = 'in flight' }); Candidates = @() }
+            }
+            return [pscustomobject]@{ Account = $null; RetryAt = $null; Reason = "Pinned account '$TaskAccount' cannot run this task: $why."; Tier = 'none'; Skipped = @(); Candidates = @() }
+        }
+    }
     # Console API credits are the last resort, after every subscription (and Qwen for low
     # work): only a high-difficulty task may spend them (a pin to the account still needs high), never
     # a review, judgment or check-in (they pass no difficulty), and only while the free-only setup holds.
     $apiAccounts = @($candidates | Where-Object { -not $ForReview -and (Test-QueueApiAccount $_) })
     $candidates = @($candidates | Where-Object { -not (Test-QueueApiAccount $_) })
-    $none = { param($reason, $retry, $skipped) [pscustomobject]@{ Account = $null; RetryAt = $retry; Reason = $reason; Tier = 'none'; Skipped = @($skipped); Candidates = @() } }
+    $none = { param($reason, $retry, $skipped)
+        if ($taskPinned) {
+            # Say what holds the pinned account itself back: that is what the issue waits for.
+            $detail = @(@($skipped) | Where-Object { $null -ne $_ -and [string]$_.Name -eq $TaskAccount } | ForEach-Object { [string]$_.Reason })
+            $reason = "Pinned account '$TaskAccount' (no fallback): " + $(if ($detail.Count) { $detail -join '; ' } else { $reason })
+        }
+        [pscustomobject]@{ Account = $null; RetryAt = $retry; Reason = $reason; Tier = 'none'; Skipped = @($skipped); Candidates = @() } }
     if ($candidates.Count -eq 0 -and $apiAccounts.Count -eq 0) {
         $reason = 'No configured account matches this runner/task.'
         return (& $none $reason $null @())

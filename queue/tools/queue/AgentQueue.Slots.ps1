@@ -13,8 +13,10 @@ function Get-QueueReadyRows {
     <# Every trusted agent:ready / agent:running queue issue, with its open dependencies and how many
        other listed issues wait on it (unblocks). An issue the queue may not claim (metadata, or a
        target_branch this queue does not publish to) stays listed with its problem, so the dry run, the
-       idle report, `ready` and the dashboard say why instead of showing nothing. #>
-    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)]$Config, [string]$RunnerAgent = 'auto')
+       idle report, `ready` and the dashboard say why instead of showing nothing. account is the issue's
+       own account pin ('auto' when none); agent_ok is false, with agent_why, when the watcher's own
+       -Agent/-Account pins do not intersect the issue's. #>
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)]$Config, [string]$RunnerAgent = 'auto', [string]$RunnerAccount = 'auto')
     $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
     $open = @{}
     foreach ($n in @(Get-QueueOpenIssueNumbers -Repository $Repository)) { $open[[int]$n] = $true }
@@ -35,14 +37,17 @@ function Get-QueueReadyRows {
             if (@($labels | Where-Object { $script:QueueBlockedLabels -contains $_ }).Count) { continue }
             $problem = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $Config -IssueNumber ([int]$i.number)
             $agent = Get-QueueTaskAgent -Body $body
+            $conflict = Get-QueueTaskRunnerConflict -Body $body -RunnerAgent $RunnerAgent -RunnerAccount $RunnerAccount
+            $qwenModeling = (Get-QueueDifficulty -Body $body) -eq 'modeling' -and ($agent -eq 'qwen' -or $RunnerAgent -eq 'qwen')
             $deps = @(Get-QueueDependencies -Body $body)
             $override = Get-QueueBudgetOverride -Body $body
             $rows += [pscustomobject]@{
                 n = [int]$i.number; title = ([string]$i.title).Replace([string]$Config.TitlePrefix, '').Trim()
                 state = $(if ($labels -contains 'agent:running') { 'running' } else { 'ready' })
                 priority = (Get-QueuePriority -Body $body); difficulty = (Get-QueueDifficulty -Body $body); agent = $agent
-                agent_ok = (($RunnerAgent -eq 'auto' -or $agent -eq 'any' -or $agent -eq $RunnerAgent) -and
-                    -not ((Get-QueueDifficulty -Body $body) -eq 'modeling' -and ($agent -eq 'qwen' -or $RunnerAgent -eq 'qwen')))
+                account = (Get-QueueTaskAccount -Body $body)
+                agent_ok = (-not $conflict -and -not $qwenModeling)
+                agent_why = $(if ($conflict) { $conflict } elseif ($qwenModeling) { "modeling work does not run on Qwen (agent '$agent', watcher '$RunnerAgent')" } else { '' })
                 run_tests = (Test-QueueFlag -Body $body -Name 'run_tests' -Default $false)
                 open_deps = @($deps | Where-Object { $open.ContainsKey($_) }); deps = $deps; unblocks = 0; Issue = $i
                 repair = ((Get-MetadataValue -Body $body -Name 'kind') -eq 'repair')
@@ -195,7 +200,9 @@ function Get-QueueReadyDiagnosis {
         $why = New-Object System.Collections.Generic.List[string]
         if ($Busy -contains [int]$r.n) { $why.Add('already in a slot') }
         if ($null -ne $r.PSObject.Properties['problem'] -and [string]$r.problem) { $why.Add("not claimable: $($r.problem)") }
-        if (-not $r.agent_ok) { $why.Add("pinned to agent '$($r.agent)'; this watcher runs '$RunnerAgent'") }
+        if (-not $r.agent_ok) {
+            $why.Add($(if ($null -ne $r.PSObject.Properties['agent_why'] -and [string]$r.agent_why) { [string]$r.agent_why } else { "pinned to agent '$($r.agent)'; this watcher runs '$RunnerAgent'" }))
+        }
         if ($Holds.ContainsKey([string]$r.n)) {
             $h = $Holds[[string]$r.n]
             $text = "held for repair #{0} ({1})" -f $h.repair, $h.reason
@@ -565,7 +572,13 @@ function Get-QueueInFlightAccounts {
             if (-not (Test-QueueSlotAlive -Record $r)) { continue }
             if ($ExcludeRun -and $r.run_id -eq $ExcludeRun) { continue }
             $field = if ($r.phase -eq 'review') { 'reviewer_account' } else { 'account' }
-            if ($r.PSObject.Properties.Name -notcontains $field -or -not $r.$field) { continue }
+            $names = @($r.PSObject.Properties.Name)
+            # A slot for an issue pinned to an account (`account:`) counts on that account from its
+            # reservation on (before its child chooses, and over an earlier run's stale account): it can
+            # run nowhere else, so slots starting beside it spread to the other accounts.
+            if ($field -eq 'account' -and $names -contains 'requested_account' -and [string]$r.requested_account -and
+                [string]$r.requested_account -ne 'auto') { $field = 'requested_account' }
+            if ($names -notcontains $field -or -not $r.$field) { continue }
             $key = [string]$r.$field
             if ($counts.ContainsKey($key)) { $counts[$key]++ } else { $counts[$key] = 1 }
         }

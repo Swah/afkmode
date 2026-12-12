@@ -79,13 +79,14 @@ if ($DryRun -and $useSlots) {
 }
 if ($DryRun) {
     Write-Host "Dry run for $Repository (branch $startBranch). Nothing is claimed."
-    $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent
+    $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent -RunnerAccount $Account
     if ($null -eq $pick) { Write-Host 'No eligible agent:ready issue.'; return }
     $body = [string]$pick.Issue.body
+    $taskAccount = Get-QueueTaskAccount -Body $body
     $selection = Select-QueueAgentAccount -Config $config -RunRoot $runRoot -RunnerAgent $Agent `
-        -TaskAgent (Get-QueueTaskAgent -Body $body) -PinnedAccount $Account
-    Write-Host ("Next: #{0} {1} (priority {2}, difficulty {3}, agent {4})" -f $pick.Number, $pick.Issue.title, $pick.Priority,
-        (Get-QueueDifficulty -Body $body), (Get-QueueTaskAgent -Body $body))
+        -TaskAgent (Get-QueueTaskAgent -Body $body) -Difficulty (Get-QueueDifficulty -Body $body) -PinnedAccount $Account -TaskAccount $taskAccount
+    Write-Host ("Next: #{0} {1} (priority {2}, difficulty {3}, agent {4}{5})" -f $pick.Number, $pick.Issue.title, $pick.Priority,
+        (Get-QueueDifficulty -Body $body), (Get-QueueTaskAgent -Body $body), $(if ($taskAccount -ne 'auto') { ", account pin $taskAccount" } else { '' }))
     foreach ($line in @(Format-QueueAccountSelection -Selection $selection)) { Write-Host $line }
     if ($null -eq $selection.Account) { Write-Host ("No account available: {0}" -f $selection.Reason) }
     else {
@@ -164,6 +165,7 @@ try {
     $pauseFile = Join-Path $runRoot 'PAUSE'
     $nextBranchCleanup = [DateTime]::MinValue
     $wasIdle = $false
+    $pinWaits = @{}
     while ($true) {
         if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force; Write-Host 'Stop requested; exiting.'; break }
         if (Test-Path -LiteralPath $pauseFile) {
@@ -181,7 +183,7 @@ try {
                 $nextBranchCleanup = [DateTime]::UtcNow.AddHours(1)
             }
             Invoke-QueueAddonMaintenance -StateRoot $runRoot -Repository $Repository -Config $config -Idle:$wasIdle -NoPublish:$NoPublish
-            $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent
+            $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent -RunnerAccount $Account -Deferred $pinWaits
             $wasIdle = $null -eq $pick
             if ($null -eq $pick) { Write-Host ('{0:HH:mm:ss} No ready tasks.' -f (Get-Date)) }
             else {
@@ -192,7 +194,18 @@ try {
                 # Only reached when the task returned; after Ctrl+C the claim file stays for the next start.
                 Complete-QueueActiveClaim -RepoRoot $repoRoot
                 Write-Host ("Task #{0}: {1} - {2}" -f $pick.Number, $outcome.Outcome, $outcome.Reason)
-                if ($outcome.Outcome -eq 'wait') {
+                if ($outcome.Outcome -eq 'wait' -and (Get-QueueTaskAccount -Body ([string]$pick.Issue.body)) -ne 'auto') {
+                    # A task waiting for its pinned account is set aside until its retry time; the next
+                    # ready task is tried at once (the parallel host keeps the same per-issue waits).
+                    # Between 1 and 30 minutes, as the parallel host's waits: a cooldown can end sooner.
+                    $until = $(if ($outcome.RetryAt) { [datetime]$outcome.RetryAt } else { (Get-Date).AddMinutes(10) })
+                    $until = @(@($until, (Get-Date).AddMinutes(30)) | Sort-Object)[0]
+                    $until = @(@($until, (Get-Date).AddMinutes(1)) | Sort-Object -Descending)[0]
+                    $pinWaits[[string]$pick.Number] = @{ until = $until; account = (Get-QueueTaskAccount -Body ([string]$pick.Issue.body)) }
+                    Write-Host ("Waiting for its pinned account until {0:HH:mm}: {1}" -f $until, $outcome.Reason)
+                    $sleep = 5
+                }
+                elseif ($outcome.Outcome -eq 'wait') {
                     if ($outcome.RetryAt) { $sleep = [int][Math]::Max($PollSeconds, [Math]::Min(300, ([datetime]$outcome.RetryAt - (Get-Date)).TotalSeconds)) }
                     Write-Host ("Waiting: {0}" -f $outcome.Reason)
                 }
