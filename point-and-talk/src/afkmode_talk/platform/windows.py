@@ -109,10 +109,11 @@ def dxgi_outputs(adapter_index: int = 0) -> list[dict]:
                     break
                 try:
                     desc = DXGI_OUTPUT_DESC()
-                    method(output, 7, ctypes.POINTER(DXGI_OUTPUT_DESC))(output, ctypes.byref(desc))
-                    r = desc.DesktopCoordinates
-                    found.append({"index": i, "device": desc.DeviceName,
-                                  "rect": [r.left, r.top, r.right - r.left, r.bottom - r.top]})
+                    hr = method(output, 7, ctypes.POINTER(DXGI_OUTPUT_DESC))(output, ctypes.byref(desc))
+                    if hr == 0 and desc.AttachedToDesktop:
+                        r = desc.DesktopCoordinates
+                        found.append({"index": i, "device": desc.DeviceName,
+                                      "rect": [r.left, r.top, r.right - r.left, r.bottom - r.top]})
                 finally:
                     release(output)
                 i += 1
