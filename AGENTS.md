@@ -6,6 +6,13 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In particular:
 
 When asked to commit or push, commit on `main` and push `main`. Do not create a branch or open a pull request unless asked. `main` has no branch protection; `ci` runs on every push.
 
+## Git history: never rewrite it
+
+Never modify existing commits, pushed or not, and never propose it: no rebase (`git pull --rebase` included), `commit --amend`, squash, `reset` that drops commits, or force push.
+
+- When local `main` is behind `origin/main`, merge it (`git pull --no-rebase`), then push.
+- To undo a commit, add a new one with `git revert`.
+
 ## Tests: keep them few
 
 Tests are a long-term maintenance cost; an accumulation of narrow tests makes the code harder to change. Add as few as the risk warrants:

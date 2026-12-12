@@ -6,6 +6,7 @@ Thanks for helping. A few ground rules keep the repo clean and safe to publish.
 
 - Maintainers commit and push straight to `main`; the `ci` check runs on every push.
 - Other contributors open a pull request into `main`; the `ci` check must pass before merging.
+- Never rewrite Git history, pushed or not: no rebase (`git pull --rebase` included), `commit --amend`, squash, `reset` that drops commits, or force push. When `main` is behind `origin/main`, merge it (`git pull --no-rebase`), then push. Undo a commit with `git revert`.
 - Contributions are licensed under the Apache License 2.0, as described in section 5 of [LICENSE](LICENSE). There is no CLA.
 
 ## Set up
