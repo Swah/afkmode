@@ -40,6 +40,11 @@ function Enter-QueuePublicationLease {
                 Write-Host "Publication lease acquired owner=$Owner token=$token previous=$parent"
                 return $token
             }
+            # Only a lease ref that moved is a lost race (another publisher won): wait and look again. A push
+            # refused for any other reason (a pre-push hook, credentials) would be refused again every second.
+            $now = Get-QueuePublicationToken $RepoRoot $Ref
+            $moved = if ($null -eq $old) { $null -ne $now } else { $null -eq $now -or $now.Sha -ne $old.Sha }
+            if (-not $moved) { throw "Publication lease push refused, not a race ($Ref did not move); retry publication of the preserved commit, without another implementation run, once the push works: $($push.Output)" }
             Write-Host "Publication lease acquisition raced: $($push.Output)"
         }
         else {

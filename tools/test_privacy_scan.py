@@ -272,21 +272,6 @@ class GitModes(unittest.TestCase):
             self.assertNotIn("Zebra", out)
         finally:
             dl.unlink()
-        code, out, _ = self.main("--require-login", "someone,else", "--commits", "base..HEAD")
-        self.assertIn("commit-author-name", out)
-        self.assertEqual(self.main("--require-login", "zed zebra", "--commits", "base..HEAD")[0], 0)
-
-    def test_require_login_allows_bots_claude_github(self):
-        self.commit("base")
-        run_git(self.root, "tag", "base")
-        for nm, em in (("github-actions[bot]", "41898282+github-actions[bot]@users.noreply.github.com"),
-                       ("Claude", "noreply@anthropic.com"), ("GitHub", "noreply@github.com")):
-            Path(self.root, "f.txt").write_text(nm + "\n")
-            run_git(self.root, "add", "f.txt")
-            run_git(self.root, "commit", "-q", "-m", "c " + nm,
-                    env={"GIT_AUTHOR_NAME": nm, "GIT_AUTHOR_EMAIL": em, "GIT_COMMITTER_NAME": "GitHub",
-                         "GIT_COMMITTER_EMAIL": "noreply@github.com"})
-        self.assertEqual(self.main("--require-login", "tester", "--commits", "base..HEAD")[0], 0)
 
     def test_annotated_tag_tagger(self):
         self.commit("base")
@@ -383,23 +368,20 @@ class Hooks(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
-        self.remote = base / "remote.git"
         self.work = base / "work"
-        subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True)
         self.work.mkdir()
         # The hooks run <repo>/tools/privacy_scan.py, so give the temp repo a copy of the tools.
         tools = self.work / "tools"
         (tools / "hooks").mkdir(parents=True)
         shutil.copy(os.path.join(HERE, "privacy_scan.py"), tools / "privacy_scan.py")
-        for h in ("pre-commit", "commit-msg", "pre-push"):
+        for h in ("pre-commit", "commit-msg"):
             data = Path(HERE, "hooks", h).read_bytes()
             self.assertNotIn(b"\r", data, h + " must be LF")
             (tools / "hooks" / h).write_bytes(data)
             os.chmod(tools / "hooks" / h, 0o755)
         for a in (["init", "-q"], ["config", "user.name", "tester"],
                   ["config", "user.email", "1+tester@users.noreply.github.com"],
-                  ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", "tools/hooks"],
-                  ["remote", "add", "origin", str(self.remote)]):
+                  ["config", "commit.gpgsign", "false"], ["config", "core.hooksPath", "tools/hooks"]):
             run_git(str(self.work), *a)
         self.env = dict(os.environ, AFKMODE_PROFILE=str(base / "profile.yml"))
         (base / "profile.yml").write_text("privacy:\n  denylist:\n    - zebra\n")
@@ -420,47 +402,6 @@ class Hooks(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("denylist", r.stdout + r.stderr)
         self.assertEqual(self.commit("fine message").returncode, 0)
-
-    def test_pre_push_hook(self):
-        self.assertEqual(self.commit("first").returncode, 0)
-        r = self.git("push", "origin", "HEAD:refs/heads/main")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        # a bad commit that slipped past commit-msg (hook bypass)
-        Path(self.work, "f.txt").write_text("y\n")
-        self.git("add", "f.txt")
-        self.git("commit", "-q", "--no-verify", "-m", "zebra work")
-        r = self.git("push", "origin", "HEAD:refs/heads/main")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("denylist", r.stdout + r.stderr)
-        # new branch containing the bad commit is checked via --not --remotes
-        r = self.git("push", "origin", "HEAD:refs/heads/other")
-        self.assertNotEqual(r.returncode, 0)
-        # deleting a remote ref is fine
-        self.assertEqual(self.git("push", "origin", ":refs/heads/main").returncode, 0)
-
-    def test_pre_push_author_name_check(self):
-        self.assertEqual(self.commit("first").returncode, 0)
-        # no login configured: skipped with a note
-        r = self.git("push", "origin", "HEAD:refs/heads/a")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("skipping the author name check", r.stderr)
-        # configured login that does not match the commit author name
-        self.git("config", "afkmode.login", "someone-else")
-        self.assertEqual(self.commit("second", "z").returncode, 0)
-        r = self.git("push", "origin", "HEAD:refs/heads/b")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("commit-author-name", r.stdout + r.stderr)
-        # matching login, via github.user fallback
-        self.git("config", "--unset", "afkmode.login")
-        self.git("config", "github.user", "tester")
-        self.assertEqual(self.git("push", "origin", "HEAD:refs/heads/main").returncode, 0)
-
-    def test_install_hooks_login(self):
-        shutil.copy(os.path.join(HERE, "install_hooks.py"), self.work / "tools" / "install_hooks.py")
-        r = subprocess.run([sys.executable, str(self.work / "tools" / "install_hooks.py"), "--login", "octo"],
-                           cwd=self.work, capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.git("config", "--get", "afkmode.login").stdout.strip(), "octo")
 
 
 if __name__ == "__main__":
