@@ -11,3 +11,4 @@ dist/
 build/
 *.egg-info/
 .afkmode/local.yml
+.agent-run/

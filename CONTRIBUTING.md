@@ -12,7 +12,11 @@ Thanks for helping. A few ground rules keep the repo clean and safe to publish.
 
 1. Clone the repo.
 2. Run `python tools/install_hooks.py` once. It points `core.hooksPath` at `tools/hooks` so the pre-commit privacy hook runs on every commit.
-3. Run the tests with `python -m pytest tools -q`.
+3. Run the tests with `python -m pytest tools -q`, and each component's tests with `python tools/run_component_tests.py` (needs [uv](https://docs.astral.sh/uv/)).
+
+## Queue tasks
+
+afkmode runs its own task queue: `[agent-task]` issues in this repository become commits on `main`. The settings are in [`.afkmode/config.yml`](.afkmode/config.yml) and the launchers in `tools/queue/` (see [queue/README.md](queue/README.md)). Its gates mirror CI: the privacy scan and tool tests on every change, component tests unless only the engine or docs changed, and the engine's own suites when `queue/` changed.
 
 ## Testing
 
