@@ -47,20 +47,6 @@ function Get-QueueBlockedLabel {
     }
 }
 
-function Get-QueuePreservedBranch {
-    <# The newest preserved-work marker in an issue's comments, or ''. A later discarded marker (the
-       owner's stop-issue discard) cancels every earlier one: that work is never restored. #>
-    param($Issue)
-    $branch = ''
-    foreach ($comment in @($Issue.comments)) {
-        $body = [string]$comment.body
-        if ($body -match ('<!-- ' + $script:QueueMarkerPrefix + '-discarded run=\S+ -->')) { $branch = ''; continue }
-        $match = [regex]::Match($body, ('<!-- ' + $script:QueueMarkerPrefix + '-preserved branch=(\S+) -->'))
-        if ($match.Success) { $branch = $match.Groups[1].Value }
-    }
-    return $branch
-}
-
 function Get-QueueReviewWaitPath {
     param([string]$StateRoot, [int]$IssueNumber, [string]$RunId)
     return (Join-Path $StateRoot "task-$IssueNumber-$RunId\review-wait.json")
@@ -473,9 +459,11 @@ function Invoke-QueueTask {
     $target = Get-MetadataValue -Body $body -Name 'target_branch'
     if (-not $target) { $target = $StartBranch }
     $branch = $target
-    $branchProblem = Get-QueueTargetBranchProblem -Config $Config -Target $target -Body $body
-    if ($branchProblem) {
-        return [pscustomobject]@{ Outcome = 'wait'; Reason = "#$IssueNumber is not claimable: $branchProblem; nothing claimed."; RetryAt = (Get-Date).AddHours(1) }
+    # Read afresh: with AllowAnyTargetBranch the branch must exist on origin now and have no live owner.
+    $branchVerdict = Get-QueueTargetBranchVerdict -Config $Config -Target $target -Body $body -IssueNumber $IssueNumber -RepoRoot $RepoRoot -Fresh
+    if ($branchVerdict.Problem) {
+        $retry = if ($branchVerdict.Defer) { (Get-Date).AddMinutes(5) } else { (Get-Date).AddHours(1) }
+        return [pscustomobject]@{ Outcome = 'wait'; Reason = "#$IssueNumber is not claimable: $($branchVerdict.Problem); nothing claimed."; RetryAt = $retry }
     }
     # An engine repair filed in this repository publishes only under the engine folder.
     Use-QueueTaskScope -Config $Config -Repository $Repository -Body $body
@@ -522,7 +510,7 @@ function Invoke-QueueTask {
     # a finished experiment waiting for the owner or an experiment without its own explicit branch,
     # or an unknown schema is never claimed, whoever asked for it (a stale pick, a manual -Issue).
     $humanValidation = Test-QueueRequiresHumanValidation -Body $body
-    $admission = Get-QueueAdmissionProblem -Body $body -Labels @(Get-LabelNames -Issue $issue) -Config $Config
+    $admission = Get-QueueAdmissionProblem -Body $body -Labels @(Get-LabelNames -Issue $issue) -Config $Config -IssueNumber $IssueNumber -RepoRoot $RepoRoot
     if (-not $admission -and $humanValidation) { $admission = Get-QueueExperimentTargetProblem -Body $body -Config $Config -StartBranch $StartBranch }
     if ($admission) {
         Write-QueueStep -Step 'not claimable' -Detail "#${IssueNumber}: $admission"
@@ -646,7 +634,7 @@ function Invoke-QueueTask {
     Write-QueueStep -Step 'claiming' -Detail "#$IssueNumber on GitHub"
     $fresh = Get-QueueIssue -Repository $Repository -Number $IssueNumber
     if ((Get-LabelNames -Issue $fresh) -notcontains 'agent:ready' -or [string]$fresh.state -ne 'OPEN' -or
-        (Get-QueueAdmissionProblem -Body ([string]$fresh.body) -Labels @(Get-LabelNames -Issue $fresh) -Config $Config) -or
+        (Get-QueueAdmissionProblem -Body ([string]$fresh.body) -Labels @(Get-LabelNames -Issue $fresh) -Config $Config -IssueNumber $IssueNumber -RepoRoot $RepoRoot -Fresh) -or
         # the target chosen above must still be the one the issue declares (an owner edit re-decides it at the next claim)
         -not [string]::Equals((Get-MetadataValue -Body ([string]$fresh.body) -Name 'target_branch'), (Get-MetadataValue -Body $body -Name 'target_branch'), [StringComparison]::Ordinal) -or
         ($reviewResume -and ((Get-QueuePreservedBranch -Issue $issue) -ne (Get-QueuePreservedBranch -Issue $fresh) -or
@@ -1678,7 +1666,7 @@ function Invoke-QueueTask {
                     # branch). Otherwise nothing is pushed to it: the commit is kept on a recovery ref for the owner.
                     $fenceBody = $body
                     try { $fenceBody = [string](Get-QueueIssue -Repository $Repository -Number $IssueNumber).body } catch { Write-Warning "Publication fence: could not re-read #${IssueNumber}; checking the claimed text: $($_.Exception.Message)" }
-                    $fence = Get-QueuePublishTargetProblem -Config $Config -Target $target -Body $fenceBody
+                    $fence = Get-QueuePublishTargetProblem -Config $Config -Target $target -Body $fenceBody -IssueNumber $IssueNumber -RepoRoot $RepoRoot
                     if ($fence) {
                         $fenceRef = "agent-recovery/$IssueNumber/$runId"
                         $fenceKept = Invoke-QueueGit -RepoRoot $work -Arguments @('push', 'origin', "HEAD:refs/heads/$fenceRef")

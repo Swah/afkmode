@@ -131,7 +131,7 @@ function Get-BatchEligibility {
     $body = [string]$issueObj.body
     $labels = @(Get-LabelNames -Issue $issueObj)
     # Schema, a finished experiment waiting for the owner or an experiment without its own branch.
-    $admission = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $config
+    $admission = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $config -IssueNumber $Number -RepoRoot $repoRoot
     if ($admission) {
         return [pscustomobject]@{ Eligible = $false; Reason = $admission; Issue = $issueObj }
     }
@@ -595,7 +595,7 @@ switch ($Command) {
         if (-not $target) { $target = Get-BatchTargetBranch -Body ([string]$issueObj.body) }
         # The publication fence: the issue as it is now still sends its work to this branch, and this queue
         # still publishes there (AgentQueue.Binding.ps1). Nothing is committed or pushed otherwise.
-        $fence = Get-QueuePublishTargetProblem -Config $config -Target $target -Body ([string]$issueObj.body)
+        $fence = Get-QueuePublishTargetProblem -Config $config -Target $target -Body ([string]$issueObj.body) -IssueNumber $Issue -RepoRoot $repoRoot
         if ($fence) { throw "Issue #$Issue cannot be published to '$target': $fence." }
         # Explicit text wins; otherwise the worker's .agent-scratch\agy-result.json supplies it, so the
         # granted publish command needs no free-text arguments (README.md).

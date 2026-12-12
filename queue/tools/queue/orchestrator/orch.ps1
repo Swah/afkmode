@@ -108,7 +108,7 @@ function Invoke-Ready {
             if ($labels -contains $script:QueueValidationLabel) { continue }
             if (@($labels | Where-Object { $script:QueueBlockedLabels -contains $_ }).Count) { continue }
             # Listed with its reason (a schema, unsafe experiment metadata, a target branch this queue does not publish to), never claimed.
-            $problem = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $config
+            $problem = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $config -IssueNumber ([int]$i.number) -RepoRoot $repoRoot
             $deps = @(Get-QueueDependencies -Body $body)
             $rows += [pscustomobject]@{
                 n = [int]$i.number; title = ([string]$i.title).Replace([string]$config.TitlePrefix, '').Trim()
@@ -136,7 +136,7 @@ function Invoke-Claim {
     $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
     $body = [string]$issueObj.body
     # Schema, a finished experiment waiting for the owner or an experiment without its own branch.
-    $admission = Get-QueueAdmissionProblem -Body $body -Labels @(Get-LabelNames -Issue $issueObj) -Config $config
+    $admission = Get-QueueAdmissionProblem -Body $body -Labels @(Get-LabelNames -Issue $issueObj) -Config $config -IssueNumber $Issue -RepoRoot $repoRoot -Fresh
     if ($admission) { throw "#$Issue cannot be claimed: $admission." }
     $target = Get-TargetBranch -Body $body
     $wt = Get-Worktree $Issue
@@ -401,7 +401,7 @@ function Invoke-Publish {
     $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
     $target = Get-TargetBranch -Body ([string]$issueObj.body)
     # The publication fence (AgentQueue.Binding.ps1): nothing is committed or pushed to a branch this queue does not publish to.
-    $fence = Get-QueuePublishTargetProblem -Config $config -Target $target -Body ([string]$issueObj.body)
+    $fence = Get-QueuePublishTargetProblem -Config $config -Target $target -Body ([string]$issueObj.body) -IssueNumber $Issue -RepoRoot $repoRoot
     if ($fence) { throw "#$Issue cannot be published to '$target': $fence." }
     $result = Read-QueueJson -Path (Join-Path $wt '.agent-run\result.json')
     if ($null -eq $result -or [string]$result.status -ne 'completed') { throw "#$Issue has no completed worker result to publish." }

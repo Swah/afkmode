@@ -48,9 +48,10 @@ try {
         if ($Branch -cne $declared) { throw "#$issueFor is an experiment for '$declared'; refusing to publish it to '$Branch'." }
     }
     # The publication fence (AgentQueue.Binding.ps1): the issue's own target, on a branch this queue publishes to
-    # (the bound branch, an AllowedTargetBranches entry or an experiment's own branch).
-    $fence = if ($null -ne $issue) { Get-QueuePublishTargetProblem -Config $bindingConfig -Target $Branch -Body ([string]$issue.body) }
-        else { Get-QueueTargetBranchProblem -Config $bindingConfig -Target $Branch }
+    # (the bound branch, an AllowedTargetBranches entry, an experiment's own branch or, with AllowAnyTargetBranch, an existing branch).
+    # With AllowAnyTargetBranch (this checkout's settings too) the branch must exist on origin and have no live owner.
+    $fence = if ($null -ne $issue) { Get-QueuePublishTargetProblem -Config $bindingConfig -Target $Branch -Body ([string]$issue.body) -IssueNumber $issueFor -RepoRoot $RepoRoot }
+        else { Get-QueueTargetBranchProblem -Config $bindingConfig -Target $Branch -RepoRoot $RepoRoot -Fresh }
     if ($fence) { throw "Refusing to publish $RecoveryBranch to '$Branch': $fence." }
     $run = 'publication-resume-' + [guid]::NewGuid().ToString('N')
     $logs = Join-Path $RepoRoot ".agent-scratch/$run"
