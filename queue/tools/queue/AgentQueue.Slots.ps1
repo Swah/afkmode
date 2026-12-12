@@ -493,8 +493,9 @@ function Test-QueueSlotAlive {
 }
 
 function Register-QueueStateRoot {
-    <# Adds this project's state root to the machine's registry, so every watcher counts its slots. #>
-    param([Parameter(Mandatory)][string]$StateRoot)
+    <# Adds this project's state root to the machine's registry, so every watcher counts its slots (and
+       the dashboard lists the project under its repository name). #>
+    param([Parameter(Mandatory)][string]$StateRoot, [string]$Repository = '')
     $shared = Get-QueueSharedStateRoot
     if (-not $shared) { return }
     $path = Join-Path $shared 'projects.json'
@@ -502,7 +503,9 @@ function Register-QueueStateRoot {
         $all = @{}
         $raw = Read-QueueJson -Path $path
         if ($null -ne $raw) { foreach ($p in $raw.PSObject.Properties) { $all[$p.Name] = $p.Value } }
-        $all[$StateRoot.ToLowerInvariant()] = @{ root = $StateRoot; seen = (Get-Date).ToString('o') }
+        $entry = @{ root = $StateRoot; seen = (Get-Date).ToString('o') }
+        if ($Repository) { $entry.repository = $Repository }
+        $all[$StateRoot.ToLowerInvariant()] = $entry
         Write-QueueJson -Path $path -Value $all
     }
 }

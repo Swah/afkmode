@@ -124,7 +124,7 @@ function Resolve-QueueStaleSlot {
         }
     }
     catch { Write-Warning "Could not hand #$n back: $($_.Exception.Message)" }
-    Add-QueueLedger -StateRoot $StateRoot -Record ([ordered]@{ kind = 'slot-recovered'; issue = $n; run = $runId; recovery = $recovery; worktree_removed = [bool]$cleanup.removed })
+    Add-QueueLedger -StateRoot $StateRoot -Record ([ordered]@{ kind = 'slot-recovered'; issue = $n; run = $runId; title = (& $get 'title'); recovery = $recovery; worktree_removed = [bool]$cleanup.removed })
     Add-QueueTaskNote -StateRoot $StateRoot -IssueNumber $n -Text "slot run $runId was interrupted; work kept on '$recovery', issue handed back"
     if ($cleanup.removed) { Remove-QueueSlotRecord -StateRoot $StateRoot -IssueNumber $n }
     return [pscustomobject]@{ Issue = $n; Recovery = $recovery; Removed = [bool]$cleanup.removed }
@@ -671,7 +671,9 @@ function Invoke-QueueParallelHost {
                     $local = $record.PSObject.Properties.Name -contains 'local_only' -and [bool]$record.local_only
                     if ($local) { $localOnly += $n }
                     Write-Host ("{0:HH:mm:ss} Slot #{1} finished: {2} - {3}" -f (Get-Date), $n, $record.outcome, $record.reason)
-                    Add-QueueLedger -StateRoot $stateRoot -Record ([ordered]@{ kind = 'slot-end'; issue = $n; run = [string]$record.run_id; outcome = [string]$record.outcome; reason = [string]$record.reason })
+                    # The title too: the slot record goes now, and the dashboard names past runs from the ledger.
+                    Add-QueueLedger -StateRoot $stateRoot -Record ([ordered]@{ kind = 'slot-end'; issue = $n; run = [string]$record.run_id; outcome = [string]$record.outcome; reason = [string]$record.reason
+                            title = $(if ($record.PSObject.Properties.Name -contains 'title') { [string]$record.title } else { '' }) })
                     Remove-QueueSlotRecord -StateRoot $stateRoot -IssueNumber $n
                     $checkins.Remove($n)
                     if ([string]$record.outcome -eq 'handover' -and $record.PSObject.Properties.Name -contains 'handover_mode' -and [string]$record.handover_mode -eq 'complete') {
