@@ -2,6 +2,18 @@
 
 Follow [CONTRIBUTING.md](CONTRIBUTING.md). In particular:
 
+## First principle: autonomy and development speed
+
+afkmode exists to take the owner out of the development loop. Its primary purpose is to help agents deliver useful, complete work as quickly and independently as possible. Prefer a system that keeps working without supervision over one that asks the owner to coordinate routine details.
+
+- **Act by default.** Within the authorized project and task, make reasonable decisions, resolve ambiguity using available context, fix blockers, and finish the work. Do not ask for approval of ordinary implementation choices, reversible repository changes, or actions already authorized by the owner. Record consequential assumptions and decisions in the completion report rather than interrupting the work.
+- **Keep moving.** If an approach fails, try a proportionate alternative. Reuse existing tools, preserve useful partial work, and continue independent work where possible. Prefer automatic recovery, retries, coordination and actionable diagnostics over manual steps, repeated confirmation or waiting for the owner.
+- **Design for autonomy.** When changing the queue, hooks, tooling or policies, favor broad standing authorization within a project over per-task or per-branch approval. Give agents room to solve problems throughout their repository. Coordinate actual conflicting operations rather than prohibiting categories of work merely because they might conflict. Keep defaults simple and avoid speculative restrictions, unnecessary tests, or extra review stages that slow delivery without a concrete benefit.
+- **Keep protections proportionate.** A small protection is worthwhile when it addresses a concrete failure mode with meaningful consequences, especially loss of work, privacy, credentials or interference with another active task. Prefer a transparent, automatic mechanism that keeps work moving. Ordinary recoverable mistakes are part of development; use Git history and recovery rather than treating every possible mistake as a reason to stop. Follow the existing project and permission boundaries, but do not invent additional ones.
+- **Involve the owner only when it matters.** Use existing authorization, including approved budgets and scope, without asking again. Seek a decision when a consequential choice genuinely exceeds that authorization or cannot reasonably be resolved or recovered by the agent. Explain the specific consequence and recommended next step, not generic risk. Do not let a blocked decision stop unrelated work.
+
+When choosing between reasonable designs, favor the one that completes more useful work unattended with fewer manual steps. This is the project's guiding principle, including when authoring tasks and reviewing agent work.
+
 ## Commits: straight to `main`
 
 When asked to commit or push, commit on `main` and push `main`. Do not create a branch or open a pull request unless asked. `main` has no branch protection; `ci` runs on every push.
