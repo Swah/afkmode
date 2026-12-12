@@ -50,6 +50,20 @@ for (const tool of ['Bash', 'PowerShell', 'exec_command', 'run_shell_command', '
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision, 'deny');
 }
+// Antigravity (agy hook protocol): an unsafe launch, the host's git and GitHub commands (its session deny
+// rules match literally on Windows) and an unreadable call are refused with its deny decision; read-only git passes.
+const agyCall = (command, bypass = false) => JSON.stringify({
+  hookEventName: 'PreToolUse', toolCall: { name: 'run_command', args: { CommandLine: command, BypassSandbox: bypass } },
+});
+for (const [input, refused] of [[agyCall('godot res://scenes/main.tscn'), true], [agyCall('git commit -am probe'), true],
+  [agyCall('git -C . push origin HEAD'), true], [agyCall('powershell -Command "gh pr create --fill"'), true], ['invalid JSON', true],
+  [agyCall('git status', true), true],
+  [agyCall('git status --short; git diff --stat; git log -1 --grep commit'), false]]) {
+  const agy = spawnSync(process.execPath, [join(__dirname, 'godot-launch-hook.js'), '--antigravity'], {
+    input, encoding: 'utf8', windowsHide: true, env: { ...process.env, AGENT_QUEUE_DENIED_PATHS: '[]' },
+  });
+  assert.equal(refused ? JSON.parse(agy.stdout).decision : agy.stdout, refused ? 'deny' : '', `${input} ${agy.stderr}`);
+}
 const broken = spawnSync(process.execPath, [join(__dirname, 'godot-launch-hook.js')], {
   input: 'invalid JSON', encoding: 'utf8', windowsHide: true, env: { ...process.env, AGENT_QUEUE_DENIED_PATHS: '[]' },
 });

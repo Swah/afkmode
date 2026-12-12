@@ -3,7 +3,7 @@ param(
     [string]$Repository = '',
     # GitHub account to act as (default: GitHubUser of the queue settings).
     [string]$GitHubUser = '',
-    [ValidateSet('auto', 'claude', 'codex', 'qwen')][string]$Agent = 'auto',
+    [ValidateSet('auto', 'claude', 'codex', 'qwen', 'antigravity')][string]$Agent = 'auto',
     # 'auto', an account name from the queue settings, or provider:name.
     [string]$Account = 'auto',
     [string]$Model = '',

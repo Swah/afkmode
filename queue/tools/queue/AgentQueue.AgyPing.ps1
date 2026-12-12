@@ -4,7 +4,14 @@ Set-StrictMode -Version Latest
 # (antigravity:gemini, antigravity:claude-gpt) via one official agy CLI.
 # 2026-11-30: Flash and standalone Argon retired; Carbon shares Gemini quota.
 # See https://antigravity.google/docs/models.
-# Never added to the queue settings AutoOrder and never uses paid AI Credits / GCP / API keys.
+# The ping never adds Antigravity to AutoOrder (workers are opt-in: AgentQueue.Antigravity.ps1) and
+# never uses paid AI Credits / GCP / API keys.
+
+$script:AgyBillingEnvironment = @(
+    'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS', 'AGY_ADC_AUTH',
+    'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_QUOTA_PROJECT', 'GOOGLE_CLOUD_LOCATION',
+    'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA', 'GOOGLE_GENAI_USE_ENTERPRISE'
+)
 
 function Get-AgyPingPoolProfiles {
     return @(
@@ -261,10 +268,8 @@ function Invoke-AgyCliProcess {
     $psi.RedirectStandardError = $true
     $psi.StandardOutputEncoding = $utf8
     $psi.StandardErrorEncoding = $utf8
-    foreach ($key in @('GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
-                       'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION',
-                       'GOOGLE_GENAI_USE_VERTEXAI', 'GOOGLE_GENAI_USE_GCA',
-            'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'AGENT_QUEUE_GITHUB_USER')) {
+    foreach ($key in ($script:AgyBillingEnvironment + @(
+            'GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'AGENT_QUEUE_GITHUB_USER'))) {
         $null = $psi.EnvironmentVariables.Remove($key)
     }
     $psi.Arguments = (@($ArgsList) | ForEach-Object {

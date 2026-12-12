@@ -516,7 +516,7 @@ function Get-QueueAuthoringWarnings {
 function Get-QueueTaskAgent {
     param([AllowEmptyString()][string]$Body)
     $value = (Get-MetadataValue -Body $Body -Name 'agent').ToLowerInvariant()
-    if ($value -in @('claude', 'codex', 'qwen')) { return $value }
+    if ($value -in @('claude', 'codex', 'qwen', 'antigravity')) { return $value }
     return 'any'
 }
 

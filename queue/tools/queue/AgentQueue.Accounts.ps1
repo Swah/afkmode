@@ -8,16 +8,23 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentQueue.TaskCost.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.ResetAudit.ps1')
 
-$script:QueueUsageExhaustedPattern = '(?i)(usage limit|rate.?limit|quota|limit reached|exceeded your|out of (credits|usage)|too many requests|\b429\b|try again (at|in|later)|resets? (at|in))'
-$script:QueueLoginRejectedPattern = '(?i)(not logged in|please (run )?.{0,20}login|invalid api key|authentication (failed|error)|unauthori[sz]ed|\b401\b|credit balance is too low)'
+$script:QueueUsageExhaustedPattern = '(?i)(usage limit|rate.?limit|quota|resource.?exhausted|limit reached|exceeded your|out of (credits|usage)|too many requests|\b429\b|try again (at|in|later)|resets? (at|in))'
+$script:QueueLoginRejectedPattern = '(?i)(not logged in|please (run )?.{0,20}login|invalid api key|authentication (failed|error|required)|unauthori[sz]ed|\b401\b|credit balance is too low)'
 
 function Get-QueueAccounts {
     param([Parameter(Mandatory)]$Config)
     $accounts = @()
+    $agyConfigured = $false
     foreach ($entry in @($Config.Accounts)) {
         # Disabled keeps an account listed (the account tools show it) but out of the queue.
         if ($entry.ContainsKey('Disabled') -and [bool]$entry.Disabled) { continue }
-        $accountHome = [string]$entry.Home
+        $accountHome = [string]$entry['Home']
+        if ($entry.Provider -eq 'antigravity') {
+            if ($agyConfigured -or $accountHome -or $entry.Name -ne 'gemini') {
+                throw 'Configure one Antigravity account named gemini with no Home. The CLI uses the Windows user sign-in.'
+            }
+            $agyConfigured = $true
+        }
         if ($accountHome.StartsWith('~')) { $accountHome = Join-Path $env:USERPROFILE $accountHome.Substring(1).TrimStart('\', '/') }
         $windowsSandbox = if ($entry.ContainsKey('WindowsSandbox')) { [string]$entry.WindowsSandbox } else { 'unelevated' }
         if ($entry.Provider -eq 'codex' -and $windowsSandbox -cnotin @('elevated', 'unelevated')) {
@@ -225,6 +232,7 @@ function Select-QueueAgentAccount {
              weekly capacity is closest to being forfeited (headroom / hours to reset, times its Weight).
           2. blind: usage could not be read (CLI changed, timeout). Provider order, then least recently used.
           3. unmetered: local models (qwen). Used before idling.
+        Antigravity accounts (opt-in: listed in AutoOrder or pinned) are metered like Claude and Codex.
           4. wait: no whole-task account now, but one refills within MaxReadyWaitSeconds -> RetryAt.
           5. fallback: the least-short account runs rather than idling for hours.
         A pinned account still has to clear login and hard reserves. Returns Account = $null with
@@ -256,7 +264,9 @@ function Select-QueueAgentAccount {
     $nowUtc = [DateTimeOffset]$Now
     $allowed = @($Config.AutoOrder)
     if ($RunnerAgent -ne 'auto') { $allowed = @($RunnerAgent) }
+    elseif ($TaskAgent -eq 'antigravity') { $allowed = @('antigravity') }
     if ($TaskAgent -ne 'any') { $allowed = @($allowed | Where-Object { $_ -eq $TaskAgent }) }
+    if ($ForReview) { $allowed = @($allowed | Where-Object { $_ -ne 'antigravity' }) }
     if ($Difficulty -in @('complex', 'modeling')) { $allowed = @($allowed | Where-Object { $_ -in @('claude', 'codex') }) }
     # Qwen runs only genuinely simple work, one local run at a time: never a
     # high-difficulty task or a review unless pinned to it, and never beside another Qwen run.
@@ -341,7 +351,7 @@ function Select-QueueAgentAccount {
             $retry = $until
             # A quota cooldown may rest on a wrong reading or a limit that recovered early: recheck it from
             # fresh usage (bounded, shared), unless a run is still in flight on the account.
-            if ($canRecheck -and $account.Provider -in @('claude', 'codex') -and (Get-QueueQuotaCooldownKind -Reason $reason) -and
+            if ($canRecheck -and $account.Provider -in $script:QueueMeteredProviders -and (Get-QueueQuotaCooldownKind -Reason $reason) -and
                 -not ($InFlight.ContainsKey($account.Key) -and [int]$InFlight[$account.Key] -gt 0)) {
                 $since = $null
                 if ($entry.since) { try { $since = [datetime]$entry.since } catch { } }
@@ -370,7 +380,7 @@ function Select-QueueAgentAccount {
                 continue
             }
         }
-        if ($ForReview -and $InFlight.ContainsKey($account.Key) -and [int]$InFlight[$account.Key] -gt 0) {
+        if (($ForReview -or $account.Provider -eq 'antigravity') -and $InFlight.ContainsKey($account.Key) -and [int]$InFlight[$account.Key] -gt 0) {
             $retryTimes.Add($Now.AddMinutes(1))
             $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = 'in flight' })
             continue
@@ -394,7 +404,7 @@ function Select-QueueAgentAccount {
             Busy = $(if ($InFlight.ContainsKey($account.Key)) { [int]$InFlight[$account.Key] } else { 0 })
             ProviderRank = $(if ([Array]::IndexOf([string[]]$order, [string]$account.Provider) -ge 0) { [Array]::IndexOf([string[]]$order, [string]$account.Provider) } else { $order.Count })
         }
-        if ($account.Provider -notin @('claude', 'codex')) { $unmetered.Add($record); continue }
+        if ($account.Provider -notin $script:QueueMeteredProviders) { $unmetered.Add($record); continue }
         if (-not $floors.ContainsKey($account.Provider)) {
             $samples = @((Read-QueueJson -Path (Get-QueueTaskCostPath -RunRoot $RunRoot -Provider $account.Provider)) | Where-Object { $null -ne $_ })
             $floors[$account.Provider] = Get-QueueAdaptiveHeadroomFloor -Samples $samples -Default $defaultFloor
@@ -408,6 +418,10 @@ function Select-QueueAgentAccount {
                 $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'login'; Reason = "LOGIN EXPIRED - sign in again to this account's CLI ($message)" })
                 Write-Warning ("QUEUE_ACCOUNT_LOGIN_EXPIRED account={0}; it is skipped until you log in again." -f $account.Key)
             }
+            elseif ($account.Provider -eq 'antigravity') {
+                $retryTimes.Add($Now.AddMinutes($recheckMinutes))
+                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = "usage unreadable: $message" })
+            }
             else {
                 # Usage could not be read (CLI changed, timeout, offline). Not a reason to stall the queue.
                 $blind.Add($record)
@@ -417,8 +431,14 @@ function Select-QueueAgentAccount {
         }
         if ($null -eq $windows -or $null -eq $windows.FiveHour -or $null -eq $windows.Weekly -or
             $null -eq $windows.FiveHour.UsedPercent -or $null -eq $windows.Weekly.UsedPercent) {
-            $blind.Add($record)
-            $skipped.Add([pscustomobject]@{ Name = $account.Key; Reason = 'usage windows unavailable, ranked blind' })
+            if ($account.Provider -eq 'antigravity') {
+                $retryTimes.Add($Now.AddMinutes($recheckMinutes))
+                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = 'usage windows unavailable' })
+            }
+            else {
+                $blind.Add($record)
+                $skipped.Add([pscustomobject]@{ Name = $account.Key; Reason = 'usage windows unavailable, ranked blind' })
+            }
             continue
         }
         $busy = $record.Busy

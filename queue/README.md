@@ -7,7 +7,7 @@ A local Windows watcher that turns GitHub `[agent-task]` issues into checked com
 ## 🔄 How it works
 
 1. 📝 **You queue an issue.** Give it the `[agent-task]` title prefix, then add the `agent:ready` label last.
-2. ⚙️ **The watcher claims it,** picks an account with spare quota, and runs Claude, Codex or Qwen in a fresh git worktree.
+2. ⚙️ **The watcher claims it,** picks an account with spare quota, and runs Claude, Codex, Qwen or (opt-in) Antigravity in a fresh git worktree.
 3. ✅ **The checks run, then the work publishes** atomically to your branch. If a check fails, the agent gets a fix round; if it still fails, the work is parked on a recovery branch with its logs.
 
 ## 📋 Daily commands
@@ -58,7 +58,7 @@ Create an issue titled `[agent-task] Short description`, re-read it, then add th
 queue_schema: 1
 priority: 50          # lower runs first (default 50)
 difficulty: high      # low | high | complex (low if omitted)
-agent: any            # any | claude | codex | qwen
+agent: any            # any | claude | codex | qwen | antigravity
 run_tests: true       # true: also run the build and test gates (false if omitted; check gates always run)
 depends_on: []        # issue numbers that must be closed first
 target_branch: main
@@ -98,6 +98,18 @@ An optional Claude Console API account is a last resort for high-difficulty task
 
 **Before changing billing settings**, run `Set-QueueApiAccount.ps1 -RevokeAttestation` to disable API use and revoke the previous approval. Replacing the key also invalidates the approval and test. Reconfirm the free-only conditions with `-Attest` and enable again only when they hold. `-Disable` pauses API use without revoking the approval. The queue does not independently verify Console billing settings or enforce a local credit balance: changing them without revoking the attestation can lead to paid usage.
 
+### Antigravity workers (opt-in)
+
+Google permits afkmode to invoke the official Antigravity CLI (`agy`) headlessly. The worker supports the operator's own personal Google account on included Gemini plan quota. See the [dated policy check](../docs/antigravity-worker-policy.md) for account, authentication and billing restrictions.
+
+1. Install the official `agy` (verified against 1.5.30) on a host that supports the [Antigravity terminal sandbox](https://antigravity.google/docs/sandbox/). Run `agy` and choose Google OAuth for your personal account. Use the same Windows user for the watcher. Use a profile and workspace free of custom hooks, plugins, MCP servers and shell permission overrides.
+2. Keep AI credits off: in `~/.gemini/antigravity-cli/settings.json`, `useG1Credits` absent or `false`, and no `modelProvider` or `gcp.project`. A run is refused otherwise, and every session also passes `useG1Credits: false`.
+3. Add one account, `{ Provider: antigravity, Name: gemini }`, after confirming that the active login uses your personal plan with overages off. Leave `Home` unset. To opt in, add `antigravity` to `AutoOrder`, start the watcher with `-Agent antigravity`, or pin a task with `agent: antigravity`.
+
+The worker needs both the five-hour and weekly Gemini quota windows from `agy usage --json`. The queue applies its usual floors, reserve and cooldowns and selects at most one worker for this account at a time. Use `Models.antigravity` to choose Gemini model slugs available on your plan (`agy models`).
+
+Antigravity runs fresh implementation rounds on low- and high-difficulty tasks. Owner refinements are picked up when a new claim builds its task packet. Each round uses a job object and worktree, requests sandboxed shell execution and installs a temporary guard at `.agents/hooks.json`. The runner removes its guard before writing the structured result, and the host owns validation and publication.
+
 ## 📦 Requirements
 
 Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (for the worker guard hook) and `afkmode` on `PATH`.
@@ -108,7 +120,7 @@ Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (
 
 The full reference. Everything above is the short version.
 
-A local Windows watcher turns trusted `[agent-task]` issues of one GitHub repository into tested commits. It claims an issue, runs an agent CLI (Claude, Codex, Qwen) in an isolated git worktree, runs the project's gates on the result, and publishes atomically to the project's branch. Quota-aware account selection, time budgets, check-ins, judgment runs, fix rounds, decision verdicts, follow-up filing and crash recovery are part of the engine. Workers edit their own worktree; the host owns GitHub labels, git, gates, preservation and publication.
+A local Windows watcher turns trusted `[agent-task]` issues of one GitHub repository into tested commits. It claims an issue, runs an agent CLI (Claude, Codex, Qwen, Antigravity) in an isolated git worktree, runs the project's gates on the result, and publishes atomically to the project's branch. Quota-aware account selection, time budgets, check-ins, judgment runs, fix rounds, decision verdicts, follow-up filing and crash recovery are part of the engine. Workers edit their own worktree; the host owns GitHub labels, git, gates, preservation and publication.
 
 The owner starts and stops the watcher. Agents prepare tasks, preview the queue and supervise it on request; they never start live workers on their own initiative.
 
@@ -145,7 +157,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Project` | `Name`, `EngineApi` (1), `MarkerPrefix` (lower-case words and dashes; prefixes the host's issue markers), `AgentEnvironment`, `GateEnvironment`, `HumanLaunchers`, `RefusedCommands`, `RefusedGateCommands`, `LinkedFolders`, `LaunchGuidance`, `AllowedPaths`, `PromptFile`, `PreflightHint`, `RepairScope`. An unknown key or another engine API stops the start. |
 | `Repository`, `DefaultBranch` | Opt-in binding (`AgentQueue.Binding.ps1`): every entry point refuses another repository, a checkout whose origin is not that repository or a root that is not the work tree root; only tasks for `DefaultBranch` are admitted. |
 | `GitHubUser`, `TrustedAuthors` | The `gh` login the queue acts as (its token is used for the queue's own processes only) and the issue authors it will admit. |
-| `Accounts` | Agent accounts in fallback order: `Provider` (`claude`, `codex`, `qwen`), `Name`, `Home`, and optionally `Disabled` (kept in the list, out of the queue and the account tools), `Kind` (`api` for a credits account), `Weight`, `HighModel`, `WindowsSandbox` (`unelevated`, the default, or `elevated`, which raises a UAC prompt), `PingModels`, `ExpectedPlan`. |
+| `Accounts` | Agent accounts in fallback order: `Provider` (`claude`, `codex`, `qwen`, `antigravity`), `Name`, `Home`, and optionally `Disabled` (kept in the list, out of the queue and the account tools), `Kind` (`api` for a credits account), `Weight`, `HighModel`, `WindowsSandbox` (`unelevated`, the default, or `elevated`, which raises a UAC prompt), `PingModels`, `ExpectedPlan`. |
 | `Gates` | The checks run on a change: `Name`, `Scope` (`game`, `queue` or none = always), `Command`, `Arguments`, `TimeoutMinutes`. A gate with `Kind: check` is a project check run by `afkmode check` (it also takes `Requires`, `MaxAttempts`), see "Project checks". |
 | `NonGamePaths`, `GameInputPaths`, `QueuePaths` | Which paths skip the `game` gates, which documents still count as game input, and which paths trigger the `queue` gates. Empty by default: every change runs every gate. |
 | `Models`, `AutoOrder`, `HeadroomFloor`, `MandatoryReservePercent`, `Parallel`, `Judgment`, `Review`, `GeminiReview`, `RunBudget` and others | Engine settings; see the comments in `queue.defaults.psd1`. |
@@ -345,7 +357,7 @@ origin: owner-design
 |---|---|
 | `priority` | Lower runs first among eligible tasks. |
 | `difficulty` | `low`, `high`, `complex`, by reasoning difficulty. Omitted or unknown means `low`. |
-| `agent` | `any` (the default), `codex`, `claude` or `qwen`. Pin only when the task needs that runtime. |
+| `agent` | `any` (the default), `codex`, `claude`, `qwen` or `antigravity`. Pin only when the task needs that runtime. |
 | `run_tests` | `true` runs the changed-path gates before the commit. If omitted it is `false`: see "Which gates run". |
 | `validation` | `light` (default) or `full`. |
 | `depends_on` | Issue numbers; the task waits until each is closed. |

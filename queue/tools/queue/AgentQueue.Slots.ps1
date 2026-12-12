@@ -681,8 +681,8 @@ function Get-QueueRunSessionId {
 }
 
 function Get-QueueRunUsage {
-    <# Token totals of one run from the runner's event log: Claude's result events, Codex's
-       turn.completed. context = the last turn's prompt size, which decides resume vs fresh. #>
+    <# Token totals of one run from the runner's event log. context is the last resumable turn's
+       prompt size, which decides resume vs fresh. #>
     param([string]$EventsPath)
     $u = [ordered]@{ input = [long]0; cached = [long]0; cache_write = [long]0; output = [long]0; context = [long]0; cost_usd = $null }
     if (-not $EventsPath -or -not (Test-Path -LiteralPath $EventsPath)) { return [pscustomobject]$u }
@@ -697,18 +697,19 @@ function Get-QueueRunUsage {
             catch { }
             continue
         }
-        if ($line -notmatch '"type"\s*:\s*"(result|turn\.completed)"') { continue }
+        if ($line -notmatch '"type"\s*:\s*"(result|turn\.completed)"' -and $line -notmatch '"event"\s*:\s*"result"') { continue }
         try { $e = $line | ConvertFrom-Json } catch { continue }
-        $usage = & $get $e 'usage'
+        $agy = (& $get $e 'event') -eq 'result'
+        $usage = if ($agy) { & $get (& $get $e 'result') 'usage' } else { & $get $e 'usage' }
         if (-not $usage) { continue }
         $u.input += [long](& $get $usage 'input_tokens')
-        $u.cached += [long](& $get $usage 'cache_read_input_tokens') + [long](& $get $usage 'cached_input_tokens')
+        $u.cached += [long](& $get $usage 'cache_read_input_tokens') + [long](& $get $usage 'cached_input_tokens') + [long](& $get $usage 'cache_read_tokens')
         $u.cache_write += [long](& $get $usage 'cache_creation_input_tokens')
         $u.output += [long](& $get $usage 'output_tokens')
-        if ($usage.PSObject.Properties['reasoning_output_tokens']) {
-            $u['reasoning'] = [long]$u['reasoning'] + [long]$usage.reasoning_output_tokens
+        if ($usage.PSObject.Properties['reasoning_output_tokens'] -or $usage.PSObject.Properties['thinking_tokens']) {
+            $u['reasoning'] = [long]$u['reasoning'] + [long](& $get $usage 'reasoning_output_tokens') + [long](& $get $usage 'thinking_tokens')
         }
-        if ([string]$e.type -eq 'turn.completed') { $u.context = [long](& $get $usage 'input_tokens') }
+        if ((& $get $e 'type') -eq 'turn.completed') { $u.context = [long](& $get $usage 'input_tokens') }
         $cost = & $get $e 'total_cost_usd'
         if ($cost) { $u.cost_usd = [double]$cost }
     }

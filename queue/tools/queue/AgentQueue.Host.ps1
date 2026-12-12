@@ -63,6 +63,7 @@ function Save-QueueSlotWork {
     $n = [int]$Record.issue
     $get = { param($k) if ($Record.PSObject.Properties.Name -contains $k) { [string]$Record.$k } else { '' } }
     $runId = & $get 'run_id'
+    Remove-QueueAgyWorkerHook -Worktree $Worktree
     if ((Invoke-QueueGit -RepoRoot $Worktree -Arguments @('rev-parse', '-q', '--verify', 'MERGE_HEAD')).ExitCode -eq 0) {
         # Keep an unfinished conflict round as it is, markers and all.
         $null = Invoke-QueueGitChecked -RepoRoot $Worktree -Arguments @('add', '-A')

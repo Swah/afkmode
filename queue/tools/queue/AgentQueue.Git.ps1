@@ -2,6 +2,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentQueue.Godot.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Publication.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.HostArtifact.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.Antigravity.ps1')
 
 # Host-owned git: sync, LFS safety, preserved work, commit, publish. The agent never runs git.
 
@@ -259,6 +260,7 @@ function Save-QueuePreservedWork {
        tree. Returns the recovery branch name, or '' when there was nothing to keep. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Branch,
         [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$RunId, [switch]$Push)
+    Remove-QueueAgyWorkerHook -Worktree $RepoRoot
     if (Test-QueueWorkingTreeClean -RepoRoot $RepoRoot) { return '' }
     # Never a name Git cannot create (a publication candidate may already sit beneath it).
     $recovery = Get-QueueFreeBranchName -RepoRoot $RepoRoot -Name "agent-recovery/$IssueNumber/$RunId"
@@ -887,12 +889,14 @@ function Save-QueueWorkSnapshot {
     <# Keeps the checkout's work on agent-recovery/<issue>/<run>[<Suffix>] WITHOUT touching it: one
        commit of the exact content (Get-QueueContentTree) on top of HEAD (and MERGE_HEAD during a
        conflict round), pushed unless -Push is off. The working tree, its ignored files (import
-       cache, exports, scratch evidence) and the index stay as they are, so the next run can go on in
+       cache, exports, scratch evidence) and the index stay as they are, apart from the queue's own
+       temporary Antigravity hook, so the next run can go on in
        the same worktree. Recovery is '' when the content equals HEAD (nothing to keep), unless
        -Always: then an empty snapshot is made too, to supersede an earlier one (a worker that
        reverted every preserved edit must not have them restored from the older ref). #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$RunId,
         [string]$Suffix = '', [switch]$Push, [switch]$Always)
+    Remove-QueueAgyWorkerHook -Worktree $RepoRoot
     $tree = Get-QueueContentTree -RepoRoot $RepoRoot
     $head = ([string](Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('rev-parse', 'HEAD'))).Trim()
     $headTree = ([string](Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('rev-parse', 'HEAD^{tree}'))).Trim()

@@ -13,7 +13,7 @@ This starts untouched Codex quota windows only when needed and makes one inexpen
 model request per saved Claude subscription and each requested Antigravity model pool.
 It reports ping results, quota usage and reset dates, and a separate banked reset summary
 with the available count and next expiry. This is not the agent queue: no task is claimed,
-no issue is changed, no game tests run, and Antigravity is never added to `AutoOrder`.
+no issue is changed, no game tests run, and the ping never adds Antigravity to `AutoOrder`.
 It needs no game project.
 
 The account list is the `Accounts` of the queue settings (read through `afkmode config`), **plus**
@@ -103,10 +103,10 @@ permissions in Codex.
   In normal ping mode, it sends at most one minimal, bounded, zero-tool turn per
   requested pool (`--settings` with `useG1Credits: false` and all tools denied) and
   validates the structured `stream-json` result, `ERROR` `step_update` events, and
-  `denied_actions` (never trusting exit 0 alone). Because `agy` exposes no documented
-  CLI command for per-pool usage percentages or reset times, **Antigravity quota cells
-  always say `unavailable` / `unknown`** rather than guessing. `-NoPing` sends zero
-  model requests.
+  `denied_actions` (never trusting exit 0 alone). The ping does not read `agy usage`, so
+  **Antigravity quota cells always say `unavailable` / `unknown`** rather than guessing (the
+  queue's own selection reads `agy usage --json` for an opted-in Antigravity worker account; see
+  "Antigravity workers" in `queue/README.md`). `-NoPing` sends zero model requests.
 
 The dedicated **Banked resets (read-only)** section prints each Codex and Claude profile's
 available reset count and next banked reset expiry on its own line, so a narrow terminal

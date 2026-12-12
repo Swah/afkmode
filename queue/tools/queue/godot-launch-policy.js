@@ -40,7 +40,21 @@ const PATH_REASON = 'This path is outside what a queued task may read or write '
   + '(local-only data, private repositories, credentials or agent account homes, per WorkerDeniedPaths). '
   + 'Ask the owner in the result instead.';
 
-const SHELL_TOOL = /^(Bash|PowerShell|exec_command|shell_command|run_shell_command|exec)$/i;
+const SHELL_TOOL = /^(Bash|PowerShell|exec_command|shell_command|run_shell_command|run_command|exec)$/i;
+
+const HOST_REASON = 'The queue host owns git and GitHub: commit, branch, history and issue or pull request '
+  + 'commands are refused. Leave your changes in the working tree; the host stages, checks and commits them.';
+const SANDBOX_REASON = 'Queue worker commands must run inside the terminal sandbox.';
+// git with any global options (-C <dir>, -c <k=v>, --flag[=v]) before a subcommand that changes the
+// repository's history, index or branches; gh issue/pr. Read-only git (status, diff, log, show) passes.
+const HOST_COMMAND = new RegExp(String.raw`(?:^|[\s"'\x60(&;|\\/])(?:git(?:\.exe)?["']?(?:\s+(?:-[Cc]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+`
+  + String.raw`(?:add|commit|push|pull|reset|rebase|merge|checkout|switch|restore|stash|cherry-pick|clean)`
+  + String.raw`|gh(?:\.exe)?["']?\s+(?:issue|pr))(?=$|[\s"'\x60;|&)])`, 'i');
+
+// True when a shell command runs one of the host's git or GitHub operations.
+function hostCommand(command) {
+  return HOST_COMMAND.test(String(command));
+}
 
 function normalize(text) {
   // JSON-escaped backslashes first, then every separator as '/'.
@@ -64,18 +78,23 @@ function deniedPath(text, denied) {
   });
 }
 
-// The whole pre-tool decision: '' to allow, or the reason to deny.
-function decide(event, denied) {
-  const tool = String(event.tool_name || '').split(/\.|__/).pop();
-  const input = event.tool_input || event.toolInput || {};
+// The whole pre-tool decision: '' to allow, or the reason to deny. hostCommands: also refuse the host's
+// git and GitHub commands (Antigravity, whose session deny rules do not match by prefix on Windows).
+function decide(event, denied, { hostCommands = false } = {}) {
+  // Antigravity sends the call as toolCall {name, args}; its shell tool takes CommandLine.
+  const call = event.toolCall || {};
+  const tool = String(event.tool_name || call.name || '').split(/\.|__/).pop();
+  const input = event.tool_input || event.toolInput || call.args || {};
   const text = typeof input === 'string' ? input : JSON.stringify(input);
   if (deniedPath(text, denied)) return PATH_REASON;
   // apply_patch also uses a field named command in Codex. Its contents are file
   // data, not a launch: allow agents to edit/audit even the unsafe examples.
   if (!SHELL_TOOL.test(tool)) return '';
-  const command = typeof input === 'string' ? input : (input.command || input.cmd || input.code || '');
+  if (hostCommands && input.BypassSandbox === true) return SANDBOX_REASON;
+  const command = typeof input === 'string' ? input : (input.command || input.cmd || input.code || input.CommandLine || '');
   if (typeof command === 'string' && unsafeLaunch(command)) return REASON;
+  if (hostCommands && typeof command === 'string' && hostCommand(command)) return HOST_REASON;
   return '';
 }
 
-module.exports = { unsafeLaunch, deniedPath, decide, REASON, PATH_REASON };
+module.exports = { unsafeLaunch, deniedPath, hostCommand, decide, REASON, PATH_REASON, HOST_REASON };

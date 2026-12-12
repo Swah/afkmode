@@ -27,7 +27,7 @@ $runRoot = Get-QueueRunRoot -RepoRoot $repoRoot
 $found = @(Get-QueueAccounts -Config $config | Where-Object { $_.Key -eq $Account -or $_.Name -eq $Account })
 if ($found.Count -ne 1) { throw ("'{0}' matches {1} queue accounts; name exactly one (provider:name)." -f $Account, $found.Count) }
 $target = $found[0]
-if ($target.Provider -notin @('claude', 'codex')) { throw "$($target.Key) has no subscription quota to refresh." }
+if ($target.Provider -notin $script:QueueMeteredProviders) { throw "$($target.Key) has no subscription quota to refresh." }
 if (Test-QueueApiAccount $target) { throw "$($target.Key) is an API credits account; it has no subscription quota windows." }
 
 $now = Get-Date
