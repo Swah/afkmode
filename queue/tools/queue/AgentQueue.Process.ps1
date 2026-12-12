@@ -912,6 +912,9 @@ function Invoke-QueueProcessSweep {
                 else { $reason = "spared (another live queue host runs it: $label)" }
             }
             elseif ($RunId -and $marker.Run -eq $RunId) { $owned = $label }
+            # The run's host-owned browser broker (AgentQueue.Browser.ps1) ends with the run, but a worker's
+            # own per-test cleanup (TestTooling) never stops it.
+            elseif ($RunId -and -not $TestTooling -and $marker.Run -eq "$RunId.browser") { $owned = $label }
             elseif (-not $owned) { $reason = "spared (another queue run: $label)" }
         }
         elseif (-not $owned) {
