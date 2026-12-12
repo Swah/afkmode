@@ -62,7 +62,9 @@ class WindowsNotifier(Notifier):
 # --- capture ---------------------------------------------------------------------------------------------
 
 def _wallclock_input(fmt: str, spec: str, extra: list[str] | None = None) -> list[str]:
-    return ["-use_wallclock_as_timestamps", "1", "-thread_queue_size", "1024", *(extra or []), "-f", fmt, "-i", spec]
+    # FFmpeg 9.1 refuses -thread_queue_size in front of an input; pass it only where it is still a demuxer option.
+    queue = ["-thread_queue_size", "1024"] if media.has_input_thread_queue_size() else []
+    return ["-use_wallclock_as_timestamps", "1", *queue, *(extra or []), "-f", fmt, "-i", spec]
 
 
 class WindowsCapture(Capture):
