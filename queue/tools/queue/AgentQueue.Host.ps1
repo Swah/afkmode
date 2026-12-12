@@ -768,8 +768,8 @@ function Invoke-QueueParallelHost {
                     Invoke-QueueAddonMaintenance -StateRoot $stateRoot -Repository $Repository -Config $Config -Idle:($running.Count -eq 0) -NoPublish:$NoPublish
                     if ((Get-Date) -ge $nextCleanup) {
                         if (-not $NoPublish) { Remove-QueueObsoleteRecoveryBranches -RepoRoot $RepoRoot -Repository $Repository }
-                        # a kept worktree nobody came back for (closed, blocked, older than a day).
-                        foreach ($line in @(Remove-QueueStaleKeptWorktrees -RepoRoot $RepoRoot -Busy $running -NoPublish:$NoPublish -IssueState { param($i) Get-QueueIssue -Repository $Repository -Number $i })) { Write-Host ("{0:HH:mm:ss} {1}" -f (Get-Date), $line) }
+                        # a kept worktree nobody came back for (closed, blocked, older than a day), and an idle leftover without a keep record.
+                        foreach ($line in @(Remove-QueueStaleKeptWorktrees -RepoRoot $RepoRoot -Busy $running -Target $StartBranch -NoPublish:$NoPublish -IssueState { param($i) Get-QueueIssue -Repository $Repository -Number $i })) { Write-Host ("{0:HH:mm:ss} {1}" -f (Get-Date), $line) }
                         # project-check sessions of tasks that ended long ago and kept no worktree.
                         try { $null = Remove-QueueCheckBaselines -StateRoot $stateRoot -OlderThan (Get-Date).AddDays(-3) } catch { Write-Warning "Check baseline sweep failed: $($_.Exception.Message)" }
                         $nextCleanup = (Get-Date).AddHours(1)

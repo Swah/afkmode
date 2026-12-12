@@ -642,8 +642,16 @@ exit 0
             $script:QueueClaimSettleSeconds = $settle
             $env:AGENT_QUEUE_RUNNER = $null; $env:AGENT_QUEUE_QUOTA_BLIND = $null; $env:AGENT_QUEUE_DISABLE_LIVE_REFINEMENT = $null; $env:AGENT_QUEUE_STUB_REVIEW = $null
         }
-        $staleNote = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState { param($i) [pscustomobject]@{ state = 'CLOSED'; labels = @() } })
-        Assert-That ($staleNote.Count -eq 0 -and (Test-Path -LiteralPath $wt)) 'a worktree that is not kept is never swept as a kept one'
+        # The finished run left its worktree without a keep record, plus an untracked file a gate made
+        # (what blocks a slot's own cleanup): the sweep leaves it while recently touched, removes it
+        # once idle past a day with its issue closed, keeping that file on an -orphan ref.
+        [IO.File]::WriteAllText((Join-Path $wt 'gate-made.import'), "generated`n")
+        $closedIssue = { param($i) [pscustomobject]@{ state = 'CLOSED'; labels = @() } }
+        $staleNote = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState $closedIssue -NoPublish)
+        $leftNote = @(Remove-QueueStaleKeptWorktrees -RepoRoot $mainCo -IssueState $closedIssue -NoPublish -Now (Get-Date).AddDays(2))
+        $orphanRef = Invoke-QueueGit -RepoRoot $mainCo -Arguments @('for-each-ref', '--format=%(refname:short)', 'refs/heads/agent-recovery/61/sweep-*-orphan*')
+        Assert-That ($staleNote.Count -eq 0 -and ($leftNote -join ' ') -match '#61: leftover worktree removed \(issue closed\)' -and -not (Test-Path -LiteralPath $wt) -and
+            -not (Test-QueueRegisteredWorktree -RepoRoot $mainCo -Path $wt) -and [string]$orphanRef.Output) ("a leftover worktree without a keep record stays while recently touched and is swept once idle with its issue closed, its untracked content kept on an orphan ref (notes: {0})" -f ($leftNote -join ' | '))
         # A claim adopts a kept worktree on a moved base with a conflict, then is withdrawn: the next
         # claim, on the now unchanged base, still names the files that hold conflict markers.
         $wc = (New-QueueTaskWorktree -RepoRoot $mainCo -IssueNumber 63 -Target main).Path
