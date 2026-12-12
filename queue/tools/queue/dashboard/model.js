@@ -389,6 +389,8 @@ function scanProject(project, { days = 3, now = Date.now(), costs = new Map() } 
       phase: live ? String(record.phase || '') : '', step: live ? String(record.step || '') : '', stepDetail: live ? String(record.step_detail || '') : '',
       runtime: d.runtime || worker?.provider || record?.provider || (l?.start?.agent !== 'auto' && l?.start?.agent) || '',
       account: (record && (record.phase === 'review' ? record.reviewer_account : record.account)) || l?.start?.account || d.account || worker?.account || '',
+      // The issue's own account pin (`account:`), when it had one; account above is what the run actually used.
+      requestedAccount: ((v) => (v && v !== 'auto' ? String(v) : ''))(record?.requested_account || l?.start?.requested_account),
       model: d.model || worker?.model || '', effort: d.effort || worker?.effort || '', difficulty: record?.difficulty || '',
       started: started ? new Date(started).toISOString() : '', ended: ended ? new Date(ended).toISOString() : '',
       lastActivity: lastActivity ? new Date(lastActivity).toISOString() : '',

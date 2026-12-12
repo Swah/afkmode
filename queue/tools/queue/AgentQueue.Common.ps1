@@ -508,11 +508,97 @@ function Get-QueueAuthoringWarnings {
     return @($warnings)
 }
 
+$script:QueueTaskProviders = @('claude', 'codex', 'qwen', 'antigravity')
+
 function Get-QueueTaskAgent {
+    <# The issue's provider affinity. `agent: any` (or none) with an `account: <provider>:<name>` pin
+       takes the pin's provider, so every path that filters by agent also honours the pin. A pin that
+       contradicts an explicit agent keeps the agent; Get-QueueTaskAccountProblem refuses the issue. #>
     param([AllowEmptyString()][string]$Body)
     $value = (Get-MetadataValue -Body $Body -Name 'agent').ToLowerInvariant()
-    if ($value -in @('claude', 'codex', 'qwen', 'antigravity')) { return $value }
+    if ($value -in $script:QueueTaskProviders) { return $value }
+    $pin = Get-QueueTaskAccount -Body $Body
+    $provider = ($pin -split ':', 2)[0]
+    if ($pin -ne 'auto' -and $pin.Contains(':') -and $provider -in $script:QueueTaskProviders) { return $provider }
     return 'any'
+}
+
+# ---- Per-issue account pin (README.md, "Pinning a task to an account") ----------------------------
+# `account: <provider>:<name>` names one configured account key (Accounts in the queue profile). It is a
+# strict pin for the implementation and its fix, resume and rerun rounds: the task waits for that
+# account and never falls back to another subscription or to API credits. Omitted or `auto`: normal
+# quota-aware selection. A watcher's own -Agent/-Account pins intersect with it.
+
+function Get-QueueTaskAccount {
+    <# The issue's account pin as provider:name (provider lower-cased), or 'auto' when it has none. A
+       malformed value comes back as written; Get-QueueTaskAccountProblem says what is wrong with it. #>
+    param([AllowEmptyString()][string]$Body)
+    $value = Get-MetadataValue -Body $Body -Name 'account'
+    if (-not $value -or $value -ieq 'auto' -or $value -ieq 'any') { return 'auto' }
+    $m = [regex]::Match($value, '^([A-Za-z]+):(\S+)$')
+    if ($m.Success) { return ('{0}:{1}' -f $m.Groups[1].Value.ToLowerInvariant(), $m.Groups[2].Value) }
+    return $value
+}
+
+function Test-QueueAccountPinMatch {
+    <# Whether a watcher-wide account pin (-Account: a name or provider:name, as Select-QueueAgentAccount
+       reads it) allows the account key provider:name. #>
+    param([string]$RunnerAccount = 'auto', [Parameter(Mandatory)][string]$Key)
+    if (-not $RunnerAccount -or $RunnerAccount -eq 'auto') { return $true }
+    return ($RunnerAccount -eq $Key -or $RunnerAccount -eq ($Key -split ':', 2)[1])
+}
+
+function Get-QueueTaskAccountProblem {
+    <# '' when the issue's account pin can be honoured by this queue's configuration, else why not and
+       how to release it. Static problems only (malformed, unknown, disabled, contradicting the agent or
+       the difficulty); a pinned account that is busy, cooling down or short of quota is a wait, decided
+       by Select-QueueAgentAccount. Names only the issue's own alias, never other accounts or paths. #>
+    param([AllowEmptyString()][string]$Body, $Config = $null)
+    $pin = Get-QueueTaskAccount -Body $Body
+    if ($pin -eq 'auto') { return '' }
+    $release = 'edit the issue''s account: line to a configured provider:name, or to auto to release the pin'
+    $m = [regex]::Match($pin, '^([a-z]+):(\S+)$')
+    if (-not $m.Success -or $m.Groups[1].Value -notin $script:QueueTaskProviders) {
+        return "account '$pin' is not an account key of the form provider:name (provider claude, codex, qwen or antigravity); $release"
+    }
+    $provider = $m.Groups[1].Value
+    $agent = (Get-MetadataValue -Body $Body -Name 'agent').ToLowerInvariant()
+    if ($agent -in $script:QueueTaskProviders -and $agent -ne $provider) {
+        return "agent: $agent contradicts account: $pin (a $provider account); set agent to $provider or any, or $release"
+    }
+    $difficulty = Get-QueueDifficulty -Body $Body
+    if ($difficulty -in @('complex', 'modeling') -and $provider -notin @('claude', 'codex')) {
+        return "difficulty $difficulty runs only on Claude or Codex, but account: $pin is a $provider account; $release"
+    }
+    if ($null -eq $Config -or -not ($Config -is [hashtable]) -or -not $Config.ContainsKey('Accounts')) { return '' }
+    $entry = @(@($Config.Accounts) | Where-Object {
+            $null -ne $_ -and ('{0}:{1}' -f ([string]$_.Provider).ToLowerInvariant(), [string]$_.Name) -eq $pin }) | Select-Object -First 1
+    if ($null -eq $entry) { return "account '$pin' is not configured on this queue (Accounts in the queue profile); $release" }
+    if ($entry -is [hashtable] -and $entry.ContainsKey('Disabled') -and [bool]$entry.Disabled) {
+        return "account '$pin' is disabled in the queue profile; enable it there, or $release"
+    }
+    $kind = if ($entry -is [hashtable] -and $entry.ContainsKey('Kind')) { [string]$entry.Kind } else { '' }
+    if ($kind -eq 'api' -and $provider -eq 'claude' -and $difficulty -notin @('high', 'complex', 'modeling')) {
+        return "account '$pin' spends API credits, which the queue keeps for high-difficulty tasks; $release"
+    }
+    return ''
+}
+
+function Get-QueueTaskRunnerConflict {
+    <# '' when a watcher started with -Agent/-Account may run this issue: the watcher's pins and the
+       issue's agent/account pins must intersect. Otherwise why not; the issue is skipped by this watcher
+       (not claimed, no slot) and stays ready for a compatible one. #>
+    param([AllowEmptyString()][string]$Body, [string]$RunnerAgent = 'auto', [string]$RunnerAccount = 'auto')
+    $agent = Get-QueueTaskAgent -Body $Body
+    $pin = Get-QueueTaskAccount -Body $Body
+    if ($RunnerAgent -and $RunnerAgent -ne 'auto' -and $agent -ne 'any' -and $agent -ne $RunnerAgent) {
+        if ($pin -ne 'auto') { return "pinned to account '$pin'; this watcher runs only '$RunnerAgent'" }
+        return "pinned to agent '$agent'; this watcher runs '$RunnerAgent'"
+    }
+    if ($pin -ne 'auto' -and -not (Test-QueueAccountPinMatch -RunnerAccount $RunnerAccount -Key $pin)) {
+        return "pinned to account '$pin'; this watcher is pinned to account '$RunnerAccount'"
+    }
+    return ''
 }
 
 function Test-QueueFlag {
@@ -578,6 +664,10 @@ function Get-QueueAdmissionProblem {
         if ($target) { return $target }
     }
     if ($null -ne $Config) {
+        # An account pin this queue cannot honour (unknown, disabled, contradicting agent or difficulty):
+        # listed with the fix, never claimed, never a slot. A busy or spent pinned account is a wait instead.
+        $accountProblem = Get-QueueTaskAccountProblem -Body $Body -Config $Config
+        if ($accountProblem) { return $accountProblem }
         $branch = Get-QueueTargetBranchProblem -Config $Config -Target (Get-MetadataValue -Body $Body -Name 'target_branch') -Body $Body -IssueNumber $IssueNumber -RepoRoot $RepoRoot -Fresh:$Fresh
         if ($branch) { return $branch }
         if ($IssueNumber -gt 0 -and (Test-QueueAnyTargetBranchEnabled -Config $Config)) {
@@ -932,11 +1022,15 @@ function Select-QueueIssueByPriority {
 function Get-NextQueueIssue {
     <# The next claimable issue, or $null. An untrusted author and an admission problem (metadata, a
        target branch this queue does not publish to) are reported; labels, title, pins and open
-       dependencies are silent. #>
+       dependencies are silent. An issue whose account pin does not intersect the watcher's own
+       -Agent/-Account pins is skipped with the reason. Deferred: issue (string) -> @{ until; account }; an
+       issue waiting for that pinned account is left alone until then, so other ready work goes first. #>
     param(
         [Parameter(Mandatory)][string]$Repository,
         [Parameter(Mandatory)]$Config,
         [string]$RunnerAgent = 'auto',
+        [string]$RunnerAccount = 'auto',
+        [hashtable]$Deferred = @{},
         [scriptblock]$IsClosed = $null
     )
     $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
@@ -956,6 +1050,13 @@ function Get-NextQueueIssue {
             continue
         }
         $affinity = Get-QueueTaskAgent -Body $issue.body
+        if ((Get-QueueTaskAccount -Body $issue.body) -ne 'auto') {
+            $conflict = Get-QueueTaskRunnerConflict -Body $issue.body -RunnerAgent $RunnerAgent -RunnerAccount $RunnerAccount
+            if ($conflict) { Write-Warning ("Skipping ready issue #{0}: {1}." -f $issue.number, $conflict); continue }
+            # A wait is for the pin it was recorded under: an edited pin is tried again at once.
+            $wait = $Deferred[[string]$issue.number]
+            if ($null -ne $wait -and [string]$wait.account -eq (Get-QueueTaskAccount -Body $issue.body) -and [datetime]$wait.until -gt (Get-Date)) { continue }
+        }
         if ($RunnerAgent -ne 'auto' -and $affinity -ne 'any' -and $affinity -ne $RunnerAgent) { continue }
         $waiting = $false
         foreach ($dependency in @(Get-QueueDependencies -Body $issue.body)) {

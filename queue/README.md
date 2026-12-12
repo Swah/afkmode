@@ -94,6 +94,7 @@ queue_schema: 1
 priority: 50          # lower runs first (default 50)
 difficulty: high      # low | high | complex (low if omitted)
 agent: any            # any | claude | codex | qwen | antigravity
+account: auto         # optional: auto, or one configured account provider:name (see "Pinning a task to an account")
 run_tests: true       # true: also run the build and test gates (false if omitted; check gates always run)
 depends_on: []        # issue numbers that must be closed first
 target_branch: main
@@ -266,6 +267,8 @@ Selection ranks the accounts that are not cooling down by how much unspent capac
 
 `tools/queue/Ping-AllAccounts.ps1` (PowerShell 7) reports every account's plan and usage and can start a quota window; see `tools/queue/ACCOUNT_PING.md`.
 
+A task can name its own account with `account: provider:name`; see "Pinning a task to an account".
+
 **Banked resets.** With `RedeemBankedResets: true` the engine decides when to spend one: an admitted task, a Codex account at its limit or cooling down for capacity, no run in flight on it. How a reset is redeemed is provider-specific, so it is not in the engine: it runs `Resets.RedeemCommand` (an argv) with these arguments appended: `--provider <name> --home <account home> --state-root <run root> --issue <task number> --account <provider:name> --rolling-reserve <percent> --idempotency-key <key>`. The command prints, as its whole stdout, exactly one JSON object `{ "outcome": "...", "limits": <the Codex `account/rateLimits/read` reply after the attempt, or null> }` (outcomes the engine acts on: `reset`, `alreadyRedeemed`, `nothingToReset`, `belowThreshold`); `limits` must have that reply's shape because it is read as usage windows. A non-zero exit is a failure. The engine holds one machine-wide lock per account home around the admission check and the command. A 120-second timeout ends the command, possibly in the middle of consuming a reset, so it must be idempotent for one `--idempotency-key` (the same for repeated attempts for one task and account). The command owns its guard against spending twice and writes one audit file per attempt, `<run root>\banked-resets\audit-<id>.json` with `{ id, at, account, issue, outcome, weekly }`; the engine turns each into a ledger record and one comment on `MasterIssue`. Without the command nothing is redeemed.
 
 ### Parallel slots
@@ -399,6 +402,7 @@ origin: owner-design
 | `priority` | Lower runs first among eligible tasks. |
 | `difficulty` | `low`, `high`, `complex`, by reasoning difficulty. Omitted or unknown means `low`. |
 | `agent` | `any` (the default), `codex`, `claude`, `qwen` or `antigravity`. Pin only when the task needs that runtime. |
+| `account` | Optional. `auto` (the default, same as omitting it) or one configured account key `provider:name`, such as `claude:example-personal`. A strict pin: see "Pinning a task to an account". |
 | `run_tests` | `true` runs the changed-path gates before the commit. If omitted it is `false`: see "Which gates run". |
 | `validation` | `light` (default) or `full`. |
 | `depends_on` | Issue numbers; the task waits until each is closed. |
@@ -406,6 +410,23 @@ origin: owner-design
 | `checkin_minutes`, `budget_minutes` with `budget_reason` | Optional cadence and active budget. |
 
 Never ask a worker to wait for the owner: split the work so the queued task builds what lets the owner act, and a later task depends on it.
+
+### Pinning a task to an account
+
+`account: <provider>:<name>` runs one task on one configured account, for example to spend a subscription's expiring quota on chosen tasks while the other slots keep using the whole pool:
+
+```yaml
+agent: claude                     # or any: the account implies its provider
+account: claude:example-personal  # a key from the profile's Accounts list (Provider:Name), never a path or a login
+```
+
+- **Strict.** The implementation, its fix and resume rounds, a judgment's rerun and a recovery after a capacity stop all use that account. If it is busy, cooling down, below the hard reserve or out of quota, only this issue waits (it is retried at the account's next recheck or reset); other tasks keep running on other accounts. It never falls back to another subscription or to API credits, and no slot is started just to wait for it.
+- **Mixed slots.** Pinned and unpinned tasks run side by side: a slot starting for a pinned task counts on its account at once, so unpinned slots of the same wave spread over the other accounts. Quota reserves, `Drain`, cooldowns, shared locking and the task-cost floors apply to the pinned account as to any other.
+- **Not claimable, with the reason.** A value that is not `provider:name`, an account that is not configured or is `Disabled`, an explicit `agent` of another provider, a `complex` task pinned to a Qwen or Antigravity account, and a non-high task pinned to an API-credits account are refused before any claim. `/dry-run`, `/ready`, the idle report and the dashboard show the reason and the fix.
+- **Watcher pins intersect.** A watcher started for one runtime or with `/profile:` (`-Agent`, `-Account`) runs a pinned task only when its pins allow that account; otherwise that watcher skips the issue and says why, and a compatible watcher can claim it. The Antigravity batch never runs pinned tasks; the orchestrator honours the pin for implement and fix runs.
+- **Release or change it** by editing the issue's `account:` line (to `auto`, or to another key) while it is not running. The watcher reads it again at its next poll and drops any wait it had for the old pin; nothing needs a restart or a settings change.
+- **Reviews, judgment and check-ins are separate.** The pin binds only the implementing worker. An independent review (`Review`, `GeminiReview`), a judgment run and a check-in choose from the configured pool as usual and may use other accounts; they never use API credits. A pin never authorizes paid usage the settings do not already allow: an API-credits account still needs a high-difficulty task and its own attestation.
+- **Records.** `/dry-run` prints `account pin <key>` beside the task. The slot record and the slot-start ledger row keep `requested_account` (the pin) apart from `account` (what the run used), and the dashboard shows `pinned` under the run's account. Account aliases stay local apart from the issue's own `account:` line and the hand-back comment that names it.
 
 ### Target branches
 

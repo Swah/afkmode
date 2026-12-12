@@ -51,7 +51,7 @@ switch ($Command) {
         foreach ($r in $rows) {
             Out-Line ([ordered]@{ n = $r.n; state = $r.state; next = [Array]::IndexOf([int[]]$order, [int]$r.n) + 1
                     why_not = $(if ($why.ContainsKey([int]$r.n)) { $why[[int]$r.n] } else { @() }); admissible = (-not [string]$r.problem); priority = $r.priority; difficulty = $r.difficulty
-                    agent = $r.agent; unblocks = $r.unblocks; open_deps = $r.open_deps; held = $holds.ContainsKey([string]$r.n); repair = $r.repair; title = $r.title
+                    agent = $r.agent; account = $r.account; unblocks = $r.unblocks; open_deps = $r.open_deps; held = $holds.ContainsKey([string]$r.n); repair = $r.repair; title = $r.title
                     validation = (Get-QueueValidationTier -Body ([string]$r.Issue.body)); budget_min = (Get-QueueRunBudgetPolicy -Config $config -Difficulty $r.difficulty -OverrideMinutes $r.budget_minutes -OverrideReason $r.budget_reason).MaxMinutes
                     authoring_warnings = @($r.authoring_warnings) })
         }

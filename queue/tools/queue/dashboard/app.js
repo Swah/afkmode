@@ -124,7 +124,8 @@
           el('div', { class: 'small muted', text: r.run }),
           r.notes.map((n) => el('div', { class: 'note', text: `⚠ ${n}` }))),
         el('td', { class: 'small', text: what || '' }),
-        el('td', { class: 'small', text: [r.runtime, r.model, r.effort].filter(Boolean).join(' · ') || '—' }, el('div', { class: 'muted', text: r.account })),
+        el('td', { class: 'small', text: [r.runtime, r.model, r.effort].filter(Boolean).join(' · ') || '—' }, el('div', { class: 'muted', text: r.account }),
+          r.requestedAccount ? el('div', { class: 'muted', text: r.requestedAccount === r.account ? 'pinned by the issue' : `pinned: ${r.requestedAccount}` }) : null),
         el('td', { class: 'small num', text: when(r.started) }, el('div', { class: 'muted', text: elapsed })),
         el('td', { class: 'small num', text: r.lastActivity ? ago(r.lastActivity) : '—' }),
         el('td', { class: 'small', text: costText(r.cost) || '—' }));
