@@ -293,16 +293,6 @@ function Test-QueueEvidenceRendering {
     catch { return [pscustomobject]@{ Verified = $false; Reason = "GitHub rendering could not be checked: $($_.Exception.Message)" } }
 }
 
-function Initialize-QueueLabel {
-    <# Creates one registered queue label on GitHub if a watcher's repository lacks it (/init not rerun
-       since the label was added). Idempotent; offline it does nothing. #>
-    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Name)
-    if (Get-QueueFakeGitHubRoot) { return }
-    $label = @($script:QueueLabels | Where-Object { $_.Name -eq $Name }) | Select-Object -First 1
-    if ($null -eq $label) { throw "Unknown queue label $Name." }
-    Invoke-Checked gh @('label', 'create', $label.Name, '--repo', $Repository, '--color', $label.Color, '--description', $label.Description, '--force')
-}
-
 function Test-QueueIssueHasMarker {
     param($Issue, [Parameter(Mandatory)][string]$Marker)
     foreach ($c in @($Issue.comments)) { if ($null -ne $c -and ([string]$c.body).Contains($Marker)) { return $true } }

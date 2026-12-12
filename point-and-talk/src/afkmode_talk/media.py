@@ -123,3 +123,19 @@ def has_encoder(name: str) -> bool:
 def has_filter(name: str) -> bool:
     proc = run([tool("ffmpeg"), "-hide_banner", "-filters"], check=False)
     return re.search(rf"\b{re.escape(name)}\b", proc.stdout) is not None
+
+
+def input_queue_option(help_text: str) -> bool:
+    """True when `-thread_queue_size` is still an input (demuxer) option in this `ffmpeg -h full` text.
+
+    FFmpeg 7.x documents it as "queued packets from the demuxer"; FFmpeg 9.1 made it a muxer option and refuses it
+    in front of an input ("cannot be applied to input url"). When the help says nothing usable, keep the old
+    behaviour and pass it."""
+    m = re.search(r"^-thread_queue_size\s+(.+)$", help_text, re.MULTILINE)
+    return m is None or "demuxer" in m.group(1)
+
+
+@lru_cache(maxsize=None)
+def has_input_thread_queue_size() -> bool:
+    proc = run([tool("ffmpeg"), "-hide_banner", "-h", "full"], check=False)
+    return input_queue_option((proc.stdout or "") + (proc.stderr or ""))

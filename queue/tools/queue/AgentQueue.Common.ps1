@@ -110,6 +110,12 @@ function Write-QueueStep {
 function Invoke-Native {
     <# Runs a native command; returns ExitCode and merged Output. Never throws on a non-zero exit. #>
     param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @(), [string]$WorkingDirectory = '')
+    # Windows PowerShell 5.1 (and Legacy argument passing) does not escape a double quote inside an argument:
+    # gh received an issue title with quotes as loose words. Such a call is started with C runtime quoting instead.
+    $mode = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
+    if (($null -eq $mode -or [string]$mode -eq 'Legacy') -and @($Arguments | Where-Object { ([string]$_).Contains('"') }).Count -gt 0) {
+        return (Invoke-QueueQuotedNative -File $File -Arguments $Arguments -WorkingDirectory $WorkingDirectory)
+    }
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     if ($WorkingDirectory) { Push-Location $WorkingDirectory }
@@ -159,6 +165,30 @@ function Invoke-QueueBoundedNative {
         if (-not $process.HasExited) { try { $process.Kill() } catch { } }
         $process.Dispose()
     }
+}
+
+function Invoke-QueueQuotedNative {
+    <# Invoke-Native for arguments PowerShell 5.1 would pass wrongly: each one quoted by ConvertTo-NativeArgument.
+       Same result shape: ExitCode, and stdout then stderr merged and trimmed. #>
+    param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @(), [string]$WorkingDirectory = '')
+    $command = Get-Command $File -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $info = [Diagnostics.ProcessStartInfo]::new($command.Source, ((@($Arguments) | ForEach-Object { ConvertTo-NativeArgument ([string]$_) }) -join ' '))
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $info.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $info.WorkingDirectory = if ($WorkingDirectory) { $WorkingDirectory } else { (Get-Location -PSProvider FileSystem).ProviderPath }
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        $output = (($stdout.Result.TrimEnd(), $stderr.Result.TrimEnd()) | Where-Object { $_ }) -join "`n"
+        return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = (Protect-QueueGitHubText $output.Trim()) }
+    }
+    finally { $process.Dispose() }
 }
 
 # Where the settings come from (afkmode config).
@@ -701,7 +731,27 @@ function Set-QueueIssueLabels {
     $arguments = @('issue', 'edit', "$Number", '--repo', $Repository)
     if ($Add.Count -gt 0) { $arguments += @('--add-label', ($Add -join ',')) }
     if ($Remove.Count -gt 0) { $arguments += @('--remove-label', ($Remove -join ',')) }
-    if ($arguments.Count -gt 5) { Invoke-Checked gh $arguments }
+    if ($arguments.Count -le 5) { return }
+    try { Invoke-Checked gh $arguments }
+    catch {
+        # A repository set up without /init (or before a label was added to the engine) lacks one of the
+        # queue's own labels: create the ones gh names and edit again, rather than crash every task.
+        $missing = @([regex]::Matches($_.Exception.Message, "'([^']+)' not found") | ForEach-Object { $_.Groups[1].Value } |
+            Where-Object { $n = $_; @($script:QueueLabels | Where-Object { $_.Name -eq $n }).Count -gt 0 } | Select-Object -Unique)
+        if ($missing.Count -eq 0) { throw }
+        foreach ($name in $missing) { Initialize-QueueLabel -Repository $Repository -Name $name }
+        Invoke-Checked gh $arguments
+    }
+}
+
+function Initialize-QueueLabel {
+    <# Creates one registered queue label on GitHub if a watcher's repository lacks it (/init not rerun
+       since the label was added). Idempotent; offline it does nothing. #>
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Name)
+    if (Get-QueueFakeGitHubRoot) { return }
+    $label = @($script:QueueLabels | Where-Object { $_.Name -eq $Name }) | Select-Object -First 1
+    if ($null -eq $label) { throw "Unknown queue label $Name." }
+    Invoke-Checked gh @('label', 'create', $label.Name, '--repo', $Repository, '--color', $label.Color, '--description', $label.Description, '--force')
 }
 
 function Get-QueueTrustedLogins {
@@ -783,11 +833,14 @@ function New-QueueFindingIssue {
        cannot admit it: the owner triages it. #>
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Title, [Parameter(Mandatory)][string]$Body,
         [string[]]$Labels = @(), [int]$TimeoutSeconds = 0)
+    # A caller's `if (...) { @(...) } else { @() }` hands over $null, and under Windows PowerShell 5.1 StrictMode
+    # @($Labels).Count of a null [string[]] throws: normalise once.
+    $labelList = @($Labels | Where-Object { $_ })
     if (Get-QueueFakeGitHubRoot) {
         $number = Invoke-QueueStateLocked -Name (Join-Path (Get-QueueFakeGitHubRoot) 'next-number') -Action {
             $max = 0; foreach ($i in @(Get-QueueFakeIssues)) { if ([int]$i.number -gt $max) { $max = [int]$i.number } }
             $n = [Math]::Max(1000, $max + 1)
-            New-QueueFakeIssue -Number $n -Title $Title -Body $Body -Labels $Labels
+            New-QueueFakeIssue -Number $n -Title $Title -Body $Body -Labels $labelList
             $n
         }
         return "https://github.invalid/owner/repo/issues/$number"
@@ -796,7 +849,7 @@ function New-QueueFindingIssue {
     try {
         [IO.File]::WriteAllText($file, $Body, [Text.UTF8Encoding]::new($false))
         $arguments = @('issue', 'create', '--repo', $Repository, '--title', $Title, '--body-file', $file)
-        if (@($Labels).Count -gt 0) { $arguments += @('--label', (@($Labels) -join ',')) }
+        if ($labelList.Count -gt 0) { $arguments += @('--label', ($labelList -join ',')) }
         return (Invoke-Checked gh $arguments -Capture -TimeoutSeconds $TimeoutSeconds)
     }
     finally { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue }

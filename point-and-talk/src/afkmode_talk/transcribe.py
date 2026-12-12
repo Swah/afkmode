@@ -1,9 +1,11 @@
 """Local transcription with faster-whisper: word timestamps, VAD, CUDA with CPU fallback.
 
 All times in transcript.json / transcript.md are seconds on the recording's file timeline (what `afkmode talk frames`,
-ffmpeg -ss and media players use). The microphone track is extracted with `aresample=first_pts=0`, which pads
-any delay between the start of the file and the start of the audio with silence and fills capture gaps, so
-whisper's times need no further offset. faster-whisper's VAD maps its times back to the original audio, so
+ffmpeg -ss and media players use). The microphone track is extracted with `adelay`, which pads the delay between
+the start of the file and the start of the audio (the track's timeline offset) with silence once, so whisper's
+times need no further offset. Packets are not re-timed one by one: with Bluetooth microphones the wall-clock
+packet times jitter, and `aresample=async=1` read every late packet as a gap and filled it with silence, which
+chopped the speech. faster-whisper's VAD maps its times back to the original audio, so
 skipping silence never shifts timestamps.
 """
 
@@ -76,9 +78,11 @@ def fmt_time(seconds: float) -> str:
     return (f"{int(h)}:{int(m):02d}:{s:04.1f}" if h >= 1 else f"{int(m):02d}:{s:04.1f}")
 
 
-def extract_mic(recording: Path, track: int, out: Path) -> None:
+def extract_mic(recording: Path, track: int, out: Path, offset_s: float = 0.0) -> None:
+    """Mono 16 kHz WAV of one audio track, shifted once by its timeline offset so times match the file timeline."""
+    delay_ms = max(0, round(offset_s * 1000))
     media.run([media.tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", "-i", str(recording),
-               "-map", f"0:a:{track}", "-af", "aresample=async=1:min_hard_comp=0.1:first_pts=0",
+               "-map", f"0:a:{track}", "-af", f"adelay=delays={delay_ms}:all=1",
                "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(out)])
 
 
@@ -139,7 +143,7 @@ def _process(session: Path, cfg: dict, force: bool, track: int | None, overrides
         wav = work / "mic-16k.wav"
         t_start = time.time()
         echo("Extracting the microphone track...")
-        extract_mic(recording, track, wav)
+        extract_mic(recording, track, wav, tl["audio"][track].get("offset") or 0.0)
 
         level = mic_level(wav)
         warnings = []

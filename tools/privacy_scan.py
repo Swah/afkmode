@@ -84,20 +84,16 @@ def is_noreply(email: str) -> bool:
     return e.endswith("@users.noreply.github.com") or e in ("noreply@anthropic.com", "noreply@github.com")
 
 
-KNOWN_BOTS = ("github-actions[bot]", "dependabot[bot]", "claude", "github")
-
-
-def name_allowed(name: str, logins: set[str]) -> bool:
-    n = name.strip().casefold()
-    return n in logins or n in KNOWN_BOTS
+def is_reserved(domain: str) -> bool:
+    """The reserved .invalid domain (RFC 2606) can never be a real person's address (a tool's identity)."""
+    d = domain.lower()
+    return d.endswith(".invalid") or d == "invalid"
 
 
 def email_allowed(email: str, domain: str) -> bool:
+    if is_noreply(email) or is_reserved(domain):
+        return True
     d = domain.lower()
-    if is_noreply(email):
-        return True
-    if d.endswith(".invalid") or d == "invalid":
-        return True
     return any(d == a or d.endswith("." + a) for a in ALLOWED_EMAIL_DOMAINS)
 
 
@@ -234,21 +230,19 @@ def range_args(rng: str) -> list[str]:
     return toks
 
 
-def check_identity(label: str, role: str, name: str, email: str, denylist, logins: set[str]) -> list[Finding]:
+def check_identity(label: str, role: str, name: str, email: str, denylist) -> list[Finding]:
+    """A commit identity's email must be a noreply or a reserved (.invalid) address; its name is checked against
+    the private denylist (put your real name there)."""
     out: list[Finding] = []
     name, email = name.strip(), email.strip()
-    if email and not is_noreply(email):
+    if email and not (is_noreply(email) or is_reserved(email.rsplit("@", 1)[-1])):
         out.append(Finding(label, 0, "commit-%s-email" % role, redact_heavy(email)))
-    if name:
-        if logins and not name_allowed(name, logins):
-            out.append(Finding(label, 0, "commit-%s-name" % role, redact_heavy(name)))
-        elif any(rx.search(name) for _, rx in denylist):
-            out.append(Finding(label, 0, "commit-%s-name-denylist" % role, redact_heavy(name)))
+    if name and any(rx.search(name) for _, rx in denylist):
+        out.append(Finding(label, 0, "commit-%s-name-denylist" % role, redact_heavy(name)))
     return out
 
 
-def scan_commits(root: Path, rng: str, denylist, logins: set[str] | None = None) -> list[Finding]:
-    logins = logins or set()
+def scan_commits(root: Path, rng: str, denylist) -> list[Finding]:
     args = range_args(rng)
     fmt = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e"
     raw = git("log", fmt, *args, "--", cwd=str(root)).decode("utf-8", errors="replace")
@@ -259,14 +253,14 @@ def scan_commits(root: Path, rng: str, denylist, logins: set[str] | None = None)
             continue
         sha, an, ae, cn, ce, body = (rec.split("\x1f", 5) + [""] * 6)[:6]
         label = "commit:" + sha.strip()[:7]
-        out.extend(check_identity(label, "author", an, ae, denylist, logins))
-        out.extend(check_identity(label, "committer", cn, ce, denylist, logins))
+        out.extend(check_identity(label, "author", an, ae, denylist))
+        out.extend(check_identity(label, "committer", cn, ce, denylist))
         out.extend(scan_text(label, body, denylist))
-    out.extend(scan_tags(root, args, denylist, logins))
+    out.extend(scan_tags(root, args, denylist))
     return out
 
 
-def scan_tags(root: Path, args: list[str], denylist, logins: set[str]) -> list[Finding]:
+def scan_tags(root: Path, args: list[str], denylist) -> list[Finding]:
     in_range = set(git("rev-list", *args, "--", cwd=str(root)).decode().split())
     if not in_range:
         return []
@@ -282,7 +276,7 @@ def scan_tags(root: Path, args: list[str], denylist, logins: set[str]) -> list[F
             continue
         label = "tag:%s" % target.strip()[:7]
         temail = temail.strip().strip("<>")
-        out.extend(check_identity(label, "tagger", tname, temail, denylist, logins))
+        out.extend(check_identity(label, "tagger", tname, temail, denylist))
         out.extend(scan_text(label, body, denylist))
     return out
 
@@ -402,14 +396,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--staged", action="store_true", help="scan staged file contents")
     ap.add_argument("--commits", metavar="RANGE", help="check commit emails, names, messages and tags in a git range (e.g. A..B or 'SHA --not --remotes')")
     ap.add_argument("--message-file", metavar="FILE", help="scan a commit message file (for the commit-msg hook)")
-    ap.add_argument("--require-login", metavar="NAME[,NAME]", help="with --commits: author/committer/tagger names must be one of these logins, a known bot or Claude")
     ap.add_argument("--denylist", metavar="FILE", help="file with one denylist term per line")
     ap.add_argument("--profile-denylist", action="store_true", help="read privacy.denylist from the user profile")
     args = ap.parse_args(argv)
 
     if not (args.paths or args.all or args.staged or args.commits or args.message_file):
         ap.error("nothing to scan: give paths, --all, --staged, --commits or --message-file")
-    logins = {x.strip().casefold() for x in (args.require_login or "").split(",") if x.strip()}
 
     terms: list[str] = []
     if args.denylist:
@@ -438,7 +430,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.staged:
             findings += scan_staged(root, denylist, stats)
         if args.commits:
-            findings += scan_commits(root, args.commits, denylist, logins)
+            findings += scan_commits(root, args.commits, denylist)
     except RuntimeError as e:
         print("error: %s" % e, file=sys.stderr)  # messages are generic by construction
         return 2
