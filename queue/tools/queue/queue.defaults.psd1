@@ -83,6 +83,11 @@
     # Host gate runs at once on this machine, across all slots, whatever Parallel is (four parallel
     # suites once took 45 minutes each).
     GateConcurrency = 2
+    # The read-only local dashboard (README.md, "Dashboard"): every project's runs and complete logs at
+    # http://127.0.0.1:<Port>/. AutoStart: a parallel watcher starts it hidden when it is not running; only
+    # START_AGENT_QUEUE.cmd /dashboard opens a browser. TraceTabs: the older per-slot terminal tabs
+    # (Watch-QueueTrace.ps1 -All -Follow), off because each new Windows Terminal tab takes the foreground.
+    Dashboard = @{ Port = 8765; AutoStart = $true; TraceTabs = $false }
     # Worktree retention (README.md, "Worktree lifecycle and review evidence"). A published success
     # removes its worktree; a blocked, failed or owner-stopped run, or one whose worker asked
     # (preserve_worktree, owner_review), keeps it this many days (0 = remove at once). An experiment
