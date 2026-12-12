@@ -21,6 +21,8 @@ TONES = {
     "busy": [(392, 40), (392, 40)],      # press ignored: a start or stop is still in progress
     "start": [(880, 120), (1175, 160)],  # recording is live: speak now
     "stop": [(660, 100), (440, 140)],
+    "pause": [(587, 90), (392, 140)],    # paused: nothing is recorded until resumed
+    "resume": [(392, 90), (587, 140)],
     "done": [(523, 90), (659, 90), (784, 140)],
     "error": [(220, 400)],
 }

@@ -37,6 +37,8 @@ Every command prints JSON with the path of each image and the `actual` timestamp
 
 **Cursor log.** Sessions recorded with the cursor log have a `mouse.csv`, and `session.json` → `recording.mouse` describes it (origin, monitors, any `warning`). `afkmode talk mouse` already converts the log to the recording's timeline, and to video pixels or, with `--crop`, crop pixels. Older and imported sessions have no log. The pointer is still drawn in their video (`draw_mouse`), so read its position from the frames instead. If `recording.mouse.warning` says the origin may be wrong, check one logged position against the pointer drawn in a frame before relying on the rest.
 
+**Paused recordings.** If `session.json` → `recording.pauses` is not empty, the narrator paused the recording: the paused time is not in the file, so the video, audio and cursor jump at each join (`recording.active_intervals`, `offset_s`). A jump there is not a glitch in the application.
+
 **Game events and artifacts.** If the project reports events, the session has `events.jsonl`: one JSON object per line, filtered to the recording, each with `offset_s` (seconds since the recording started) and, when known, `video_s` (the same moment on the transcript's timeline, so it pastes into `frames` and `sheet`). `session.json` → `events` describes it. `session.json` → `extra` holds metadata the project's plugin added at the start (build, scene, seed...), and `artifacts/` holds files it collected at the end (logs, saves). Use them to explain what the recording shows, and to reproduce it. They are facts about the application, not about what the narrator meant.
 
 ## 1. Load the session

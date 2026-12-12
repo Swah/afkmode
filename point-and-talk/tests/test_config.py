@@ -88,6 +88,10 @@ def test_hotkeys_default_general_and_per_project(profile):
     assert hotkeys.bindings(cfg) == [("Ctrl+Alt+Shift+R", None), ("Ctrl+Alt+Shift+G", "General"),
                                      ("Ctrl+Alt+Shift+M", "my-game"), ("ctrl+alt+shift+o", "other-app")]
     assert hotkeys.bindings(cfg, "Ctrl+Alt+F9")[0] == ("Ctrl+Alt+F9", None)
+    assert hotkeys.pause_binding(cfg, hotkeys.bindings(cfg)) == ("Ctrl+Shift+Alt+S", None)
+    cfg["pause_hotkey"] = "shift+ctrl+alt+m"            # a recording key keeps its key; the clash is reported
+    key, problem = hotkeys.pause_binding(cfg, hotkeys.bindings(cfg))
+    assert key is None and "my-game" in problem
 
 
 def test_hotkey_without_general_has_no_general_binding():

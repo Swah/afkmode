@@ -31,6 +31,8 @@ talk:
   general_hotkey: null
   # One hotkey per project: {<project name in the registry>: "Ctrl+Alt+Shift+X"}.
   hotkeys: {}
+  # Pauses the running recording (any project) and resumes it; nothing is captured while paused. null = none.
+  pause_hotkey: Ctrl+Shift+Alt+S
   auto_process: true          # transcribe as soon as a recording stops
   sounds: true                # tick on hotkey press; beeps when live, stopped, done and on error
   # When a hotkey recording's transcript is ready, open an interactive agent review of it in a new console.

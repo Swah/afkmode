@@ -113,3 +113,21 @@ def hotkey_bindings(cfg: dict, main_hotkey: str | None = None) -> list[tuple[str
     for project, key in (cfg.get("hotkeys") or {}).items():
         add(str(key), str(project))
     return out
+
+
+def pause_binding(cfg: dict, recording: list[tuple[str, str | None]]) -> tuple[str | None, str | None]:
+    """(pause hotkey, problem). The recording hotkeys keep their keys: a pause hotkey that is unreadable or equal
+    to one of them is not bound, and the problem says why, instead of one silently replacing the other."""
+    from .hotkeys import parse_hotkey
+    key = cfg.get("pause_hotkey")
+    if not key:
+        return None, None
+    try:
+        combo = parse_hotkey(key)
+    except ValueError as exc:
+        return None, f"pause_hotkey is not used: {exc}"
+    for other, project in recording:
+        if parse_hotkey(other) == combo:
+            owner = f"project {project}" if project else "the main recording hotkey"
+            return None, f"pause_hotkey {key} is not used: it is the same key as {other} ({owner})"
+    return str(key), None

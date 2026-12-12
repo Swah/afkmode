@@ -9,7 +9,8 @@ configuration and returns an object (or a dict) that provides any of these hooks
 - ``session_end(context) -> list of paths``: files (logs, saves) to copy into the session folder.
 
 ``context`` is a dict: ``session_id``, ``session_dir``, ``project`` (name or None), ``project_root`` (or None),
-``config`` (the talk settings), ``started_at_unix`` and, for the end hooks, ``ended_at_unix``.
+``config`` (the talk settings), ``started_at_unix`` and, for the end hooks, ``ended_at_unix`` and
+``active_intervals_unix`` (the ``[start, end]`` wall-clock spans actually recorded; a pause leaves a gap between two).
 
 A failing plugin never fails a recording: the error is stored in ``session.json`` under ``plugin_errors``.
 """
@@ -150,14 +151,17 @@ def read_event_lines(path: Path) -> tuple[list[dict], int]:
     return events, skipped
 
 
-def align_events(events: Iterable[dict], start_unix: float, end_unix: float, file_start: float | None = None
-                 ) -> tuple[list[dict], int]:
+def align_events(events: Iterable[dict], start_unix: float, end_unix: float, file_start: float | None = None,
+                 active_intervals: list[dict] | None = None) -> tuple[list[dict], int]:
     """Keep the events inside [start_unix, end_unix] and add their position in the recording.
 
     ``offset_s`` is seconds since the recording started (the ffmpeg clock zero). ``video_s`` is the same moment on
     the video file's timeline (what transcript times and ``afkmode talk frames`` use): ``offset_s - file_start``,
-    added only when the file start is known. Returns (aligned events sorted by time, number dropped for lacking a
-    usable timestamp). Events outside the window are filtered out silently."""
+    added only when the file start is known. With ``active_intervals`` (``recording.active_intervals``, see
+    segments.py) only events inside an interval are kept, and ``offset_s`` is on the recording clock, so paused time
+    is skipped. Returns (aligned events sorted by time, number dropped for lacking a usable timestamp). Events
+    outside the window or in a pause are filtered out silently."""
+    from .segments import clock_at
     kept: list[tuple[float, dict]] = []
     untimed = 0
     for event in events:
@@ -165,11 +169,15 @@ def align_events(events: Iterable[dict], start_unix: float, end_unix: float, fil
         if t is None:
             untimed += 1
             continue
-        if start_unix <= t <= end_unix:
+        if active_intervals:
+            offset = clock_at(active_intervals, t)
+        else:
+            offset = t - start_unix if start_unix <= t <= end_unix else None
+        if offset is not None:
             out = dict(event)
-            out["offset_s"] = round(t - start_unix, 3)
+            out["offset_s"] = round(offset, 3)
             if file_start is not None:
-                out["video_s"] = round(t - start_unix - file_start, 3)
+                out["video_s"] = round(offset - file_start, 3)
             kept.append((t, out))
     kept.sort(key=lambda pair: pair[0])
     return [e for _, e in kept], untimed
@@ -190,8 +198,8 @@ def events_file_path(cfg: dict, project_root: Path | None) -> Path | None:
     return path
 
 
-def collect_session_events(session: Path, cfg: dict, ext: Extensions, context: dict, file_start: float | None
-                           ) -> dict | None:
+def collect_session_events(session: Path, cfg: dict, ext: Extensions, context: dict, file_start: float | None,
+                           active_intervals: list[dict] | None = None) -> dict | None:
     """Write ``events.jsonl`` for the session from plugins and the configured file. Returns the summary stored in
     ``session.json`` (or None when no source is configured)."""
     start, end = context.get("started_at_unix"), context.get("ended_at_unix")
@@ -216,12 +224,13 @@ def collect_session_events(session: Path, cfg: dict, ext: Extensions, context: d
     if start is None or end is None:
         ext.errors.append("events not collected: the recording window is unknown")
         return None
-    aligned, untimed = align_events(events, start, end, file_start)
+    aligned, untimed = align_events(events, start, end, file_start, active_intervals)
     lines = "".join(json.dumps(e, ensure_ascii=False, default=str) + "\n" for e in aligned)
     (session / EVENTS_FILE).write_text(lines, encoding="utf-8")
     return {"file": EVENTS_FILE, "count": len(aligned), "sources": sources, "unreadable_lines": skipped,
             "without_timestamp": untimed, "window_unix": [round(start, 3), round(end, 3)],
-            "offset_s": "seconds since the recording started", "video_s": "seconds on the video file's timeline"}
+            "offset_s": "seconds since the recording started, paused time excluded",
+            "video_s": "seconds on the video file's timeline"}
 
 
 def copy_artifacts(session: Path, paths: Iterable[Path]) -> list[str]:
@@ -241,10 +250,11 @@ def copy_artifacts(session: Path, paths: Iterable[Path]) -> list[str]:
     return stored
 
 
-def finish_session(session: Path, cfg: dict, ext: Extensions, context: dict, file_start: float | None) -> dict:
+def finish_session(session: Path, cfg: dict, ext: Extensions, context: dict, file_start: float | None,
+                   active_intervals: list[dict] | None = None) -> dict:
     """The end-of-recording hooks. Stores the results in ``session.json`` and returns what was added."""
     added: dict = {}
-    events = collect_session_events(session, cfg, ext, context, file_start)
+    events = collect_session_events(session, cfg, ext, context, file_start, active_intervals)
     if events:
         added["events"] = events
     stored = copy_artifacts(session, ext.session_end(context))
