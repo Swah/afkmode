@@ -232,6 +232,9 @@ if ($Part -eq 'fast') {
             $workerGuard = Invoke-TestNative -File (Get-Command node).Source -Arguments @((Join-Path $PSScriptRoot 'tests\Test-WorkerGuard.js')) -Seconds 30
             Assert-That ($workerGuard.ExitCode -eq 0) 'node tests\Test-WorkerGuard.js passes: denied paths and a refuse-every-engine project, look-alikes allowed, a hook without its list fails closed'
             if ($workerGuard.ExitCode -ne 0) { Write-Host $workerGuard.Output }
+            $dashboardTest = Invoke-TestNative -File (Get-Command node).Source -Arguments @((Join-Path $PSScriptRoot 'tests\Test-QueueDashboard.js')) -Seconds 30
+            Assert-That ($dashboardTest.ExitCode -eq 0) 'node tests\Test-QueueDashboard.js passes: runs keyed by project and run, every attempt and its whole log readable across partial writes, stale records marked, loopback-only and read-only with no foreign host, cross-origin caller or path outside a run'
+            if ($dashboardTest.ExitCode -ne 0) { Write-Host $dashboardTest.Output }
         }
 
         Write-Host 'Who may be claimed'
@@ -1778,6 +1781,9 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\tests\fixtures\base') -Destination $fixtureProject -Recurse
     $env:AFKMODE_CONFIG_DIR = Join-Path $scratchDir 'afkmode-config'
     $env:AFKMODE_PROFILE = Join-Path $scratchDir 'no-profile.yml'
+    # Share gate and map-proof slots within this fixture only. Concurrent offline suites
+    # otherwise spend their deadlines waiting on each other's stub recorders.
+    $env:AGENT_QUEUE_GATE_NAMESPACE = "AgentQueueFixture-$owner"
     # Parts stand in for the project at the engine folder (what the offline checks use when no project root is
     # set); a launcher's settings file for that root hands them the fixture's settings.
     $null = Get-QueueResolvedSection -ProjectRoot $fixtureProject -Refresh

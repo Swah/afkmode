@@ -290,7 +290,7 @@ function Test-QueueSettings {
         throw "queue.Repair.EngineIssueDetail must be 'structured' (the default) or 'full', not '$($Section['Repair']['EngineIssueDetail'])'."
     }
     $defaults = Import-PowerShellDataFile -LiteralPath (Join-Path $script:QueueConfigDir 'queue.defaults.psd1')
-    foreach ($name in 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {
+    foreach ($name in 'Dashboard', 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {
         if ($Section.ContainsKey($name) -and $Section[$name] -is [hashtable] -and $defaults[$name] -is [hashtable]) {
             foreach ($key in @($Section[$name].Keys)) {
                 if (-not $defaults[$name].ContainsKey($key)) { Write-Warning "Unknown queue setting $name.$key (the engine ignores it; check the spelling against queue.defaults.psd1)." }
@@ -338,6 +338,25 @@ function Get-QueueDefaultSharedState {
     $base = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
     if ([string]::IsNullOrWhiteSpace($base)) { $base = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'AppData\Local' }
     return (Join-Path $base 'AgentQueue')
+}
+
+function Get-QueueDashboardSettings {
+    <# queue.Dashboard over its defaults (queue.defaults.psd1): Port 8765, AutoStart true, TraceTabs false. #>
+    param([AllowNull()]$Section = $null)
+    $settings = @{ Port = 8765; AutoStart = $true; TraceTabs = $false }
+    if ($Section -is [System.Collections.IDictionary] -and $Section.Contains('Dashboard') -and $Section['Dashboard'] -is [System.Collections.IDictionary]) {
+        foreach ($key in @($settings.Keys)) {
+            if ($Section['Dashboard'].Contains($key) -and $null -ne $Section['Dashboard'][$key]) { $settings[$key] = $Section['Dashboard'][$key] }
+        }
+    }
+    # A bad dashboard setting must never prevent a watcher from starting or enable focus-stealing tabs.
+    $port = 0
+    if (-not [int]::TryParse([string]$settings.Port, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+        Write-Warning 'Invalid Dashboard.Port. Automatic dashboard startup is disabled.'
+        $settings.AutoStart = $false
+        $port = 8765
+    }
+    return @{ Port = $port; AutoStart = ([string]$settings.AutoStart -eq 'true'); TraceTabs = ([string]$settings.TraceTabs -eq 'true') }
 }
 
 function Invoke-QueueSettingsGit {
