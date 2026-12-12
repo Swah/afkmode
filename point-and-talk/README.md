@@ -178,7 +178,7 @@ talk:
     mic_device: null                      # `afkmode talk devices` lists the names; null = first microphone
     system_device: null                   # optional loopback device, recorded as audio track 2
   capture:
-    monitor: 0                            # or window_title: "My Game" (GDI capture), region: [x, y, w, h]
+    monitor: 0                            # or "cursor" (the screen the pointer is on); window_title: "My Game" (GDI capture), region: [x, y, w, h]
     fps: 30
     log_mouse: true                       # cursor position and clicks to mouse.csv
     encoder: auto                         # auto = h264_nvenc when available, else libx264
