@@ -5,7 +5,7 @@ talk:
   default_project: null
   capture:
     backend: ddagrab          # ddagrab (Desktop Duplication, GPU) or gdigrab (GDI, CPU; supports window titles)
-    monitor: 0                # ddagrab output index
+    monitor: 0                # ddagrab output index, or "cursor": the screen the pointer is on when recording starts
     window_title: null        # gdigrab only: capture one window by title
     region: null              # [x, y, width, height] relative to the monitor (ddagrab) or desktop (gdigrab)
     fps: 30

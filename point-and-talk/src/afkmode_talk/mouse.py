@@ -127,7 +127,13 @@ def capture_geometry(settings: dict) -> dict:
     if settings.get("backend") == "ddagrab":
         idx = int(settings.get("monitor") or 0)
         ordered = [m for m in mons if m["primary"]] + [m for m in mons if not m["primary"]]
-        if idx == 0 and ordered and ordered[0]["primary"]:
+        if settings.get("monitor_rect"):
+            rect = list(settings["monitor_rect"])
+            mon = {"device": settings.get("monitor_device"), "rect": rect}
+            source = f"ddagrab output_idx={idx}: DXGI output desktop coordinates"
+            if settings.get("monitor_source"):
+                source += f" ({settings['monitor_source']})"
+        elif idx == 0 and ordered and ordered[0]["primary"]:
             mon, source = ordered[0], ("ddagrab output_idx=0 taken as the primary monitor (assumes DXGI output 0 "
                                        "is the primary display)")
         elif 0 <= idx < len(ordered):
