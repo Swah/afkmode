@@ -97,6 +97,17 @@ def test_input_queue_option_follows_ffmpeg_help():
     assert media.input_queue_option("") is True  # unknown help: keep the old behaviour
 
 
+def test_overlay_mic_line(tmp_path):
+    from afkmode_talk.platform import windows_overlay as ov
+    assert ov.mic_text("Headset (Peanut AirPod - Find My)") == "Mic: Headset (Peanut AirPod - Find My)"
+    long = ov.mic_text("x" * 80)
+    assert long.startswith("Mic: ") and long.endswith("…") and len(long) == len("Mic: ") + ov.MIC_CHARS
+    assert ov.mic_text(None) == "Mic: first microphone"
+    assert ov.recorded_mic(tmp_path) is None
+    sessions.write_json(tmp_path / "session.json", {"recording": {"settings": {"mic_device": "Microphone (USB Camera)"}}})
+    assert ov.recorded_mic(tmp_path) == "Microphone (USB Camera)"
+
+
 def test_missing_dependency_is_explained():
     with pytest.raises(media.MissingDependency) as ctx:
         media.tool("ffmpeg-that-does-not-exist")

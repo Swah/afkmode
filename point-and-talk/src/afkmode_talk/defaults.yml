@@ -5,7 +5,7 @@ talk:
   default_project: null
   capture:
     backend: ddagrab          # ddagrab (Desktop Duplication, GPU) or gdigrab (GDI, CPU; supports window titles)
-    monitor: 0                # ddagrab output index
+    monitor: 0                # ddagrab output index, or "cursor": the screen the pointer is on when recording starts
     window_title: null        # gdigrab only: capture one window by title
     region: null              # [x, y, width, height] relative to the monitor (ddagrab) or desktop (gdigrab)
     fps: 30
@@ -50,3 +50,4 @@ talk:
   open_folder: true           # open File Explorer on the session (transcript.md selected) when it is ready
   overlay: true               # small on-screen status badge, excluded from the recording
   overlay_position: top-right # top-right, top-left, bottom-right or bottom-left
+  overlay_mic: true           # while recording, show the microphone being recorded under the badge

@@ -61,6 +61,110 @@ class WindowsNotifier(Notifier):
 
 # --- capture ---------------------------------------------------------------------------------------------
 
+def dxgi_outputs(adapter_index: int = 0) -> list[dict]:
+    """The outputs of one DXGI adapter, in the order ddagrab's output_idx counts them.
+
+    ddagrab without a hardware device opens the default adapter (0) and takes output number output_idx from it.
+    Each entry: index, device name and desktop rect [x, y, w, h] in physical pixels. Empty if DXGI is unavailable.
+    """
+    import ctypes
+    import uuid
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", ctypes.c_uint32), ("Data2", ctypes.c_uint16), ("Data3", ctypes.c_uint16),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    class DXGI_OUTPUT_DESC(ctypes.Structure):
+        _fields_ = [("DeviceName", wintypes.WCHAR * 32), ("DesktopCoordinates", wintypes.RECT),
+                    ("AttachedToDesktop", wintypes.BOOL), ("Rotation", ctypes.c_uint), ("Monitor", wintypes.HMONITOR)]
+
+    def method(obj, index, *argtypes):
+        vtbl = ctypes.cast(obj, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        return ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, *argtypes)(vtbl[index])
+
+    def release(obj):
+        method(obj, 2)(obj)
+
+    iid = GUID()
+    ctypes.memmove(ctypes.byref(iid), uuid.UUID("7b7166ec-21c7-44ae-b21a-c9ae321ae369").bytes_le, 16)  # IDXGIFactory
+    factory, adapter = ctypes.c_void_p(), ctypes.c_void_p()
+    found: list[dict] = []
+    try:
+        if ctypes.windll.dxgi.CreateDXGIFactory(ctypes.byref(iid), ctypes.byref(factory)) != 0:
+            return found
+    except (OSError, AttributeError):
+        return found
+    try:
+        # IDXGIFactory::EnumAdapters and IDXGIAdapter::EnumOutputs are vtable slot 7; IDXGIOutput::GetDesc too.
+        if method(factory, 7, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(factory, adapter_index,
+                                                                              ctypes.byref(adapter)) != 0:
+            return found
+        try:
+            i = 0
+            while True:
+                output = ctypes.c_void_p()
+                if method(adapter, 7, ctypes.c_uint, ctypes.POINTER(ctypes.c_void_p))(adapter, i,
+                                                                                    ctypes.byref(output)) != 0:
+                    break
+                try:
+                    desc = DXGI_OUTPUT_DESC()
+                    hr = method(output, 7, ctypes.POINTER(DXGI_OUTPUT_DESC))(output, ctypes.byref(desc))
+                    if hr == 0 and desc.AttachedToDesktop:
+                        r = desc.DesktopCoordinates
+                        found.append({"index": i, "device": desc.DeviceName,
+                                      "rect": [r.left, r.top, r.right - r.left, r.bottom - r.top]})
+                finally:
+                    release(output)
+                i += 1
+        finally:
+            release(adapter)
+    finally:
+        release(factory)
+    return found
+
+
+def cursor_position() -> tuple[int, int] | None:
+    import ctypes
+    from ctypes import wintypes
+    pt = wintypes.POINT()
+    return (pt.x, pt.y) if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)) else None
+
+
+def output_at(outputs: list[dict], point: tuple[int, int] | None) -> dict | None:
+    """The output whose desktop rect contains the point, if any."""
+    if point is None:
+        return None
+    x, y = point
+    for o in outputs:
+        ox, oy, w, h = o["rect"]
+        if ox <= x < ox + w and oy <= y < oy + h:
+            return o
+    return None
+
+
+def resolve_monitor(setting) -> tuple[int, dict | None, str]:
+    """ddagrab output index for capture.monitor: a number, or "cursor" for the screen the pointer is on.
+
+    Returns the index, the DXGI output it names (None when DXGI cannot tell), and how it was chosen."""
+    outputs: list[dict] = []
+    try:
+        outputs = dxgi_outputs()
+    except Exception:
+        outputs = []
+    if str(setting).strip().lower() == "cursor":
+        from .. import mouse
+        mouse.make_process_dpi_aware()  # physical pixels, like the DXGI rects
+        point = cursor_position()
+        found = output_at(outputs, point)
+        if found:
+            return found["index"], found, f"cursor at {list(point)} on DXGI output {found['index']}"
+        return 0, next((o for o in outputs if o["index"] == 0), None), (
+            f"cursor at {list(point) if point else 'unknown'} on no DXGI output; output 0 used")
+    idx = int(setting or 0)
+    return idx, next((o for o in outputs if o["index"] == idx), None), f"capture.monitor {idx}"
+
+
 def _wallclock_input(fmt: str, spec: str, extra: list[str] | None = None) -> list[str]:
     # FFmpeg 9.1 refuses -thread_queue_size in front of an input; pass it only where it is still a demuxer option.
     queue = ["-thread_queue_size", "1024"] if media.has_input_thread_queue_size() else []
@@ -79,8 +183,13 @@ class WindowsCapture(Capture):
             backend = "gdigrab"
         args = [media.tool("ffmpeg"), "-hide_banner", "-nostats", "-loglevel", "info", "-y"]
 
+        monitor, output, monitor_source = cap.get("monitor"), None, None
         if backend == "ddagrab":
-            spec = (f"ddagrab=output_idx={int(cap.get('monitor') or 0)}:framerate={fps}:"
+            monitor, output, monitor_source = resolve_monitor(cap.get("monitor"))
+        elif str(cap.get("monitor")).strip().lower() == "cursor":
+            monitor = 0  # gdigrab records the whole desktop (or a window or region); the pointer's screen is in it
+        if backend == "ddagrab":
+            spec = (f"ddagrab=output_idx={monitor}:framerate={fps}:"
                     f"draw_mouse={int(bool(cap.get('draw_mouse', True)))}")
             if region:
                 x, y, w, h = region
@@ -122,11 +231,18 @@ class WindowsCapture(Capture):
         if system:
             args += ["-metadata:s:a:1", "title=system"]
         args += [str(out)]
-        settings = {"backend": backend, "monitor": cap.get("monitor"), "window_title": cap.get("window_title"),
+        settings = {"backend": backend, "monitor": monitor, "window_title": cap.get("window_title"),
                     "region": region, "fps": fps, "draw_mouse": bool(cap.get("draw_mouse", True)),
                     "encoder": encoder, "quality": int(q), "mic_device": mic, "mic_track": 0,
                     "system_device": system, "system_track": 1 if system else None, "container": "mkv",
                     "clock": "wallclock, -copyts", "ffmpeg_t0_unix": round(t0, 3)}
+        if monitor_source:
+            settings["monitor_source"] = monitor_source
+        if str(cap.get("monitor")).strip().lower() == "cursor":
+            settings["monitor_setting"] = "cursor"
+        if output:
+            settings["monitor_rect"] = output["rect"]
+            settings["monitor_device"] = output["device"]
         return args, settings
 
     def list_devices(self) -> dict[str, list[str]]:
