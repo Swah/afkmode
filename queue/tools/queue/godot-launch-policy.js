@@ -1,39 +1,289 @@
 'use strict';
 
 // Agent pre-launch policy; host gates validate structured arguments separately.
-// This guards known accidental launches, not arbitrary generated code.
+// It judges the program each shell statement runs, never text that merely mentions Godot or a
+// launcher: search patterns, heredoc and here-string data, comments, file names and the arguments of
+// other programs pass. Nested shell code is followed (bash -c, pwsh -Command/-EncodedCommand/-File,
+// cmd /c, Invoke-Expression, Start-Process, $(...), a heredoc fed to a shell), and so is inline
+// Python/Node code that starts a process named godot. This guards known accidental launches, not
+// arbitrary generated code or scripts on disk.
 // The project may name its own launcher (Project.LaunchGuidance, passed in AGENT_QUEUE_LAUNCH_GUIDANCE).
 const GUIDANCE = (process.env.AGENT_QUEUE_LAUNCH_GUIDANCE || '').trim()
   || 'Run the engine with --headless --audio-driver Dummy for unattended checks.';
 const REASON = 'Queued Godot launches require --headless before --, with no display-driver override. ' + GUIDANCE;
+const REFUSED_REASON = 'The project refuses this command in queued tasks (Project.RefusedCommands). ' + GUIDANCE;
 
-function unsafeLaunch(command) {
-  // Split shell statements: a safe invocation must not bless a later unsafe one.
-  // Quoted regex alternation/file text is not a shell pipeline.
-  const statements = [];
-  let start = 0, quote = '';
-  for (let i = 0; i < command.length; i++) {
-    const char = command[i];
-    if (char === '`' || (char === '\\' && quote === '"')) { i++; continue; }
-    if (quote) { if (char === quote) quote = ''; continue; }
-    if (char === '"' || char === "'") { quote = char; continue; }
-    if (/[;\r\n|&]/.test(char)) { statements.push(command.slice(start, i)); start = i + 1; }
+const GODOT = /^godot\d*(?:_v[^/\\]*)?(?:\.(?:exe|ps1|cmd|bat|sh|x86_64))?$/i;
+const SHELLS = /^(?:bash|sh|zsh|dash|ksh)$/;
+const POWERSHELLS = /^(?:pwsh|powershell)$/;
+const INTERPRETERS = /^(?:python[\d.]*|pythonw|py|node)$/;
+// Words that run the next word: prefixes, control keywords, the cmd/PowerShell dot-source and call.
+const PREFIXES = /^(?:\.|call|exec|nohup|time|command|builtin|sudo|env|nice|timeout|xargs|if|then|else|elif|do|while|until|!)$/;
+const PROCESS_API = /\b(?:subprocess|Popen|os\.(?:system|popen|spawn\w*|exec\w*)|child_process|spawn(?:Sync)?|exec(?:File)?(?:Sync)?)\b/;
+
+const leafOf = word => String(word).replace(/[)}\];,]+$/, '').split(/[\\/]/).pop();
+const programOf = word => leafOf(word).toLowerCase().replace(/\.exe$/, '');
+const quoteArg = arg => (/[\s'"]/.test(arg) || arg === '' ? `"${arg.replace(/"/g, '\\"')}"` : arg);
+const joinArgs = args => args.map(quoteArg).join(' ');
+// One argument is itself the code (cmd /c "a b"); several are re-joined as a command line.
+const joinCode = args => (args.length === 1 ? args[0] : joinArgs(args));
+
+// Index of the ')' closing the '(' at `open`, skipping quoted text.
+function closeParen(text, open) {
+  let depth = 0, quote = '';
+  for (let i = open; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return i;
   }
-  statements.push(command.slice(start));
-  return statements.some(part => {
-    // Exempt only this statement, never a later launch in the same tool call.
-    if (/^\s*(rg|git\s+(status|diff|log)|Get-Content|Get-ChildItem|Get-Item|Select-String|cat|head|tail)\b/i.test(part)) return false;
-    // Nested shell strings and exec code can themselves contain several launches.
-    // Be conservative for executable statements while keeping quoted search data readable.
-    return part.split(/[;\r\n|&]/).some(part => {
-    const refused = (process.env.AGENT_QUEUE_REFUSED_COMMANDS || '').replace(/^\(\?i\)/, '');
-    if (refused && new RegExp(refused, 'i').test(part)) return true;
-    if (!/(?:godot(?:_v[^\s'"/\\]+)?(?:\.exe|\.ps1)?)(?=[\s'"`]|$)/i.test(part)) return false;
-    const engineArgs = part.replace(/["'`]/g, '').split(/\s--(?:\s|$)/)[0];
-    return !/(?:^|[\s'"`])--headless(?=[\s'"`]|$)/.test(engineArgs)
-      || /--display-driver\b/i.test(engineArgs);
-    });
+  return text.length;
+}
+
+// Splits a shell command into statements of words. flavor: 'posix' (Bash), 'ps' (PowerShell) or ''
+// (unknown: either). Statements end at ; | & { } and line breaks outside quotes. Comments are dropped,
+// a heredoc body stays data attached to its statement (`body`), a here-string is one word, and command
+// substitutions are kept as nested code (`subs`).
+function parse(command, flavor) {
+  const posix = flavor !== 'ps', ps = flavor !== 'posix';
+  const n = command.length;
+  const statements = [], heredocs = [];
+  let current = { start: 0, words: [], body: '', subs: [] };
+  let word = null;
+  const append = (text, at) => { if (!word) word = { text: '', start: at - current.start }; word.text += text; };
+  const endWord = () => { if (word) current.words.push(word); word = null; };
+  const endStatement = at => {
+    endWord();
+    current.raw = command.slice(current.start, at);
+    statements.push(current);
+    current = { start: at + 1, words: [], body: '', subs: [] };
+  };
+  const substitution = (open, at) => {
+    const close = closeParen(command, open);
+    current.subs.push(command.slice(open + 1, close));
+    append(command.slice(at, close + 1), at);
+    return close + 1;
+  };
+  let i = 0;
+  while (i < n) {
+    const c = command[i], next = command[i + 1] || '';
+    if (c === '\n' && heredocs.length) {
+      endStatement(i);
+      i++;
+      for (const doc of heredocs.splice(0)) {
+        const lines = [];
+        while (i < n) {
+          const eol = command.indexOf('\n', i) < 0 ? n : command.indexOf('\n', i);
+          const line = command.slice(i, eol).replace(/\r$/, '');
+          i = eol + 1;
+          if ((doc.strip ? line.replace(/^\t+/, '') : line) === doc.delimiter) break;
+          lines.push(line);
+        }
+        doc.statement.body += lines.join('\n') + '\n';
+      }
+      current.start = i;
+      continue;
+    }
+    if (/[;\r\n|&{}]/.test(c)) { endStatement(i); i++; continue; }
+    if (/\s/.test(c)) { endWord(); i++; continue; }
+    if (c === '#' && !word) { while (i < n && command[i] !== '\n') i++; continue; }
+    if (ps && c === '<' && next === '#') { const end = command.indexOf('#>', i + 2); i = end < 0 ? n : end + 2; continue; }
+    if (posix && c === '<' && next === '<' && command[i + 2] !== '<') {
+      const m = /^<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|\\?([^\s;|&<>()'"]+))/.exec(command.slice(i));
+      if (m) {
+        endWord();
+        heredocs.push({ strip: m[1] === '-', delimiter: m[2] ?? m[3] ?? m[4], statement: current });
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (ps && c === '@' && (next === "'" || next === '"') && /^\r?\n/.test(command.slice(i + 2, i + 4))) {
+      const close = command.indexOf('\n' + next + '@', i + 2);
+      append(command.slice(i + 2, close < 0 ? n : close).replace(/^\r?\n/, '').replace(/\r$/, ''), i);
+      i = close < 0 ? n : close + 3;
+      continue;
+    }
+    if (c === '$' && next === '(') { i = substitution(i + 1, i); continue; }
+    if (c === '$' && next === '{') { const close = command.indexOf('}', i); append(command.slice(i, close < 0 ? n : close + 1), i); i = close < 0 ? n : close + 1; continue; }
+    if (flavor === 'posix' && c === '`') {
+      const close = command.indexOf('`', i + 1) < 0 ? n : command.indexOf('`', i + 1);
+      current.subs.push(command.slice(i + 1, close));
+      append(command.slice(i, close + 1), i);
+      i = close + 1;
+      continue;
+    }
+    if ((flavor === 'posix' && c === '\\') || (ps && c === '`')) {
+      if (next !== '\n' && next !== '\r') append(next, i);
+      i += next === '\r' && command[i + 2] === '\n' ? 3 : 2;
+      continue;
+    }
+    if (flavor === '' && c === '\\' && (next === '\n' || next === '\r')) { i += next === '\r' ? 3 : 2; continue; }
+    if (c === "'") {
+      let j = i + 1, text = '';
+      while (j < n) {
+        if (command[j] === "'") { if (ps && command[j + 1] === "'") { text += "'"; j += 2; continue; } break; }
+        text += command[j++];
+      }
+      append(text, i);
+      i = j + 1;
+      continue;
+    }
+    if (c === '"') {
+      let j = i + 1, text = '';
+      while (j < n && command[j] !== '"') {
+        const ch = command[j], after = command[j + 1] || '';
+        if (ch === '$' && after === '(') { const close = closeParen(command, j + 1); current.subs.push(command.slice(j + 2, close)); text += command.slice(j, close + 1); j = close + 1; continue; }
+        if (flavor === 'posix' && ch === '`') {
+          const close = command.indexOf('`', j + 1) < 0 ? n : command.indexOf('`', j + 1);
+          current.subs.push(command.slice(j + 1, close));
+          text += command.slice(j, close + 1);
+          j = close + 1;
+          continue;
+        }
+        if (ps && ch === '`' && after) { text += after; j += 2; continue; }
+        if (posix && ch === '\\' && /[\\"$`\n]/.test(after)) { if (after !== '\n') text += after; j += 2; continue; }
+        text += ch;
+        j++;
+      }
+      append(text, i);
+      i = j + 1;
+      continue;
+    }
+    append(c, i);
+    i++;
+  }
+  endStatement(n);
+  return statements.filter(s => s.words.length || s.body || s.subs.length);
+}
+
+// Godot's own arguments (before --) must include --headless and no display-driver override.
+function unsafeGodotArgs(args) {
+  const tokens = args.flatMap(arg => arg.split(/[\s,]+/)).map(t => t.replace(/^[@$]?\(+|\)+$/g, '')).filter(Boolean);
+  const end = tokens.indexOf('--');
+  const engine = end < 0 ? tokens : tokens.slice(0, end);
+  return !engine.includes('--headless') || engine.some(t => /^--display-driver\b/i.test(t));
+}
+
+// Inline Python/Node code that starts a process from a string literal naming godot.
+function unsafeCode(code) {
+  if (!PROCESS_API.test(code)) return false;
+  const literals = code.match(/(["'`])(?:\\[\s\S]|(?!\1)[^\\\n])*\1/g) || [];
+  const launches = literals.some(literal => {
+    const text = literal.slice(1, -1).replace(/\\\\/g, '\\').trim();
+    const exe = /^(.*?\.exe)(?:\s|$)/i.exec(text);
+    return [text, text.split(/\s+/)[0].replace(/^["']|["']$/g, ''), exe ? exe[1] : ''].some(c => c && GODOT.test(leafOf(c)));
   });
+  return launches && (!/--headless\b/.test(code) || /--display-driver\b/i.test(code));
+}
+
+// The program a statement's words run, followed through wrappers. Returns 'godot', 'refused' or ''.
+function runs(argv, body, depth) {
+  const name = programOf(argv[0]);
+  const rest = argv.slice(1);
+  const nested = (code, flavor) => check(code, flavor, depth + 1);
+  if (GODOT.test(leafOf(argv[0]))) return unsafeGodotArgs(rest) ? 'godot' : '';
+  if (/^(?:start-process|saps|start)$/.test(name)) {
+    let file = null;
+    const positional = [], args = [];
+    for (let k = 0; k < rest.length; k++) {
+      const a = rest[k];
+      if (a.startsWith('--')) args.push(a); // the program's own options, never Start-Process's
+      else if (/^-(?:f|fi|fil|file|filep\w*)$/i.test(a)) file = rest[++k] || '';
+      else if (/^-(?:a|ar|arg|args|argu\w*)$/i.test(a)) args.push(rest[++k] || '');
+      else if (/^-(?:wait|nonewwindow|nnw|passthru|loaduserprofile|lup|usenewenvironment|useshellexecute)$/i.test(a) || /^\/(?!d$|affinity$|node$)/i.test(a)) continue;
+      else if (/^[-/]/.test(a)) k++;
+      else positional.push(a);
+    }
+    // cmd's start takes an optional window title first; try the next positional as the program too.
+    const candidates = file !== null ? [file] : positional.slice(0, name === 'start' ? 2 : 1);
+    for (const candidate of candidates) {
+      const others = positional.filter(p => p !== candidate).concat(args).flatMap(a => a.split(/[\s,]+/)).filter(Boolean);
+      const result = nested(joinArgs([candidate, ...others]), 'ps');
+      if (result) return result;
+    }
+    return '';
+  }
+  if (/^(?:invoke-expression|iex)$/.test(name)) return nested(joinCode(rest), 'ps');
+  if (name === 'cmd') {
+    const k = rest.findIndex(a => /^\/[ck]$/i.test(a));
+    return k < 0 ? '' : nested(joinCode(rest.slice(k + 1)), '');
+  }
+  if (SHELLS.test(name)) {
+    const k = rest.findIndex(a => /^-[a-z]*c[a-z]*$/i.test(a));
+    if (k >= 0) return nested(rest[k + 1] || '', 'posix');
+    return body ? nested(body, 'posix') : '';
+  }
+  if (POWERSHELLS.test(name)) {
+    for (let k = 0; k < rest.length; k++) {
+      const a = rest[k];
+      if (/^-(?:c|co|com|comm|comma|comman|command)$/i.test(a)) {
+        const code = joinCode(rest.slice(k + 1));
+        return nested(code === '-' ? body : code, 'ps');
+      }
+      if (/^-(?:e|ec|en|enc\w*)$/i.test(a)) return nested(Buffer.from(rest[k + 1] || '', 'base64').toString('utf16le'), 'ps');
+      if (/^-(?:f|fi|fil|file)$/i.test(a)) return nested(joinArgs(rest.slice(k + 1)), 'ps');
+      if (/^-(?:executionpolicy|ex|ep|windowstyle|w|workingdirectory|wd|configurationname|outputformat|o|of|inputformat|if|version|v|psconsolefile|custompipename|settingsfile)$/i.test(a)) { k++; continue; }
+      if (a.startsWith('-')) continue;
+      // A bare argument: a script path, or code (Windows PowerShell's default -Command).
+      return nested(/\.ps1$/i.test(a) ? joinArgs(rest.slice(k)) : joinCode(rest.slice(k)), 'ps');
+    }
+    return body ? nested(body, 'ps') : '';
+  }
+  if (INTERPRETERS.test(name)) {
+    const k = rest.findIndex(a => /^(?:-c|-e|--eval|-p|--print)$/.test(a));
+    const code = k >= 0 ? rest[k + 1] || '' : body;
+    return code && unsafeCode(code) ? 'godot' : '';
+  }
+  return '';
+}
+
+function analyze(statement, flavor, depth, refused) {
+  for (const sub of statement.subs) {
+    const result = check(sub, flavor, depth + 1);
+    if (result) return result;
+  }
+  const words = statement.words;
+  const text = k => (words[k] ? words[k].text : '');
+  let i = 0;
+  // Skip what runs the next word: variable assignments, prefixes and their options, grouping.
+  while (i < words.length) {
+    const w = text(i).replace(/^[$@]?\(+/, '');
+    const name = programOf(w);
+    if (w === '' || /^[A-Za-z_]\w*=/.test(w) || /^\$[\w:.]+[-+*/%]?=$/.test(w)) { i++; continue; }
+    if (/^\$[\w:.]+$/.test(w) && /^[-+*/%]?=$/.test(text(i + 1))) { i += 2; continue; }
+    if (PREFIXES.test(name)) {
+      i++;
+      if (/^(?:env|sudo|nice|timeout|xargs)$/.test(name)) while (i < words.length && /^(?:-|\d|[A-Za-z_]\w*=)/.test(text(i))) i++;
+      continue;
+    }
+    break;
+  }
+  const raw = statement.raw;
+  if (refused && (refused.test(raw.trimStart()) || (i < words.length && refused.test(raw.slice(words[i].start))))) return 'refused';
+  if (i >= words.length) return '';
+  const argv = words.slice(i).map(w => w.text);
+  argv[0] = argv[0].replace(/^[$@]?\(+/, '');
+  return runs(argv, statement.body, depth);
+}
+
+// 'godot' for an unsafe Godot launch, 'refused' for a project-refused command, '' to allow.
+function check(command, flavor, depth = 0) {
+  if (depth > 8 || !command) return '';
+  const source = (process.env.AGENT_QUEUE_REFUSED_COMMANDS || '').replace(/^\(\?i\)/, '');
+  const refused = source ? new RegExp(source, 'i') : null;
+  for (const statement of parse(String(command), flavor)) {
+    const result = analyze(statement, flavor, depth, refused);
+    if (result) return result;
+  }
+  return '';
+}
+
+// The refusal reason for a shell command ('' when allowed). tool picks the quoting rules.
+function unsafeLaunch(command, tool = '') {
+  const flavor = /^Bash$/i.test(tool) ? 'posix' : /^PowerShell$/i.test(tool) ? 'ps' : '';
+  const result = check(Array.isArray(command) ? joinArgs(command.map(String)) : command, flavor);
+  return result === 'godot' ? REASON : result === 'refused' ? REFUSED_REASON : '';
 }
 
 const PATH_REASON = 'This path is outside what a queued task may read or write '
@@ -92,9 +342,10 @@ function decide(event, denied, { hostCommands = false } = {}) {
   if (!SHELL_TOOL.test(tool)) return '';
   if (hostCommands && input.BypassSandbox === true) return SANDBOX_REASON;
   const command = typeof input === 'string' ? input : (input.command || input.cmd || input.code || input.CommandLine || '');
-  if (typeof command === 'string' && unsafeLaunch(command)) return REASON;
+  const launch = typeof command === 'string' || Array.isArray(command) ? unsafeLaunch(command, tool) : '';
+  if (launch) return launch;
   if (hostCommands && typeof command === 'string' && hostCommand(command)) return HOST_REASON;
   return '';
 }
 
-module.exports = { unsafeLaunch, deniedPath, hostCommand, decide, REASON, PATH_REASON, HOST_REASON };
+module.exports = { unsafeLaunch, deniedPath, hostCommand, decide, REASON, REFUSED_REASON, PATH_REASON, HOST_REASON };
