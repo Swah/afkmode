@@ -65,7 +65,7 @@ function Get-AgyPingEnvironment {
     $geminiRoot = if ($ProfileRoot) { $ProfileRoot } else { Join-Path ([Environment]::GetFolderPath('UserProfile')) '.gemini' }
     $settingsPath = Join-Path $geminiRoot 'antigravity-cli\settings.json'
     if (-not (Test-Path -LiteralPath $settingsPath -PathType Leaf)) {
-        return [pscustomobject]@{ Ok = $false; Exe = $exe; Reason = 'LOGIN REQUIRED: Antigravity CLI settings.json is missing (sign in to agy first).' }
+        return [pscustomobject]@{ Ok = $false; Exe = $exe; Reason = 'Antigravity CLI settings.json is missing (run agy once to create it).' }
     }
     try {
         $settings = [IO.File]::ReadAllText($settingsPath) | ConvertFrom-Json -ErrorAction Stop
@@ -149,6 +149,24 @@ function New-AgyPingSettingsJson {
     return ($settings | ConvertTo-Json -Compress -Depth 6)
 }
 
+function ConvertTo-AgyErrorText {
+    <# An error field may be a string or an object; keep its codes and message readable. #>
+    param($Value)
+    if ($Value -is [string]) { return $Value }
+    return (ConvertTo-Json -InputObject $Value -Compress -Depth 6)
+}
+
+function Get-AgyPingLoginStatus {
+    <# `agy login --status` (no model turn, no browser): 'signed-in', 'signed-out' or 'unknown'. #>
+    param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Cwd)
+    try { $reply = Invoke-AgyCliProcess -Exe $Exe -ArgsList @('login', '--status') -Cwd $Cwd -Timeout 30 }
+    catch { return 'unknown' }
+    if ($reply.ExitCode -eq 0) { return 'signed-in' }
+    # An older CLI without the flag prints usage; that says nothing about the account.
+    if ($reply.ExitCode -eq 1 -and "$($reply.Out) $($reply.Err)" -notmatch '(?i)usage|unknown|not defined') { return 'signed-out' }
+    return 'unknown'
+}
+
 function ConvertFrom-AgyPingResult {
     <# Validates a stream-json Antigravity ping turn. Never treats exit 0 alone as success:
        checks init.model, ERROR step_update events, denied_actions, terminal status, and reply text. #>
@@ -174,9 +192,20 @@ function ConvertFrom-AgyPingResult {
 
     $diagnostic = [string]$Stderr
     if ($terminal -and $terminal.PSObject.Properties['error'] -and $terminal.error) {
-        $termErr = [string]$terminal.error
+        $termErr = ConvertTo-AgyErrorText $terminal.error
         if (-not $diagnostic.Contains($termErr)) {
             $diagnostic = ($diagnostic + ' ' + $termErr).Trim()
+        }
+    }
+
+    # A top-level error event carries the reason when no terminal result follows.
+    foreach ($ev in @($events)) {
+        if ($ev.PSObject.Properties['event'] -and $ev.event -eq 'error') {
+            $text = ''
+            foreach ($name in @('error', 'message')) {
+                if ($ev.PSObject.Properties[$name] -and $ev.$name) { $text = ConvertTo-AgyErrorText $ev.$name; break }
+            }
+            if ($text -and -not $diagnostic.Contains($text)) { $diagnostic = ($diagnostic + ' ' + $text).Trim() }
         }
     }
 
@@ -192,8 +221,8 @@ function ConvertFrom-AgyPingResult {
                   elseif ($su.PSObject.Properties['status'] -and $su.status) { [string]$su.status }
                   else { '' }
             if ($st -ceq 'ERROR') {
-                $errDetail = if ($su.PSObject.Properties['error'] -and $su.error) { [string]$su.error }
-                             elseif ($su.PSObject.Properties['message'] -and $su.message) { [string]$su.message }
+                $errDetail = if ($su.PSObject.Properties['error'] -and $su.error) { ConvertTo-AgyErrorText $su.error }
+                             elseif ($su.PSObject.Properties['message'] -and $su.message) { ConvertTo-AgyErrorText $su.message }
                              else { 'step_update state=ERROR' }
                 return [pscustomobject]@{ Ok = $false; Model = $RequestedSlug; Reason = "Antigravity step error: $errDetail" }
             }
@@ -206,7 +235,7 @@ function ConvertFrom-AgyPingResult {
     if ($diagnostic -match '(?i)\b429\b|resource_exhausted|quota|rate.limit|out of credits|exhausted') {
         return [pscustomobject]@{ Ok = $false; Model = $RequestedSlug; Reason = "Antigravity quota/rate limit: $diagnostic" }
     }
-    if ($diagnostic -match '(?i)authenticat|\blogin\b|sign.in|\b401\b') {
+    if ($diagnostic -match '(?i)authenticat|\b(log|sign)(ged|ed)?[ -]?(in|out)\b|\b401\b|invalid_grant') {
         return [pscustomobject]@{ Ok = $false; Model = $RequestedSlug; Reason = "Antigravity authentication failed: $diagnostic" }
     }
     if ($diagnostic -match '(?i)invalid model selection|not recognized as a known model|model.*(not found|not supported|unavailable)|unknown model') {

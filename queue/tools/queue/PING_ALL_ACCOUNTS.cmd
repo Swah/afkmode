@@ -15,6 +15,7 @@ pwsh.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Ping-AllAccounts
 set "RESULT=%ERRORLEVEL%"
 echo.
 if not "%RESULT%"=="0" echo Some accounts could not be pinged (exit code %RESULT%).
+for %%A in (%*) do if /i "%%~A"=="-NonInteractive" exit /b %RESULT%
 echo Press any key to close.
 pause >nul
 exit /b %RESULT%
