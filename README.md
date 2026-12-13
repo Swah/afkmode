@@ -2,7 +2,7 @@
 
 **Take yourself out of the loop.** Point at your screen and talk to turn feedback into GitHub issues, then let Claude Code and Codex turn them into checked commits while you're away.
 
-https://github.com/user-attachments/assets/d88c84ac-9f80-4d12-ae16-6c48ea9a4004
+https://github.com/user-attachments/assets/1d130b25-316d-44b7-8baa-648155ac19f4
 
 ## Philosophy
 
