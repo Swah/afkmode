@@ -121,33 +121,23 @@ function Merge-QueuePublicationBase {
     return $settled
 }
 
-function Get-QueueTaskDeniedPaths {
-    <# The current task's denied paths (Use-QueueTaskScope, AgentQueue.Binding.ps1); none when that is not loaded. #>
-    if (-not (Test-Path -LiteralPath 'variable:script:QueueTaskDeniedPaths')) { return @() }
-    return @(@($script:QueueTaskDeniedPaths) | Where-Object { $_ })
-}
-
-function Test-QueueTaskScopeLimited {
-    <# True when the current task's publication scope limits anything (Use-QueueTaskScope). #>
-    return (@($script:QueueProject.AllowedPaths).Count -gt 0 -or @(Get-QueueTaskDeniedPaths).Count -gt 0)
-}
-
 function Get-QueueForbiddenPaths {
-    <# Paths outside Project.AllowedPaths (empty = no limit), and paths the task may never change (an automatic
-       repair's protected paths, Use-QueueTaskScope). An unreadable change is refused whole. #>
+    <# Paths outside Project.AllowedPaths (empty = no limit). An unreadable change is refused whole. #>
     param([AllowNull()][string[]]$Paths)
     $allowed = @($script:QueueProject.AllowedPaths)
-    $denied = @(Get-QueueTaskDeniedPaths)
-    if ($allowed.Count -eq 0 -and $denied.Count -eq 0) { return @() }
-    return @($Paths | Where-Object { $_ -and (($allowed.Count -gt 0 -and -not (Test-QueuePathUnder -Path $_ -Prefixes $allowed)) -or
-                ($denied.Count -gt 0 -and (Test-QueueDeniedPath -Path $_ -Denied $denied))) })
+    if ($allowed.Count -eq 0) { return @() }
+    return @($Paths | Where-Object { $_ -and -not (Test-QueuePathUnder -Path $_ -Prefixes $allowed) })
 }
 
 function Publish-QueueBranch {
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Branch,
         [int]$Attempts = 3, [string]$RecoveryBranch = '', [Parameter(Mandatory)][scriptblock]$Verify,
         [int]$WaitSeconds = 120, [int]$LeaseSeconds = 2700, [string]$VerifiedSha = '',
-        [scriptblock]$Prepare = $null, [string[]]$GeneratedPaths = @(), [switch]$AlwaysVerify)
+        [scriptblock]$Prepare = $null, [string[]]$GeneratedPaths = @(), [switch]$AlwaysVerify,
+        # The issue authorizes security maintenance (Test-QueueSecurityMaintenance). Without it, a candidate that changes
+        # the queue's protected security policy is refused before any verifier, preparation or push (AgentQueue.Security.ps1),
+        # whatever gates, run_tests or AllowedPaths say.
+        [bool]$SecurityMaintenance = $false)
     # AlwaysVerify runs the verifier even on the commit that is already VerifiedSha (a plain fast-forward of the
     # task's commits): the project's checks judge every publishable commit, whatever run_tests said.
     # Prepare (optional) runs on every integrated candidate before it is verified, given the upstream
@@ -159,6 +149,11 @@ function Publish-QueueBranch {
     # slots are not kept from publishing; under the lease it reruns only if upstream moved the
     # artifact's inputs in the meantime.
     $owner = [guid]::NewGuid().ToString('N')
+    $securityGuard = {
+        param([string]$Upstream)
+        $security = Get-QueueSecurityPolicyOutcome -RepoRoot $RepoRoot -Base $Upstream -Head 'HEAD' -Authorized $SecurityMaintenance
+        if ($null -ne $security) { throw (New-QueuePublicationGateError -Gate 'Security policy' -Outcome $security -Upstream $Upstream -Candidate (Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD'))) }
+    }
     if (-not $RecoveryBranch) { $RecoveryBranch = "agent-recovery/publication/$owner" }
     $recovery = ''; $token = ''; $leaseRef = "refs/heads/agent-publication/$Branch"
     try {
@@ -168,6 +163,7 @@ function Publish-QueueBranch {
             $null = Invoke-QueueGitChecked $RepoRoot @('fetch', 'origin', $Branch)
             $early = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
             $settled = @(Merge-QueuePublicationBase $RepoRoot $early $GeneratedPaths)
+            & $securityGuard $early
             $null = & $Prepare $early $settled
             if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw (Get-QueueDirtyTreeMessage $RepoRoot 'Publication preparation left uncommitted changes.') }
             $recovery = Save-QueuePublicationCandidate $RepoRoot $RecoveryBranch $Branch
@@ -180,6 +176,7 @@ function Publish-QueueBranch {
             $null = Invoke-QueueGitChecked $RepoRoot @('fetch', 'origin', $Branch)
             $preUpstream = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
             if ((Invoke-QueueGit $RepoRoot @('merge-base', '--is-ancestor', $preUpstream, 'HEAD')).ExitCode -eq 0) {
+                & $securityGuard $preUpstream
                 & $Verify $preUpstream (Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD'))
                 if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw (Get-QueueDirtyTreeMessage $RepoRoot 'Publication verification changed the committed tree.') }
             }
@@ -190,11 +187,13 @@ function Publish-QueueBranch {
             $upstream = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
             $before = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD')
             $settled = @(Merge-QueuePublicationBase $RepoRoot $upstream $(if ($null -ne $Prepare) { $GeneratedPaths } else { @() }))
+            # The task's contribution on the upstream it lands on, before anything of it runs or is pushed.
+            & $securityGuard $upstream
             if ($null -ne $Prepare) {
                 $null = & $Prepare $upstream $settled
                 if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw (Get-QueueDirtyTreeMessage $RepoRoot 'Publication preparation left uncommitted changes.') }
             }
-            $forbidden = @(Get-QueueForbiddenPaths -Paths @(if (Test-QueueTaskScopeLimited) { Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $upstream -Head 'HEAD' }))
+            $forbidden = @(Get-QueueForbiddenPaths -Paths @(if (@($script:QueueProject.AllowedPaths).Count) { Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $upstream -Head 'HEAD' }))
             if ($forbidden.Count -gt 0) { throw "Publication refused: paths outside this project's allowed scope: $($forbidden -join ', ')" }
             $sha = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD')
             $recovery = Save-QueuePublicationCandidate $RepoRoot $RecoveryBranch $Branch

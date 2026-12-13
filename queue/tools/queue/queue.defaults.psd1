@@ -7,6 +7,11 @@
 
     TrustedAuthors = @()
 
+    # Project files a task may change only with the owner's `security_maintenance: true` on its issue, besides
+    # the engine's own protected files and the authorization settings (README.md, "Protected security policy"):
+    # repository-relative paths, folders ending in '/', or globs. A list in the project replaces this one.
+    SecurityPaths  = @()
+
     # Issue title prefix and the label that admits an issue. Only issues authored by the repository
     # owner (or a login in TrustedAuthors) are ever claimed.
     TitlePrefix    = '[agent-task]'
@@ -147,11 +152,7 @@
     # MaxOpen counts per repository.
     # Repair: engine faults are filed in EngineRepository (none by default: a fault is then parked) for a
     # person to fix upstream; they get no automatic-pickup label unless EngineAutoQueue is $true.
-    # AllowedPaths: the only paths an automatic repair may change (prefixes ending in '/', or files). The queue's
-    # configuration, agent instructions and host-loaded tooling stay protected whatever it lists; a repair whose
-    # named file lies outside, or a list that leaves nothing, is filed for the owner without agent:ready.
-    Repair = @{ Enabled = $true; MaxOpen = 2; EngineRepository = $null; EngineAutoQueue = $false; EngineIssueDetail = 'structured'; EvidenceInProject = $false
-        AllowedPaths = @('tools/', 'docs/', 'tests/') }
+    Repair = @{ Enabled = $true; MaxOpen = 2; EngineRepository = $null; EngineAutoQueue = $false; EngineIssueDetail = 'structured'; EvidenceInProject = $false }
     # Resets: RedeemCommand is an optional argv (program and arguments) the queue runs to spend a banked
     # usage reset on an account, with the account's provider, name and home as the last three arguments.
     # It stays out of the engine because it is provider-specific. Used only with RedeemBankedResets.

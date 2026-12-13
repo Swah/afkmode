@@ -10,7 +10,11 @@ param(
     # agent:done and closed; an experiment gets its evidence comment and agent:needs-human-validation
     # and stays open. Without it the issue is left as it is (read from the recovery branch name only
     # to refuse publishing an experiment anywhere but its own branch).
-    [int]$IssueNumber = 0
+    [int]$IssueNumber = 0,
+    # The operator reviewed this candidate and publishes a change to the queue's protected security policy on
+    # purpose (README.md, "Protected security policy"). Without it (or an issue that says security_maintenance: true)
+    # such a candidate is refused like any other publication.
+    [switch]$SecurityMaintenance
 )
 
 # Host/operator tool only. Use a dedicated clean checkout already at the recovery ref;
@@ -92,7 +96,8 @@ try {
         }
     }
     $result = Publish-QueueBranch -RepoRoot $RepoRoot -Branch $Branch -RecoveryBranch "agent-recovery/resume/$run" -Verify $verify `
-        -Prepare $(if ([bool]$mapSettings.Enabled) { $prepare }) -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ })
+        -Prepare $(if ([bool]$mapSettings.Enabled) { $prepare }) -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) `
+        -SecurityMaintenance ([bool]$SecurityMaintenance -or ($null -ne $issue -and (Test-QueueSecurityMaintenance -Issue $issue -TrustedLogins @(Get-QueueTrustedLogins -Repository $queueRepository -Config $bindingConfig))))
     $result | ConvertTo-Json
     if (-not $result.Ok) { exit 1 }
     if ($IssueNumber -gt 0) {

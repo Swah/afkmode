@@ -396,20 +396,15 @@ function Format-QueueHealthForSnapshot {
 
 function Add-QueueHostRefinement {
     <# A nudge from the queue host, delivered through the run's live-refinement channel at the
-       worker's next tool call (Claude and Codex). Returns $false when the channel is not open.
-       Standing 'advisory' (the default): the host's monitoring wrote it, often from a judgment model that read
-       the run's own output, so the worker gets it as a host note that cannot change the task's scope or
-       authorization (live-refinement-hook.js). 'owner': the owner typed it (Supervise-AgentQueue nudge) and it
-       carries the standing of an owner refinement. #>
-    param([Parameter(Mandatory)][string]$StatePath, [Parameter(Mandatory)][string]$Text, [ValidateSet('advisory', 'owner')][string]$Standing = 'advisory')
+       worker's next tool call (Claude and Codex). Returns $false when the channel is not open. #>
+    param([Parameter(Mandatory)][string]$StatePath, [Parameter(Mandatory)][string]$Text)
     if (-not (Test-Path -LiteralPath $StatePath -PathType Leaf)) { return $false }
     $added = Invoke-QueueRefinementLocked -StatePath $StatePath -Action {
         $state = Read-QueueRefinementState -StatePath $StatePath
         if ($null -eq $state -or [string]$state.channel -ne 'open') { return $false }
         $now = (Get-Date).ToUniversalTime().ToString('o')
         $state.refinements = @(@($state.refinements) + [pscustomobject][ordered]@{
-                key = 'queue-host-' + [guid]::NewGuid().ToString('N').Substring(0, 8); author = $(if ($Standing -eq 'owner') { 'queue supervisor (owner)' } else { 'queue-host (monitoring)' })
-                created_at = $now; body = $Text; standing = $Standing
+                key = 'queue-host-' + [guid]::NewGuid().ToString('N').Substring(0, 8); author = 'queue-host (check-in)'; created_at = $now; body = $Text
                 sequence = @($state.refinements).Count + 1; state = 'pending'; observed_at = $now; delivered_at = ''; reported = $false
             })
         Write-QueueJson -Path $StatePath -Value $state

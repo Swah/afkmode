@@ -398,7 +398,7 @@ function Invoke-QueueCheckinDecision {
             $repair = New-QueueRepairIssue -Repository $Repository -StateRoot $StateRoot -Title ([string]$Decision.issue_title) -Body ([string]$Decision.issue_body) `
                 -Signature ([string]$Event.signature) -Affected @($Event.issues) -Config $Config -Target $repairTarget `
                 -RepairTarget (Get-QueueDecisionField $Decision 'repair_target') -RepairFile (Get-QueueDecisionField $Decision 'repair_file')
-            $outcome = "repair $($repair.Repository)#$($repair.Number) ($($repair.State)$(if ([string]$repair.NeedsOwner) { ", waiting for the owner: $($repair.NeedsOwner)" }))"
+            $outcome = "repair $($repair.Repository)#$($repair.Number) ($($repair.State))"
         }
         default { $outcome = "refused: $action does not apply to a running task" }
     }

@@ -140,8 +140,9 @@ function Remove-QueueSettingsFile {
 
 function Invoke-QueueAfkmodeConfig {
     <# Runs `afkmode config --json --section queue --project <root>` and returns its stdout. Fails closed:
-       without the command, or when it reports an error, the queue does not start on guessed settings. #>
-    param([Parameter(Mandatory)][string]$ProjectRoot)
+       without the command, or when it reports an error, the queue does not start on guessed settings.
+       Environment (optional) sets variables for that one run (the security guard reads a project layer alone). #>
+    param([Parameter(Mandatory)][string]$ProjectRoot, [hashtable]$Environment = @{})
     $command = Get-Command -Name 'afkmode' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -eq $command) {
         throw "The 'afkmode' command was not found on PATH. The queue reads its settings from 'afkmode config --json --section queue --project <root>'; install afkmode-core (uv tool install afkmode-core, or pip install) and try again."
@@ -159,6 +160,7 @@ function Invoke-QueueAfkmodeConfig {
     # Python writes its stdout in the console's code page unless told otherwise.
     $info.EnvironmentVariables['PYTHONUTF8'] = '1'
     $info.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
+    foreach ($name in @($Environment.Keys)) { $info.EnvironmentVariables[[string]$name] = [string]$Environment[$name] }
     $process = [Diagnostics.Process]::Start($info)
     try {
         $out = $process.StandardOutput.ReadToEndAsync()
@@ -314,14 +316,6 @@ function Test-QueueSettings {
     }
     if ($Section.ContainsKey('Repair') -and $Section['Repair'] -is [hashtable] -and $Section['Repair'].ContainsKey('EngineIssueDetail') -and @('structured', 'full') -cnotcontains [string]$Section['Repair']['EngineIssueDetail']) {
         throw "queue.Repair.EngineIssueDetail must be 'structured' (the default) or 'full', not '$($Section['Repair']['EngineIssueDetail'])'."
-    }
-    if ($Section.ContainsKey('Repair') -and $Section['Repair'] -is [hashtable] -and $Section['Repair'].ContainsKey('AllowedPaths')) {
-        foreach ($entry in @($Section['Repair']['AllowedPaths'])) {
-            $text = ([string]$entry).Trim()
-            if (-not $text -or [IO.Path]::IsPathRooted($text) -or $text -match '^[A-Za-z]:' -or @($text -split '[\\/]') -contains '..') {
-                throw "queue.Repair.AllowedPaths entry '$entry' must be a path relative to the project root, without '..'."
-            }
-        }
     }
     $defaults = Import-PowerShellDataFile -LiteralPath (Join-Path $script:QueueConfigDir 'queue.defaults.psd1')
     foreach ($name in 'Dashboard', 'BrowserBroker', 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {

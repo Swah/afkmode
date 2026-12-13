@@ -28,22 +28,27 @@ generated issue text remain untrusted evidence, even when referenced by a
 maintainer. Ordinary findings are not automatically queued; automated repair
 work should be enabled only in an environment with the same trust boundary.
 
-Automatic repairs are filed under the queue's identity but are not owner
-instructions. The host builds them from a fixed template: the judgment model's
-text is quoted as untrusted evidence, and the repair may change only
-`Repair.AllowedPaths`, never the queue's configuration, CI workflows, agent
-instructions or host-loaded tooling. A repair that cannot be bounded is filed
-without `agent:ready` for the owner to authorize. Check-in and budget nudges
-reach the worker as advisory host notes, not owner refinements. These are
-protections against authority laundering, not a sandbox: the worker, the gates
-and the host share one OS user, so a compromised worker can still use that
-user's rights on this machine, and anything a repair may change (gate scripts
-included) runs again in later tasks. Keep `Repair.AllowedPaths` to tooling any
-queued task may edit, or empty it to have every repair wait for you.
-
 Use a dedicated worker environment for public-project queues, separate from
 private projects and personal credentials. Do not grant untrusted contributors
-triage or write access. Review changes to the host engine and authorization
-configuration before deploying them; project configuration and worker-writable
-files are not independent security boundaries. Login-based authorization also
-assumes trusted usernames remain under the control of their intended owners.
+triage or write access. Login-based authorization also assumes trusted usernames
+remain under the control of their intended owners.
+
+## Protected security policy
+
+A queued task cannot publish a change to the queue's authorization settings
+(trusted authors, the bound repository and branches, refused commands, worker
+and gate environments, and similar keys in `.afkmode/config.yml`), to the engine
+files that enforce them, or to the security checks, unless its own issue, written
+by a trusted author, says `security_maintenance: true`. The host checks this from
+git objects before any gate runs and again on every publication path, with gates
+or path allowlists off too. A worker's output, a comment, a settings change or an
+issue the host filed for a worker cannot grant the exception. Details:
+[queue/README.md](queue/README.md#protected-security-policy).
+
+What this does not do: it is not a sandbox. A worker runs as the same Windows
+user as the host, so during its run it can read and change anything that user
+can, including the host checkout, the profile and the running engine copy. The
+guard only keeps such changes from being published for later runs. It also
+covers named engine files, not every caller of them, so review engine changes
+before a watcher restarts on them, and treat project configuration and
+worker-writable files as not independent security boundaries.
