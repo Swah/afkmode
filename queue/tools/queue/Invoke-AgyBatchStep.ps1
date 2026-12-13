@@ -435,6 +435,16 @@ switch ($Command) {
             Start-Sleep -Seconds $script:QueueClaimSettleSeconds
         }
         $refreshed = Get-QueueIssue -Repository $Repository -Number $Issue
+        $authorization = Get-QueueTaskAuthorizationProblem -Issue $refreshed -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config
+        if ($authorization -or $refreshed.title -cne $issueObj.title -or $refreshed.body -cne $issueObj.body) {
+            Add-QueueIssueComment -Repository $Repository -Number $Issue -Body "<!-- $script:QueueMarkerPrefix-claim-withdrawn run=$runId -->`nTask authorization or content changed during claim."
+            $item.status = 'skipped'
+            $item.reason = 'task authorization or content changed during claim'
+            $item.updated_utc = [DateTime]::UtcNow.ToString('o')
+            Save-BatchManifest -Manifest $manifest
+            Out-BatchJson ([ordered]@{ claimed = $false; batch_id = $BatchId; issue = $Issue; reason = $item.reason })
+            exit 0
+        }
         $winner = Get-QueueClaimWinner -Issue $refreshed -RunId $runId
         if ($winner -ne $runId) {
             Add-QueueIssueComment -Repository $Repository -Number $Issue -Body ("<!-- $($script:QueueMarkerPrefix)-claim-withdrawn run=$runId -->`nAntigravity batch ``$BatchId`` withdrew its claim (earlier claim won: ``$winner``).")
@@ -481,7 +491,7 @@ switch ($Command) {
         $packet = New-QueueTaskPacket -Issue $refreshed -Repository $Repository -Branch $branch -BaseSha $baseSha `
             -Account $acctObj -Model $modelObj -Difficulty (Get-QueueDifficulty -Body $body) `
             -RestoredWork $restored -RestoredConflicts $conflicts `
-            -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config)
+            -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config
         [IO.File]::WriteAllText((Join-Path $agentRun 'current-task.md'), $packet, [Text.UTF8Encoding]::new($false))
 
         $item.status = 'claimed'
@@ -571,6 +581,8 @@ switch ($Command) {
             exit 0
         }
         $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
+        # The task's publication scope (an automatic repair's bounds); Publish-QueueBranch enforces it.
+        Use-QueueTaskScope -Config $config -Repository $Repository -Body ([string]$issueObj.body)
         $labels = @(Get-LabelNames -Issue $issueObj)
         $runId = [string]$item.run_id
         $pubMarker = if ($runId) { "<!-- $($script:QueueMarkerPrefix)-agy-published run=$runId" } else { '' }

@@ -2,6 +2,8 @@
 
 **Take yourself out of the loop.** Point at your screen and talk to turn feedback into GitHub issues, then let Claude Code and Codex turn them into checked commits while you're away.
 
+https://github.com/user-attachments/assets/d88c84ac-9f80-4d12-ae16-6c48ea9a4004
+
 ## Philosophy
 
 The goal is to ship useful work faster with as little human coordination as possible. Agents should make routine decisions, solve problems and complete authorized work independently. afkmode favors standing authorization, automatic recovery and straightforward coordination over repeated approvals or speculative restrictions. Small, practical protections help preserve work and keep concurrent tasks moving; they are not a reason to add friction to ordinary development. Ask for the owner's input when it is genuinely needed, not as a default.

@@ -147,7 +147,11 @@
     # MaxOpen counts per repository.
     # Repair: engine faults are filed in EngineRepository (none by default: a fault is then parked) for a
     # person to fix upstream; they get no automatic-pickup label unless EngineAutoQueue is $true.
-    Repair = @{ Enabled = $true; MaxOpen = 2; EngineRepository = $null; EngineAutoQueue = $false; EngineIssueDetail = 'structured'; EvidenceInProject = $false }
+    # AllowedPaths: the only paths an automatic repair may change (prefixes ending in '/', or files). The queue's
+    # configuration, agent instructions and host-loaded tooling stay protected whatever it lists; a repair whose
+    # named file lies outside, or a list that leaves nothing, is filed for the owner without agent:ready.
+    Repair = @{ Enabled = $true; MaxOpen = 2; EngineRepository = $null; EngineAutoQueue = $false; EngineIssueDetail = 'structured'; EvidenceInProject = $false
+        AllowedPaths = @('tools/', 'docs/', 'tests/') }
     # Resets: RedeemCommand is an optional argv (program and arguments) the queue runs to spend a banked
     # usage reset on an account, with the account's provider, name and home as the last three arguments.
     # It stays out of the engine because it is provider-specific. Used only with RedeemBankedResets.
