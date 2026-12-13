@@ -25,11 +25,12 @@ The repo keeps almost no tests, on purpose: they cost more to maintain than they
 
 Tests are accepted for two domains only: **privacy** (private data leaving your machine or becoming public) and **security** (a leaked credential, or someone other than you steering an agent or running code). Even there, a test must guard a protection that would fail silently, against harm that is hard to undo, and run offline in seconds without depending on timing. [AGENTS.md](AGENTS.md) has the full rule.
 
-The four tests that meet this bar:
+The tests that meet this bar:
 
 - `tools/test_privacy_scan.py`: the privacy scanner still flags a secret, a personal path, an email and a private word.
 - `queue/tools/queue/Test-AgentQueue.ps1`: a stranger's issue or comment never reaches the agent, and the queue's GitHub token never reaches an agent, a gate or a background job.
 - `point-and-talk/tests/test_evidence.py`: screenshots are filed only into a private repository.
+- `point-and-talk/tests/test_bundle_import.py`: a tester's web recorder bundle cannot name files outside its own layout, and FFmpeg never guesses its media format.
 
 ## Privacy
 

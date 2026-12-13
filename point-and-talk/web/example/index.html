@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Point and Talk web recorder: example</title>
+<style>
+  body { font: 15px/1.45 system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+  main { max-width: 980px; margin: 0 auto; padding: 16px; }
+  #game { display: block; width: 100%; aspect-ratio: 16 / 9; background: #000; touch-action: none; }
+  section { margin: 12px 0; padding: 12px; background: #1d1d1d; border-radius: 6px; }
+  button { font: inherit; padding: 6px 14px; margin-right: 6px; }
+  #state.recording { color: #ff5050; font-weight: bold; }
+  #state.paused { color: #ffc040; font-weight: bold; }
+  .error { color: #ff7070; }
+  small { color: #aaa; }
+</style>
+</head>
+<body>
+<main>
+  <canvas id="game"></canvas>
+
+  <section id="consent">
+    <strong>Record a narrated playtest</strong>
+    <p>When you start, this page records <em>only the game area above</em> (not your screen, browser or camera),
+      your <em>microphone</em>, where you point and click in the game, and game events. Talk through what you see.</p>
+    <p>The recording is sent to the game's developers. They transcribe it on their own computer; selected parts of
+      the transcript and selected frames may then be reviewed with an AI assistant to turn your feedback into bug
+      reports. You can pause at any time (nothing is recorded while paused), and discard the recording instead
+      of sending it.</p>
+    <label><input type="checkbox" id="agree"> I agree to record my voice and this game area</label>
+    <p><button id="start" disabled>Start recording</button></p>
+  </section>
+
+  <section id="controls" hidden>
+    <span id="state">idle</span>
+    <p><button id="pause">Pause</button><button id="stop">Stop and finish</button>
+       <button id="discard">Discard</button></p>
+    <small id="uploads"></small>
+  </section>
+
+  <section id="after" hidden>
+    <button id="send">Send to the developer</button><button id="download">Download the recording</button>
+    <button id="drop">Delete it</button>
+  </section>
+
+  <p id="message" role="status"></p>
+</main>
+<script type="module">
+  import { startExample } from "./example.js";
+  // No upload hook here: the example offers the local download only. Give startExample({ putFile }) your own
+  // authenticated upload (see ../README.md, "Uploading to your storage").
+  startExample({ build: { version: "example-1" } });
+</script>
+</body>
+</html>

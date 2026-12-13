@@ -9,7 +9,7 @@ afkmode is a set of separately installable tools that let coding agents keep wor
 | `core/` | `afkmode-core` | `afkmode_core` | Config resolver, project registry, plugin loading, platform helpers, the `afkmode` command and its subcommand discovery. Depends only on PyYAML. |
 | `check/` | `afkmode-check` | `afkmode_check` | Check runner: session snapshot and diff, finding schema, debt, cache. `afkmode check ...` |
 | `hooks/` | `afkmode-hooks` | `afkmode_hooks` | One dispatcher for Claude Code and Codex hook events, session state, block-once loop control, permission recovery, `afkmode hooks install`. |
-| `point-and-talk/` | `afkmode-point-and-talk` | `afkmode_talk` | Point and Talk: record the screen while you point and talk, transcribe, extract frames, turn the session into findings. Command `afkmode talk`. |
+| `point-and-talk/` | `afkmode-point-and-talk` | `afkmode_talk` | Point and Talk: record the screen while you point and talk, transcribe, extract frames, turn the session into findings. Command `afkmode talk`. Its `web/` folder is a browser recorder for playtests of web games (no install for testers), imported with `afkmode talk import-bundle`. |
 | `queue/` | PowerShell module folder | — | The agent queue engine (Windows PowerShell 5.1 compatible; new code also runs on PowerShell 7). Reads its settings as JSON from `afkmode config --json --section queue`. |
 | `packs/godot/` | `afkmode-godot` | `afkmode_godot` | Godot checks (resource paths, parser warnings, engine version, import cache), launcher helpers. |
 | `point-and-talk/skills/` | — | — | Agent skills that review Point and Talk recordings (`point-and-talk-review`) and triage the findings into issues (`point-and-talk-triage`). |
