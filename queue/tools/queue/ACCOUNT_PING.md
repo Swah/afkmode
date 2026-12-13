@@ -38,6 +38,9 @@ copies credentials to the repository.
 ## Options
 
 ```powershell
+# Never open a sign-in (scripts, scheduled tasks); print the command to run instead:
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -NonInteractive
+
 # Read current quota windows / inspect setup only; never send a model request:
 pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -NoPing
 
@@ -114,16 +117,51 @@ cannot hide the date in a wide table. A future grant issuance date is not the sa
 expiry; neither provider response examined here establishes a future issuance schedule,
 so the dashboard does not infer one. No reset is redeemed.
 
-The summary displays actual request failures as `FAILED`, with a short reason. A
+The summary shows why a check failed, with a short reason: `LOGIN REQUIRED`,
+`MODEL/PLAN UNAVAILABLE`, `QUOTA EXHAUSTED`, `NETWORK ERROR`, `CHECK SETTINGS`, `CLI MISSING`
+or `FAILED` (anything else). A
 quota-read failure alone does not mark a successful model request as failed. Quota
 reads still run when a ping fails, so failure diagnosis never hides an available
 usage window. Exit code
-is 0 if every requested model ping succeeded or was deliberately skipped, 1 if at least one failed or the login could not be verified. In `-NoPing`
+is 0 if every requested model ping succeeded or was deliberately skipped, 1 if at least one failed or the login could not be verified
+(after any sign-in and recheck). In `-NoPing`
 mode, the exit code still indicates missing/unusable saved account credentials.
 
-Run this script on the computer where the profiles are logged in. A missing or expired
-profile may need `codex login` with its matching `CODEX_HOME`, or
-`claude auth login` with its matching `CLAUDE_CONFIG_DIR`.
+## Signing in again
+
+Run this script on the computer where the profiles are logged in. After every requested
+account is checked, a confirmed authentication failure (missing profile credentials, signed
+out, or an expired or revoked login the CLI could not refresh) opens the provider's official
+sign-in at once, with no extra question:
+
+| Provider | Command | Profile |
+| --- | --- | --- |
+| Codex | `codex login` | the failed profile's `CODEX_HOME` |
+| Claude | `claude auth login --claudeai` | the failed profile's `CLAUDE_CONFIG_DIR` |
+| Antigravity | `agy login` (once for both pools) | the Windows user's agy account |
+
+The sign-in runs without ambient API-key or cloud billing variables. Finish it in the browser,
+or cancel it with Ctrl+C: only the sign-in ends and the tool moves on. Each login is tried
+once. After a successful one only its profile (or the affected Antigravity pools) is checked
+again with the same ping rules; otherwise the failure stays in the summary.
+
+No sign-in opens for quota, model or plan, network, CLI or billing-setting problems, or for
+unavailable quota cells. Nor does one open with `-NoPing`, with `-NonInteractive`, when
+input or output is redirected, or inside a queued run: the command to run locally is printed
+instead. `-NonInteractive` also stops the launcher waiting for a key.
+
+Owner smoke check, in a normal console window:
+
+```powershell
+# Sign one profile out first (codex logout with its CODEX_HOME set), then:
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1 -Account codex:alpha
+# Expect the browser sign-in, then OK for that profile only. Sign out again and press Ctrl+C
+# during the sign-in: the summary should still appear, with LOGIN REQUIRED and exit code 1.
+agy logout
+pwsh -NoProfile -File tools/queue/Ping-AllAccounts.ps1
+# Expect one Antigravity sign-in and both antigravity rows rechecked.
+# A Codex account on a free plan should read "other quota window (free, 30d)" and open nothing.
+```
 
 ## Stale quota cooldowns
 

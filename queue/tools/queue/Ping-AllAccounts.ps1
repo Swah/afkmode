@@ -2,6 +2,8 @@
 param(
     [Alias('NoHello')][switch]$NoPing,
     [Alias('ForceHello')][switch]$ForcePing,
+    # Never open a sign-in; print the command to run instead.
+    [switch]$NonInteractive,
     [ValidateRange(2, 30)][int]$ProbeDelaySeconds = 3,
     [string]$Account = '',
     [ValidateRange(15, 300)][int]$TimeoutSeconds = 90
@@ -19,6 +21,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
     $forward = @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
     if ($NoPing) { $forward += '-NoPing' }
     if ($ForcePing) { $forward += '-ForcePing' }
+    if ($NonInteractive) { $forward += '-NonInteractive' }
     $forward += @('-ProbeDelaySeconds', [string]$ProbeDelaySeconds)
     if (-not [string]::IsNullOrWhiteSpace($Account)) { $forward += @('-Account', $Account) }
     $forward += @('-TimeoutSeconds', [string]$TimeoutSeconds)
@@ -32,6 +35,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'AgentQueue.Accounts.ps1')
 . (Join-Path $PSScriptRoot 'AccountPing.Quota.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.AgyPing.ps1')
+. (Join-Path $PSScriptRoot 'AccountPing.Login.ps1')
 if ($NoPing -and $ForcePing) { throw 'Choose either -NoPing or -ForcePing, not both.' }
 # This standalone process must not let ambient API billing override the saved profile.
 Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
@@ -70,8 +74,8 @@ function Invoke-AccountPingProcess {
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     # The selected profile must use its saved subscription, never an ambient API key.
-    foreach ($key in @('OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
-                        'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')) {
+    foreach ($key in @('OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'CLAUDE_CODE_USE_FOUNDRY') +
+                     $script:ClaudeAmbientIdentityVariables) {
         $null = $psi.Environment.Remove($key)
     }
     $psi.Environment[$HomeKey] = $ProfileHome
@@ -127,11 +131,7 @@ function Get-AccountPingError {
             $message = [string]$lines[-1]
         }
     }
-    $message = $message -replace '(?i)Bearer\s+\S+', 'Bearer [redacted]'
-    $message = $message -replace '(?i)sk-[a-z0-9_-]{12,}', '[redacted]'
-    $message = $message -replace '(?i)(access_token|refresh_token|id_token)["'':=\s]+[a-z0-9_.-]{16,}', '$1=[redacted]'
-    $message = ($message -replace '\s+', ' ').Trim()
-    if ($message.Length -gt 600) { $message = $message.Substring(0, 600) + '...' }
+    $message = Get-PingSafeText $message
     if (-not $message) { $message = 'No diagnostic output.' }
     return ("exit {0}: {1}" -f $Reply.ExitCode, $message)
 }
@@ -184,6 +184,7 @@ function Invoke-ClaudeAccountPing {
                 if ($model) { return "OK ($model)" }
                 return 'OK (default)'
             }
+            if ($null -ne $data -and $data.is_error -eq $true) { throw (Get-AccountPingError $reply) }
             throw 'Claude returned no successful model answer.'
         }
         $reason = Get-AccountPingError $reply
@@ -200,7 +201,7 @@ function Invoke-CodexPingDashboard {
     $status = 'not pinged'
     $details = [Collections.Generic.List[string]]::new()
     $five = $null; $week = $null; $other = $null; $banked = 'unavailable'; $bankedCount = 'unavailable'
-    $identity = ''; $failed = $false
+    $identity = ''; $failed = $false; $reason = ''; $quotaError = ''; $attempted = $false; $plan = ''
     try {
         $client = Start-CodexRateLimitAppServerClient -CodexPath $Exe -CodexHome $Profile.Home -WorkingDirectory $Root -TimeoutSeconds 30
         $accountReply = Invoke-CodexRateLimitAppServerRequest -Client $client -Method 'account/read' -Params ([ordered]@{ refreshToken = $false })
@@ -224,7 +225,7 @@ function Invoke-CodexPingDashboard {
         $savedActive = Test-StarterStateActive -State $saved -AccountFingerprint $fingerprint
         $raw = $null
         try { $raw = Invoke-CodexRateLimitAppServerRequest -Client $client -Method 'account/rateLimits/read' }
-        catch { $details.Add('Initial Codex quota read unavailable.') }
+        catch { $quotaError = Get-PingSafeText $_.Exception.Message; $details.Add('Initial Codex quota read unavailable.') }
         $otherWindows = @(Get-CodexRateLimitAllWindows -RateLimitResponse $raw | Where-Object { $_.WindowDurationMins -gt 300 -and $_.WindowDurationMins -ne 10080 } | Sort-Object WindowDurationMins -Descending)
         if ($otherWindows.Count -gt 0) { $other = $otherWindows[0] }
         $weekly = Measure-QuotaState -Client $client -DelaySeconds $Delay -WindowDurationMins 10080 -WindowName 'weekly'
@@ -239,6 +240,7 @@ function Invoke-CodexPingDashboard {
             if ($needsPing) { $status = 'would ping' }
         }
         elseif ($needsPing) {
+            $attempted = $true
             try {
                 $status = Invoke-CodexAccountPing -Profile $Profile -Exe $Exe -Cwd $Scratch -Timeout $Timeout
                 $started = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -251,7 +253,7 @@ function Invoke-CodexPingDashboard {
                     catch { $details.Add('Could not save non-secret starter state.') }
                 }
             }
-            catch { $status = 'FAILED'; $failed = $true; $details.Add($_.Exception.Message) }
+            catch { $failed = $true; $reason = $_.Exception.Message }
             # Even a failed ping can leave useful quota data. Do not convert a
             # successful model turn into a failure just because telemetry is absent.
             try {
@@ -266,10 +268,19 @@ function Invoke-CodexPingDashboard {
             catch { $details.Add('Post-ping quota read unavailable; retaining earlier observation.') }
         }
         else { $status = if ($savedActive -and $weekly.State -ne 'Active') { 'already started (saved)' } elseif ($null -ne $other -and $null -eq $week) { 'other quota window' } else { 'already active' } }
+        if ($status -eq 'other quota window') {
+            $status = 'other quota window ({0}, {1:0.#}d)' -f $(if ($plan) { $plan } else { 'unknown plan' }), ($other.WindowDurationMins / 1440)
+        }
+        # Without a model turn, an explicit refusal of the quota read is the only sign of a dead login.
+        if (-not $attempted -and $quotaError -and (Get-PingFailureKind $quotaError) -eq 'login') { $failed = $true; $reason = $quotaError }
     }
-    catch { $failed = $true; $status = 'FAILED'; $details.Add('Codex account/telemetry probe failed; no additional model request sent.') }
+    catch {
+        $failed = $true
+        $reason = Get-PingSafeText $_.Exception.Message
+        $details.Add('Codex account/telemetry probe failed; no additional model request sent.')
+    }
     finally { Stop-CodexRateLimitAppServerClient -Client $client }
-    return [pscustomobject]@{ Status = $status; Failed = $failed; FiveHour = $five; Weekly = $week; Other = $other; Banked = $banked; BankedCount = $bankedCount; Detail = ($details -join ' | ') }
+    return [pscustomobject]@{ Status = $status; Failed = $failed; Reason = $reason; FiveHour = $five; Weekly = $week; Other = $other; Banked = $banked; BankedCount = $bankedCount; Detail = ($details -join ' | ') }
 }
 
 function Get-ClaudeOAuthWindows {
@@ -311,13 +322,129 @@ $config = Get-QueueConfig -RepoRoot $root
 $profiles = @(Get-AllPingAccounts $config | Where-Object { -not $Account -or $_.Name -eq $Account -or $_.Key -eq $Account })
 if ($profiles.Count -eq 0) { throw "No subscription account matches '$Account'." }
 
-$codexExe = $null
-$claudeExe = $null
-$agyEnv = $null
-$agyCatalog = $null
-$agyCatalogError = ''
+function Get-PingAccountRow {
+    param($Profile)
+    Write-Host ("Checking {0}..." -f $profile.Key)
+    $status = if ($NoPing) { 'not pinged' } else { 'pending' }
+    $details = [Collections.Generic.List[string]]::new()
+    $five = $null
+    $week = $null
+    $other = $null
+    $banked = 'unavailable'; $bankedCount = 'unavailable'
+    $canProbe = $true
+    $reason = ''
+    $agyModel = $null
+    $agyModels = @()
+
+    try {
+        if ($profile.Provider -eq 'antigravity') {
+            if ($null -eq $cache.AgyEnv) {
+                $cache.AgyEnv = Get-AgyPingEnvironment
+            }
+            if (-not $cache.AgyEnv.Ok) { throw $cache.AgyEnv.Reason }
+            if ($null -eq $cache.AgyCatalog -and -not $cache.AgyCatalogError) {
+                try {
+                    $cache.AgyCatalog = @(Get-AgySupportedModels -Exe $cache.AgyEnv.Exe -Cwd $root -Timeout 30)
+                }
+                catch {
+                    $cache.AgyCatalogError = $_.Exception.Message
+                }
+            }
+            if ($cache.AgyCatalogError) { throw $cache.AgyCatalogError }
+            $agyModels = @(Get-AgyPoolCandidateModels -Pool $profile.Name -Catalog $cache.AgyCatalog)
+            if ($agyModels.Count -eq 0) {
+                throw ("No supported agy model slug found for pool '{0}' via 'agy models'." -f $profile.Name)
+            }
+            $agyModel = $agyModels[0]
+        }
+        else {
+            $auth = if ($profile.Provider -eq 'codex') { 'auth.json' } else { '.credentials.json' }
+            if (-not (Test-Path -LiteralPath (Join-Path $profile.Home $auth) -PathType Leaf)) {
+                throw 'LOGIN REQUIRED: profile credentials file is missing.'
+            }
+            if ($profile.Provider -eq 'codex') {
+                if (-not $cache.CodexExe) { $cache.CodexExe = Get-CodexRateLimitExecutable }
+            }
+            else {
+                if (-not $cache.ClaudeExe) { $cache.ClaudeExe = Get-ClaudeRateLimitExecutable }
+            }
+        }
+    }
+    catch {
+        $canProbe = $false
+        $reason = $_.Exception.Message
+    }
+
+    if ($canProbe -and $profile.Provider -eq 'antigravity') {
+        if ($NoPing) {
+            $status = ("not pinged ({0})" -f $agyModel.Slug)
+        }
+        else {
+            try {
+                $status = Invoke-AgyPoolPing -Exe $cache.AgyEnv.Exe -CandidateModels $agyModels -Cwd $scratch -Timeout $TimeoutSeconds
+            }
+            catch { $reason = $_.Exception.Message }
+        }
+        # agy CLI exposes no documented per-pool usage percentage endpoint; never guess.
+        $details.Add('Antigravity CLI per-pool quota usage is unavailable (use Antigravity Desktop swarm models for live percentages).')
+    }
+    elseif ($canProbe -and $profile.Provider -eq 'codex') {
+        $probe = Invoke-CodexPingDashboard -Profile $profile -Exe $cache.CodexExe -Root $root -Scratch $scratch -Timeout $TimeoutSeconds -Delay $ProbeDelaySeconds -Inspect:$NoPing -Force:$ForcePing
+        $status = $probe.Status
+        if ($probe.Failed) { $reason = if ($probe.Reason) { $probe.Reason } else { 'Codex check failed.' } }
+        $five = $probe.FiveHour; $week = $probe.Weekly; $other = $probe.Other; $banked = $probe.Banked; $bankedCount = $probe.BankedCount
+        if ($probe.Detail) { $details.Add($probe.Detail) }
+    }
+    elseif ($canProbe) {
+        # Preserve the Claude starter. Unlike Codex
+        # detection, Claude does not expose the same sliding-anchor behavior.
+        if (-not $NoPing) {
+            try { $status = Invoke-ClaudeAccountPing -Profile $profile -Exe $cache.ClaudeExe -Cwd $scratch -Timeout $TimeoutSeconds }
+            catch { $reason = $_.Exception.Message }
+        }
+        try {
+            $windows = Get-ClaudeOAuthWindows -ProfileHome $profile.Home -Exe $cache.ClaudeExe
+            $five = $windows.FiveHour; $week = $windows.Weekly; $banked = $windows.Banked; $bankedCount = $windows.BankedCount
+            if ($null -eq $five -and $null -eq $week) { $details.Add('Quota windows not provided by this account.') }
+        }
+        catch { $details.Add(("Claude quota read unavailable ({0}; independent of ping)." -f $_.Exception.Message)) }
+    }
+    if ($null -ne $other) {
+        $details.Add(("Other quota ({0} min): {1}, reset {2}" -f $other.WindowDurationMins, (Format-WindowUsage $other), (Format-WindowReset $other)))
+    }
+
+    $kind = ''
+    if ($reason) {
+        # agy's own status check settles a failure that does not say whether the account is signed in.
+        if ($profile.Provider -eq 'antigravity' -and $null -ne $cache.AgyEnv -and $cache.AgyEnv.Exe -and
+            ((Get-PingFailureKind $reason) -in @('other', 'model') -or $reason -match 'settings\.json is missing')) {
+            if (-not $cache.AgyLogin) { $cache.AgyLogin = Get-AgyPingLoginStatus -Exe $cache.AgyEnv.Exe -Cwd $root }
+            if ($cache.AgyLogin -eq 'signed-out') { $reason = "LOGIN REQUIRED: agy reports no signed-in account. $reason" }
+        }
+        $reason = Get-PingSafeText $reason
+        $kind = Get-PingFailureKind $reason
+        $status = Get-PingFailureLabel $kind
+        $details.Insert(0, $reason)
+    }
+    return [pscustomobject]@{
+        Account = $profile.Key; Ping = $status
+        '5h used' = Format-WindowUsage $five
+        '5h reset' = Format-WindowReset $five
+        'Weekly used' = Format-WindowUsage $week
+        'Next weekly reset' = Format-WindowReset $week
+        'Banked resets' = $bankedCount
+        'Banked reset expiry' = $banked
+        Detail = ($details -join ' | ')
+        Kind = $kind; Reason = $reason; Profile = $profile
+    }
+}
+
+# CLI paths and Antigravity checks shared between accounts; cleared after a sign-in.
+function New-PingCache {
+    return @{ CodexExe = $null; ClaudeExe = $null; AgyEnv = $null; AgyCatalog = $null; AgyCatalogError = ''; AgyLogin = '' }
+}
+$cache = New-PingCache
 $rows = [Collections.Generic.List[object]]::new()
-$failed = 0
 # A unique, script-owned scratch folder. No changes to the checkout or queue bookkeeping.
 $scratchParent = Join-Path $root '.agent-scratch'
 $scratch = Join-Path $scratchParent ('account-ping-' + [guid]::NewGuid().ToString('N'))
@@ -329,110 +456,12 @@ if (-not $NoPing) {
     New-Item -ItemType File -Path (Join-Path $scratch '.gdignore') | Out-Null
 }
 try {
-    foreach ($profile in $profiles) {
-        Write-Host ("Checking {0}..." -f $profile.Key)
-        $status = if ($NoPing) { 'not pinged' } else { 'pending' }
-        $details = [Collections.Generic.List[string]]::new()
-        $five = $null
-        $week = $null
-        $other = $null
-        $banked = 'unavailable'; $bankedCount = 'unavailable'
-        $canProbe = $true
-        $agyModel = $null
-        $agyModels = @()
-
-        try {
-            if ($profile.Provider -eq 'antigravity') {
-                if ($null -eq $agyEnv) {
-                    $agyEnv = Get-AgyPingEnvironment
-                }
-                if (-not $agyEnv.Ok) { throw $agyEnv.Reason }
-                if ($null -eq $agyCatalog -and -not $agyCatalogError) {
-                    try {
-                        $agyCatalog = @(Get-AgySupportedModels -Exe $agyEnv.Exe -Cwd $root -Timeout 30)
-                    }
-                    catch {
-                        $agyCatalogError = $_.Exception.Message
-                    }
-                }
-                if ($agyCatalogError) { throw $agyCatalogError }
-                $agyModels = @(Get-AgyPoolCandidateModels -Pool $profile.Name -Catalog $agyCatalog)
-                if ($agyModels.Count -eq 0) {
-                    throw ("No supported agy model slug found for pool '{0}' via 'agy models'." -f $profile.Name)
-                }
-                $agyModel = $agyModels[0]
-            }
-            else {
-                $auth = if ($profile.Provider -eq 'codex') { 'auth.json' } else { '.credentials.json' }
-                if (-not (Test-Path -LiteralPath (Join-Path $profile.Home $auth) -PathType Leaf)) {
-                    throw 'LOGIN REQUIRED: profile credentials file is missing.'
-                }
-                if ($profile.Provider -eq 'codex') {
-                    if (-not $codexExe) { $codexExe = Get-CodexRateLimitExecutable }
-                }
-                else {
-                    if (-not $claudeExe) { $claudeExe = Get-ClaudeRateLimitExecutable }
-                }
-            }
-        }
-        catch {
-            $canProbe = $false
-            $status = 'FAILED'
-            $failed++
-            $details.Add($_.Exception.Message)
-        }
-
-        if ($canProbe -and $profile.Provider -eq 'antigravity') {
-            if ($NoPing) {
-                $status = ("not pinged ({0})" -f $agyModel.Slug)
-            }
-            else {
-                try {
-                    $status = Invoke-AgyPoolPing -Exe $agyEnv.Exe -CandidateModels $agyModels -Cwd $scratch -Timeout $TimeoutSeconds
-                }
-                catch {
-                    $status = 'FAILED'
-                    $failed++
-                    $details.Add($_.Exception.Message)
-                }
-            }
-            # agy CLI exposes no documented per-pool usage percentage endpoint; never guess.
-            $details.Add('Antigravity CLI per-pool quota usage is unavailable (use Antigravity Desktop swarm models for live percentages).')
-        }
-        elseif ($canProbe -and $profile.Provider -eq 'codex') {
-            $probe = Invoke-CodexPingDashboard -Profile $profile -Exe $codexExe -Root $root -Scratch $scratch -Timeout $TimeoutSeconds -Delay $ProbeDelaySeconds -Inspect:$NoPing -Force:$ForcePing
-            $status = $probe.Status
-            if ($probe.Failed) { $failed++ }
-            $five = $probe.FiveHour; $week = $probe.Weekly; $other = $probe.Other; $banked = $probe.Banked; $bankedCount = $probe.BankedCount
-            if ($probe.Detail) { $details.Add($probe.Detail) }
-        }
-        elseif ($canProbe) {
-            # Preserve the Claude starter. Unlike Codex
-            # detection, Claude does not expose the same sliding-anchor behavior.
-            if (-not $NoPing) {
-                try { $status = Invoke-ClaudeAccountPing -Profile $profile -Exe $claudeExe -Cwd $scratch -Timeout $TimeoutSeconds }
-                catch { $status = 'FAILED'; $failed++; $details.Add($_.Exception.Message) }
-            }
-            try {
-                $windows = Get-ClaudeOAuthWindows -ProfileHome $profile.Home -Exe $claudeExe
-                $five = $windows.FiveHour; $week = $windows.Weekly; $banked = $windows.Banked; $bankedCount = $windows.BankedCount
-                if ($null -eq $five -and $null -eq $week) { $details.Add('Quota windows not provided by this account.') }
-            }
-            catch { $details.Add(("Claude quota read unavailable ({0}; independent of ping)." -f $_.Exception.Message)) }
-        }
-        if ($null -ne $other) {
-            $details.Add(("Other quota ({0} min): {1}, reset {2}" -f $other.WindowDurationMins, (Format-WindowUsage $other), (Format-WindowReset $other)))
-        }
-        $rows.Add([pscustomobject]@{
-            Account = $profile.Key; Ping = $status
-            '5h used' = Format-WindowUsage $five
-            '5h reset' = Format-WindowReset $five
-            'Weekly used' = Format-WindowUsage $week
-            'Next weekly reset' = Format-WindowReset $week
-            'Banked resets' = $bankedCount
-            'Banked reset expiry' = $banked
-            Detail = ($details -join ' | ')
-        })
+    foreach ($profile in $profiles) { $rows.Add((Get-PingAccountRow $profile)) }
+    $interactive = -not $NoPing -and -not $NonInteractive -and (Test-PingInteractive)
+    Invoke-PingLoginRepair -Rows $rows -Interactive $interactive -Recheck {
+        param($affected)
+        $script:cache = New-PingCache
+        foreach ($row in $affected) { Get-PingAccountRow $row.Profile }
     }
 }
 finally {
@@ -451,6 +480,7 @@ foreach ($row in $rows) {
     Write-Host ("    5h reset: {0}" -f $row.'5h reset')
 }
 foreach ($row in $rows) { if ($row.Detail) { Write-Host ("  {0}: {1}" -f $row.Account, $row.Detail) } }
+$failed = @($rows | Where-Object { $_.Kind }).Count
 if ($NoPing) { Write-Host ("Inspected {0} profiles (no model requests)." -f $rows.Count) }
 else {
     $pinged = @($rows | Where-Object { $_.Ping -like 'OK*' }).Count
