@@ -21,10 +21,15 @@ $usage = @(foreach ($account in $accounts) {
         FiveHourReset = $null
         WeeklyUsedPercent = $null
         WeeklyReset = $null
+        WeeklyUsageTargetPercent = $account.WeeklyUsageTargetPercent
+        WeeklyTargetDeficit = $null
+        WeeklyTargetScore = $null
+        WeeklyHeadroomScore = $null
         BankedResetsAvailable = $null
         NextBankedExpiry = $null
         Status = 'unreadable'
         Perishability = $null
+        SelectionReason = $null
         Message = $null
     }
     try {
@@ -47,8 +52,17 @@ $usage = @(foreach ($account in $accounts) {
     $row
 })
 
-$now = [datetime]::UtcNow
-foreach ($row in $usage) { $row.Perishability = Get-UsagePerishability $row $now }
+$now = [DateTimeOffset]::UtcNow
+foreach ($row in $usage) {
+    if ($null -eq $row.WeeklyUsedPercent) { continue }
+    $reset = if ($null -ne $row.WeeklyReset) { ([DateTimeOffset]$row.WeeklyReset).ToUnixTimeSeconds() }
+    $score = Get-QueueWeeklyUsageScore -UsedPercent $row.WeeklyUsedPercent -TargetPercent $row.WeeklyUsageTargetPercent -ResetsAt $reset -NowUtc $now
+    $row.WeeklyTargetDeficit = $score.TargetDeficit
+    $row.WeeklyTargetScore = $score.TargetScore
+    $row.WeeklyHeadroomScore = $score.HeadroomScore
+    # Keep the field used by existing JSON callers for readings with a future reset.
+    if ($null -ne $reset -and [DateTimeOffset]$row.WeeklyReset -gt $now) { $row.Perishability = $score.HeadroomScore }
+}
 if ($Pick) {
     $result = Select-WorkerUsage $usage $now
     if ($null -eq $result -and -not $Json) {

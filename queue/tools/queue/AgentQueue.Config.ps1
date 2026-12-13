@@ -201,6 +201,20 @@ function Get-QueueSettingStrings {
     }
 }
 
+function Get-QueueWeeklyUsageTarget {
+    param([Parameter(Mandatory)][hashtable]$Entry, [string]$Label = 'queue.Accounts entry')
+    if (-not $Entry.ContainsKey('WeeklyUsageTargetPercent')) { return 90.0 }
+    $value = $Entry.WeeklyUsageTargetPercent
+    $target = 0.0
+    if (($value -isnot [ValueType] -and $value -isnot [string]) -or
+        -not [double]::TryParse([string]$value, [Globalization.NumberStyles]::Float,
+            [Globalization.CultureInfo]::InvariantCulture, [ref]$target) -or
+        [double]::IsNaN($target) -or $target -lt 0 -or $target -gt 100) {
+        throw "$Label.WeeklyUsageTargetPercent must be a number from 0 to 100."
+    }
+    return $target
+}
+
 function Test-QueueSettings {
     <# What the engine refuses before anything is claimed, however the layers got there:
        - a control character in a string (a double-quoted YAML string turns "\f", "\t", "\n", "\r", "\b" of a
@@ -209,6 +223,18 @@ function Test-QueueSettings {
          tooling path must resolve in each task's own worktree, not in the main checkout,
        - an unknown key under a mapping whose keys are all known (a warning). #>
     param([Parameter(Mandatory)][hashtable]$Section, [Parameter(Mandatory)][string]$ProjectRoot)
+    if ($Section.ContainsKey('Accounts')) {
+        $accounts = @($Section.Accounts)
+        for ($index = 0; $index -lt $accounts.Count; $index++) {
+            $entry = $accounts[$index]
+            if ($entry -isnot [hashtable]) { continue }
+            $label = "queue.Accounts[$index]"
+            if ($entry.ContainsKey('Weight')) {
+                Write-Warning "$label uses obsolete Weight, which has no effect on this engine. Remove Weight from the account settings and use WeeklyUsageTargetPercent (90 by default, for example 75 for a shared subscription)."
+            }
+            $null = Get-QueueWeeklyUsageTarget -Entry $entry -Label $label
+        }
+    }
     $freeText = @('RepairScope', 'PreflightHint', 'Notes')
     foreach ($item in @(Get-QueueSettingStrings -Value $Section -Path 'queue')) {
         $pattern = if ($freeText -contains $item.Leaf) { '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' } else { '[\x00-\x1f\x7f]' }

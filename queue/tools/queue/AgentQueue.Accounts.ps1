@@ -37,9 +37,7 @@ function Get-QueueAccounts {
             WindowsSandbox = $windowsSandbox
             Key      = ('{0}:{1}' -f ([string]$entry.Provider).ToLowerInvariant(), [string]$entry.Name)
             HighModel = $(if ($entry.ContainsKey('HighModel')) { [string]$entry.HighModel } else { '' })
-            # Soft preference: below 1.0 the account is spent a little less eagerly (needs proportionally
-            # more unspent weekly capacity to outrank an equivalent account); it never leaves the pool.
-            Weight   = $(if ($entry.ContainsKey('Weight')) { [double]$entry.Weight } else { 1.0 })
+            WeeklyUsageTargetPercent = Get-QueueWeeklyUsageTarget -Entry $entry
             # 'subscription' (rolling 5-hour/weekly windows) or 'api' (Console API credits that renew
             # monthly; AgentQueue.ApiAccount.ps1). Only Claude has an API kind.
             Kind     = $(if ($entry.ContainsKey('Kind') -and [string]$entry.Kind -eq 'api' -and ([string]$entry.Provider).ToLowerInvariant() -eq 'claude') { 'api' } else { 'subscription' })
@@ -199,21 +197,6 @@ function Get-QueueAccountLastUsed {
     return [datetime]::MinValue
 }
 
-function Test-QueueCandidateBetter {
-    <# True when candidate A should be spent before B (healthy tier). Explicit comparison: Sort-Object ties
-       are not stable in Windows PowerShell 5.1. Fewer runs already in flight wins first, so parallel
-       slots spread over the accounts before any account takes a second task; then higher weighted
-       weekly perishability; then the account with less of its rolling window used; then the sooner
-       weekly reset; then least recently used; then config order. #>
-    param($A, $B)
-    if ($A.Busy -ne $B.Busy) { return ($A.Busy -lt $B.Busy) }
-    if ($A.Perishability -ne $B.Perishability) { return ($A.Perishability -gt $B.Perishability) }
-    if ($A.FiveHourUsed -ne $B.FiveHourUsed) { return ($A.FiveHourUsed -lt $B.FiveHourUsed) }
-    if ($A.WeeklyReset -ne $B.WeeklyReset) { return ($A.WeeklyReset -lt $B.WeeklyReset) }
-    if ($A.LastUsed -ne $B.LastUsed) { return ($A.LastUsed -lt $B.LastUsed) }
-    return ($A.Index -lt $B.Index)
-}
-
 function Select-QueueBest {
     param([object[]]$Items, [scriptblock]$Better)
     $best = $null
@@ -228,8 +211,9 @@ function Select-QueueAgentAccount {
         Only providers allowed by the runner agent and the task's own `agent:` affinity compete. An
         account is skipped while cooling down, when its login is rejected, when a usage window is
         exhausted, or when it is below the hard reserve. Among the rest, in tiers:
-          1. whole-task: both windows above the headroom floors. Spend first the account whose unspent
-             weekly capacity is closest to being forfeited (headroom / hours to reset, times its Weight).
+          1. whole-task: both windows above the headroom floors. Prefer fewer in flight, then the
+             greatest weekly target deficit per hour until reset. If all of those accounts are at
+             target, compare actual weekly headroom per hour instead.
           2. blind: usage could not be read (CLI changed, timeout). Provider order, then least recently used.
           3. unmetered: local models (qwen). Used before idling.
         Antigravity accounts (opt-in: listed in AutoOrder or pinned) are metered like Claude and Codex.
@@ -258,8 +242,6 @@ function Select-QueueAgentAccount {
         # Parallel slots: account key -> runs already in flight on it. Within every tier the account
         # with fewer runs in flight goes first, so slots spread over the accounts before any one takes
         # a second task; each run is also charged InFlightCost (5h and weekly percent) for the floors.
-        # (With the charge alone, three slots still chose the same account, because its weekly
-        # perishability stayed ahead after a 3% charge per run.)
         [hashtable]$InFlight = @{},
         [switch]$ForReview,
         [switch]$Preflight,
@@ -508,12 +490,11 @@ function Select-QueueAgentAccount {
             $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = ("{0} headroom below the {1}% hard reserve ({2})" -f ($readiness.ReserveWindows -join ' and '), $reserve, (Format-QueueAgentHeadroom -Readiness $readiness)) })
             continue
         }
-        $weekly = Get-QueueAgentAccountPerishability -Window $windows.Weekly -NowUtc $nowUtc
+        $weekly = Get-QueueWeeklyUsageScore -UsedPercent $windows.Weekly.UsedPercent -TargetPercent $account.WeeklyUsageTargetPercent -ResetsAt $windows.Weekly.ResetsAt -NowUtc $nowUtc
         $record | Add-Member -NotePropertyName Windows -NotePropertyValue $windows
         $record | Add-Member -NotePropertyName Readiness -NotePropertyValue $readiness
-        $record | Add-Member -NotePropertyName Perishability -NotePropertyValue ([Math]::Round($weekly * [double]$account.Weight, 4))
+        $record | Add-Member -NotePropertyName Weekly -NotePropertyValue $weekly
         $record | Add-Member -NotePropertyName FiveHourUsed -NotePropertyValue ([double]$windows.FiveHour.UsedPercent)
-        $record | Add-Member -NotePropertyName WeeklyReset -NotePropertyValue $(if ($null -eq $windows.Weekly.ResetsAt) { [long]::MaxValue } else { [long]$windows.Weekly.ResetsAt })
         $known.Add($record)
     }
 
@@ -529,10 +510,13 @@ function Select-QueueAgentAccount {
                 if ($a.Busy -ne $b.Busy) { return ($a.Busy -lt $b.Busy) }
                 if ($a.Readiness.WeeklyHeadroom -ne $b.Readiness.WeeklyHeadroom) { return ($a.Readiness.WeeklyHeadroom -lt $b.Readiness.WeeklyHeadroom) }
                 if ($a.Readiness.FiveHourHeadroom -ne $b.Readiness.FiveHourHeadroom) { return ($a.Readiness.FiveHourHeadroom -lt $b.Readiness.FiveHourHeadroom) }
-                return (Test-QueueCandidateBetter -A $a -B $b) }
+                return (Test-QueueCandidateBetter -A $a -B $b -UseHeadroom) }
         }
         $best = Select-QueueBest -Items $whole -Better $better
-        return (& $result $best 'whole-task' ("{0}; weekly perishability {1}; {2} in flight" -f (Format-QueueAgentHeadroom -Readiness $best.Readiness), $best.Perishability, $best.Busy))
+        $ranking = if ($drain) { 'drain: fewest in flight, then least weekly and rolling headroom' }
+        elseif ($best.Weekly.TargetDeficit -gt 0) { 'fewest in flight, then highest weekly target score' }
+        else { 'fewest in flight; all whole-task accounts in that group met their targets; ranked by weekly headroom score' }
+        return (& $result $best 'whole-task' ("{0}; {1}" -f $ranking, (Format-QueueCandidateUsage -Record $best)))
     }
     if ($blind.Count -gt 0) {
         $best = Select-QueueBest -Items $blind -Better { param($a, $b)
@@ -562,8 +546,8 @@ function Select-QueueAgentAccount {
         $best = Select-QueueBest -Items $known -Better { param($a, $b)
             if ($a.Busy -ne $b.Busy) { return ($a.Busy -lt $b.Busy) }
             if ($a.Readiness.Shortfall -ne $b.Readiness.Shortfall) { return ($a.Readiness.Shortfall -lt $b.Readiness.Shortfall) }
-            return (Test-QueueCandidateBetter -A $a -B $b) }
-        return (& $result $best 'fallback' ("every account is below its floor; least short: {0}" -f (Format-QueueAgentHeadroom -Readiness $best.Readiness)))
+            return (Test-QueueCandidateBetter -A $a -B $b -UseHeadroom) }
+        return (& $result $best 'fallback' ("every account is below its floor; fewest in flight, then least short (weekly headroom score breaks ties); {0}" -f (Format-QueueCandidateUsage -Record $best)))
     }
     foreach ($candidate in $resetCandidates) {
         # Only the locked child may confirm live admission and contact the reset service.
@@ -601,6 +585,14 @@ function Select-QueueAgentAccount {
     return (& $none $reason $retryAt $skipped)
 }
 
+function Format-QueueCandidateUsage {
+    param([Parameter(Mandatory)]$Record)
+    $weekly = $Record.Weekly
+    return ('{0}; weekly used {1:0.##}% (target {2:0.##}%, deficit {3:0.####} pp); reset-aware scores {4:G4} target, {5:G4} headroom (pp/h); {6} in flight' -f
+        (Format-QueueAgentHeadroom -Readiness $Record.Readiness), $weekly.UsedPercent, $weekly.TargetPercent,
+        $weekly.TargetDeficit, $weekly.TargetScore, $weekly.HeadroomScore, $Record.Busy)
+}
+
 function Format-QueueAccountSelection {
     <# Human-readable lines for the console and the dry run. #>
     param([Parameter(Mandatory)]$Selection)
@@ -608,7 +600,7 @@ function Format-QueueAccountSelection {
     foreach ($skip in @($Selection.Skipped)) { $lines += ("  skipped {0}: {1}" -f $skip.Name, $skip.Reason) }
     foreach ($record in @($Selection.Candidates)) {
         if ($null -ne $Selection.Account -and $record.Account.Key -eq $Selection.Account.Key) { continue }
-        $lines += ("  passed over {0}: {1}; weekly perishability {2}; {3} in flight" -f $record.Account.Key, (Format-QueueAgentHeadroom -Readiness $record.Readiness), $record.Perishability, $record.Busy)
+        $lines += ("  passed over {0}: {1}" -f $record.Account.Key, (Format-QueueCandidateUsage -Record $record))
     }
     if ($null -ne $Selection.Account) { $lines += ("  chose {0} [{1}] {2}" -f $Selection.Account.Key, $Selection.Tier, $Selection.Reason) }
     return $lines
