@@ -376,7 +376,10 @@ function Get-MetadataValue {
     $block = Get-QueueMetadataBlock -Body $Body
     $match = [regex]::Match($block, '(?m)^' + [regex]::Escape($Name) + ':[ \t]*(.*?)[ \t]*$')
     if (-not $match.Success) { return '' }
-    return $match.Groups[1].Value.Trim().Trim('"').Trim("'")
+    $value = $match.Groups[1].Value.Trim()
+    # A YAML comment after an unquoted value (`agent: codex  # why`) is not part of it.
+    if ($value -notmatch '^["'']') { $value = ($value -replace '(^|\s)#.*$', '').Trim() }
+    return $value.Trim('"').Trim("'")
 }
 
 function Get-QueueDependencies {
@@ -567,8 +570,12 @@ function Get-QueueTaskAccountProblem {
         return "agent: $agent contradicts account: $pin (a $provider account); set agent to $provider or any, or $release"
     }
     $difficulty = Get-QueueDifficulty -Body $Body
-    if ($difficulty -in @('complex', 'modeling') -and $provider -notin @('claude', 'codex')) {
-        return "difficulty $difficulty runs only on Claude or Codex, but account: $pin is a $provider account; $release"
+    if ($difficulty -eq 'complex' -and $provider -notin @('claude', 'codex')) {
+        return "difficulty complex runs only on Claude or Codex, but account: $pin is a $provider account; $release"
+    }
+    # An explicit Antigravity pin may run modeling work (Select-QueueAgentAccount never routes it there unasked).
+    if ($difficulty -eq 'modeling' -and $provider -notin @('claude', 'codex', 'antigravity')) {
+        return "difficulty modeling runs only on Claude, Codex or a pinned Antigravity account, but account: $pin is a $provider account; $release"
     }
     if ($null -eq $Config -or -not ($Config -is [hashtable]) -or -not $Config.ContainsKey('Accounts')) { return '' }
     $entry = @(@($Config.Accounts) | Where-Object {

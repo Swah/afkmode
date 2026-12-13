@@ -39,6 +39,7 @@ function Get-QueueReadyRows {
             $agent = Get-QueueTaskAgent -Body $body
             $conflict = Get-QueueTaskRunnerConflict -Body $body -RunnerAgent $RunnerAgent -RunnerAccount $RunnerAccount
             $qwenModeling = (Get-QueueDifficulty -Body $body) -eq 'modeling' -and ($agent -eq 'qwen' -or $RunnerAgent -eq 'qwen')
+            $agyComplex = (Get-QueueDifficulty -Body $body) -eq 'complex' -and ($agent -eq 'antigravity' -or $RunnerAgent -eq 'antigravity')
             $deps = @(Get-QueueDependencies -Body $body)
             $override = Get-QueueBudgetOverride -Body $body
             $rows += [pscustomobject]@{
@@ -46,8 +47,9 @@ function Get-QueueReadyRows {
                 state = $(if ($labels -contains 'agent:running') { 'running' } else { 'ready' })
                 priority = (Get-QueuePriority -Body $body); difficulty = (Get-QueueDifficulty -Body $body); agent = $agent
                 account = (Get-QueueTaskAccount -Body $body)
-                agent_ok = (-not $conflict -and -not $qwenModeling)
-                agent_why = $(if ($conflict) { $conflict } elseif ($qwenModeling) { "modeling work does not run on Qwen (agent '$agent', watcher '$RunnerAgent')" } else { '' })
+                agent_ok = (-not $conflict -and -not $qwenModeling -and -not $agyComplex)
+                agent_why = $(if ($conflict) { $conflict } elseif ($qwenModeling) { "modeling work does not run on Qwen (agent '$agent', watcher '$RunnerAgent')" }
+                    elseif ($agyComplex) { "complex work runs only on Claude or Codex (agent '$agent', watcher '$RunnerAgent')" } else { '' })
                 run_tests = (Test-QueueFlag -Body $body -Name 'run_tests' -Default $false)
                 open_deps = @($deps | Where-Object { $open.ContainsKey($_) }); deps = $deps; unblocks = 0; Issue = $i
                 repair = ((Get-MetadataValue -Body $body -Name 'kind') -eq 'repair')

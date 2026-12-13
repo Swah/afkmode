@@ -809,8 +809,11 @@ function Invoke-QueueTask {
         if ($Worktree -and -not $reviewResume) {
             $hostCheckout = ''
             try { $hostCheckout = Get-QueueRepoRoot } catch { }
-            $browserBroker = Start-QueueBrowserBroker -Config $Config -StateRoot $stateRoot -Work $work -IssueNumber $IssueNumber -RunId $runId -Checkout $hostCheckout -ProcessLog $processLog
-            if ($browserBroker) { & $notes ("headless browser broker: pid {0}, {1}, export {2}" -f $browserBroker.Pid, $browserBroker.Origin, $browserBroker.ExportRoot) }
+            # Antigravity's terminal sandbox cannot read outside the workspace, so its answers come back into
+            # the worktree (Invoke-AntigravityRun). The provider is fixed for the whole task.
+            $browserBroker = Start-QueueBrowserBroker -Config $Config -StateRoot $stateRoot -Work $work -IssueNumber $IssueNumber -RunId $runId -Checkout $hostCheckout -ProcessLog $processLog `
+                -WorktreeDelivery:($account.Provider -eq 'antigravity')
+            if ($browserBroker) { & $notes ("headless browser broker: pid {0}, {1}, export {2}, answers {3}, host export {4}" -f $browserBroker.Pid, $browserBroker.Origin, $browserBroker.ExportRoot, $browserBroker.Delivery, $(if ($browserBroker.ExportMinutes) { 'yes' } else { 'no' })) }
         }
         $packet = New-QueueTaskPacket -Issue $issue -Repository $Repository -Branch $branch -BaseSha $baseSha `
             -Account $account -Model $model -Difficulty $difficulty -RestoredWork $restored -RestoredConflicts $restoredConflicts `

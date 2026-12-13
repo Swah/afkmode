@@ -587,7 +587,8 @@ function Invoke-AntigravityRun {
     if ($ReadOnly -or $NoEdits -or $ResumeSession) { throw 'Antigravity runs only fresh implementation sessions (no judgments, reviews or resumed sessions).' }
     if (-not (Test-AgyWorkerModel -Model $Model)) { throw "Antigravity workers need an explicit Gemini model (the Gemini quota group); got '$Model'." }
     $cli = Resolve-AgyWorkerCli
-    Assert-AgyWorkerProfile -Cli $cli -WorkingDirectory $RepoRoot
+    $excludedPlugins = @(Assert-AgyWorkerProfile -Cli $cli -WorkingDirectory $RepoRoot)
+    $pluginsPath = Join-Path $RepoRoot ($script:AgyWorkerPluginsRelative -replace '/', '\')
     # The guard hook goes where agy loads workspace hooks. A project file there would be overwritten, so refuse.
     $hooksPath = Join-Path $RepoRoot ($script:AgyWorkerHooksRelative -replace '/', '\')
     $hooksDirectory = Split-Path -Parent $hooksPath
@@ -611,16 +612,27 @@ function Invoke-AntigravityRun {
     # Subscription routing only: no key, ADC or project reaches agy. The guard file itself is a denied path.
     $environment = @{}
     foreach ($name in $script:AgyBillingEnvironment) { $environment[$name] = $null }
-    $denied = @($script:AgyWorkerHooksRelative, '.git') + @(ConvertFrom-Json -InputObject $env:AGENT_QUEUE_DENIED_PATHS)
+    $denied = @($script:AgyWorkerHooksRelative, $script:AgyWorkerPluginsRelative, '.git') + @(ConvertFrom-Json -InputObject $env:AGENT_QUEUE_DENIED_PATHS)
     $environment['AGENT_QUEUE_DENIED_PATHS'] = ConvertTo-Json -Compress -InputObject $denied
+    # The host browser broker's AGENT_QUEUE_BROWSER_* variables pass through unchanged. The host starts it with
+    # worktree delivery for this runtime (AgentQueue.Task.ps1), so the client, its channel.json and every answer
+    # and screenshot are inside the worktree: no host folder is added to the sandbox for it.
 
     $previous = $null
     $writer = $null
     $wroteHook = $false
+    $wrotePlugins = $false
     try {
         if ($createdDirectory) { $null = New-Item -ItemType Directory -Path $hooksDirectory }
+        # Every plugin folder (the operator's interactive ones included) is excluded for this session only,
+        # and the CLI must confirm that none of them loads before the model turn starts.
+        $stream = [IO.File]::Open($pluginsPath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        $wrotePlugins = $true
+        try { $bytes = $utf8.GetBytes((New-AgyWorkerPluginsJson -Exclude $excludedPlugins)); $stream.Write($bytes, 0, $bytes.Length) }
+        finally { $stream.Dispose() }
         [IO.File]::Move($hookSource, $hooksPath)
         $wroteHook = $true
+        Assert-AgyWorkerPluginsExcluded -Cli $cli -WorkingDirectory $RepoRoot -SettingsPath $settingsPath
         $writer = [IO.StreamWriter]::new($EventsPath, $false, $utf8)
         $writer.AutoFlush = $true
         $previous = Set-QueueEnvironment -Values $environment
@@ -632,7 +644,8 @@ function Invoke-AntigravityRun {
     finally {
         if ($null -ne $writer) { $writer.Dispose() }
         if ($null -ne $previous) { $null = Set-QueueEnvironment -Values $previous }
-        if ($wroteHook) { Remove-QueueAgyWorkerHook -Worktree $RepoRoot -RequireMatch }
+        try { if ($wrotePlugins) { Remove-QueueAgyWorkerPlugins -Worktree $RepoRoot -RequireMatch } }
+        finally { if ($wroteHook) { Remove-QueueAgyWorkerHook -Worktree $RepoRoot -RequireMatch } }
         if ($createdDirectory -and (Test-Path -LiteralPath $hooksDirectory) -and -not (Get-ChildItem -LiteralPath $hooksDirectory -Force | Select-Object -First 1)) {
             Remove-Item -LiteralPath $hooksDirectory -Force -ErrorAction SilentlyContinue
         }

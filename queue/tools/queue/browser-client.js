@@ -2,8 +2,10 @@
 'use strict';
 // Worker side of the host's headless browser broker (protocol afkmode.browser/1, docs/browser-broker.md).
 // Runs inside the worker's sandbox and only touches files: it writes one request into the run's requests
-// folder (in the worktree) and waits for the broker's answer in its host-only responses folder. It starts
-// no browser, opens no socket and needs no rights beyond the worktree.
+// folder (in the worktree) and waits for the broker's answer in AGENT_QUEUE_BROWSER_RESPONSES: the host-only
+// responses folder, or, in worktree delivery (a sandbox that cannot read outside the worktree, such as
+// Antigravity's), <worktree>/.agent-run/browser/responses. It starts no browser, opens no socket and needs
+// no rights beyond the worktree.
 //
 //   node "%AGENT_QUEUE_BROWSER_CLIENT%" start [--page index.html?x=1] [--width 1280] [--height 720] [--touch]
 //   node "%AGENT_QUEUE_BROWSER_CLIENT%" status
@@ -15,6 +17,7 @@
 //   node "%AGENT_QUEUE_BROWSER_CLIENT%" resize --width 800 --height 600
 //   node "%AGENT_QUEUE_BROWSER_CLIENT%" wait --ms 1000
 //   node "%AGENT_QUEUE_BROWSER_CLIENT%" close
+//   node "%AGENT_QUEUE_BROWSER_CLIENT%" export   (the host runs the project's configured export, if any)
 //   node "%AGENT_QUEUE_BROWSER_CLIENT%" raw '<json args>' --op <op>   (the same operations, arguments as JSON)
 //
 // Prints the broker's JSON answer. Exit code 0 when the operation succeeded, 1 when the broker refused or
@@ -36,7 +39,17 @@ const env = {
   responses: process.env.AGENT_QUEUE_BROWSER_RESPONSES || '',
   run: process.env.AGENT_QUEUE_BROWSER_RUN || '',
   session: process.env.AGENT_QUEUE_BROWSER_SESSION || '',
+  exportMinutes: Number(process.env.AGENT_QUEUE_BROWSER_EXPORT_MINUTES || 0),
 };
+if (!env.requests || !env.responses || !env.run || !env.session) {
+  // Worktree delivery puts this client in <worktree>/.agent-run/browser with the same values in
+  // channel.json, for a runtime whose terminal does not pass the variables through.
+  try {
+    const channel = JSON.parse(fs.readFileSync(path.join(__dirname, 'channel.json'), 'utf8'));
+    for (const k of ['requests', 'responses', 'run', 'session']) if (!env[k] && typeof channel[k] === 'string') env[k] = channel[k];
+    if (!env.exportMinutes && typeof channel.export_minutes === 'number') env.exportMinutes = channel.export_minutes;
+  } catch (_) { /* no channel file: not enabled */ }
+}
 if (!env.requests || !env.responses || !env.run || !env.session) {
   out({ ok: false, error: { code: 'not_enabled', message: 'The headless browser broker is not enabled for this run (AGENT_QUEUE_BROWSER_* is not set). The project opts in with queue.BrowserBroker; see docs/browser-broker.md.' } }, 2);
 }
@@ -72,7 +85,9 @@ const tmp = path.join(env.requests, `${id}.tmp`);
 fs.writeFileSync(tmp, JSON.stringify(request));
 fs.renameSync(tmp, path.join(env.requests, `${id}.json`));
 
-const timeoutMs = (Number.isFinite(flags.timeout) && flags.timeout > 0 ? flags.timeout : (op === 'start' ? 120 : 60)) * 1000;
+// An export answers by itself within its host limit (the broker stops it then), so the client waits a little longer.
+const defaultSeconds = op === 'start' ? 120 : (op === 'export' ? Math.max(env.exportMinutes, 1) * 60 + 60 : 60);
+const timeoutMs = (Number.isFinite(flags.timeout) && flags.timeout > 0 ? flags.timeout : defaultSeconds) * 1000;
 const responsePath = path.join(env.responses, `${id}.json`);
 const began = Date.now();
 (function poll() {
@@ -83,7 +98,7 @@ const began = Date.now();
     try { response = JSON.parse(text); } catch (_) { return setTimeout(poll, 50); }
     if (response.ok && op === 'screenshot' && flags.evidence && process.env.AGENT_QUEUE_EVIDENCE_DIR && response.result && response.result.path) {
       // A copy for the owner, made by the worker itself into its own evidence folder.
-      const dest = path.join(process.env.AGENT_QUEUE_EVIDENCE_DIR, path.basename(response.result.path));
+      const dest = path.join(process.env.AGENT_QUEUE_EVIDENCE_DIR, `${args.name}.png`);
       try { fs.copyFileSync(response.result.path, dest); response.result.evidence = dest; } catch (e) { response.result.evidence_error = e.message; }
     }
     return out(response, response.ok ? 0 : 1);

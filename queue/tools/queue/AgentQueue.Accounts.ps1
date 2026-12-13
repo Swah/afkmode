@@ -257,7 +257,12 @@ function Select-QueueAgentAccount {
     elseif ($TaskAccount -and $TaskAccount -ne 'auto' -and $TaskAccount.Contains(':')) { $allowed = @(($TaskAccount -split ':', 2)[0]) }
     if ($TaskAgent -ne 'any') { $allowed = @($allowed | Where-Object { $_ -eq $TaskAgent }) }
     if ($ForReview) { $allowed = @($allowed | Where-Object { $_ -ne 'antigravity' }) }
-    if ($Difficulty -in @('complex', 'modeling')) { $allowed = @($allowed | Where-Object { $_ -in @('claude', 'codex') }) }
+    # Complex and modeling work runs on Claude or Codex. Modeling also runs on Antigravity, but only when the
+    # task or the watcher asks for it (agent, account pin or -Agent), never from AutoOrder.
+    $tierProviders = @('claude', 'codex')
+    if ($Difficulty -eq 'modeling' -and ($RunnerAgent -eq 'antigravity' -or $TaskAgent -eq 'antigravity' -or
+            ($TaskAccount -and $TaskAccount.StartsWith('antigravity:')))) { $tierProviders += 'antigravity' }
+    if ($Difficulty -in @('complex', 'modeling')) { $allowed = @($allowed | Where-Object { $_ -in $tierProviders }) }
     # Qwen runs only genuinely simple work, one local run at a time: never a
     # high-difficulty task or a review unless pinned to it, and never beside another Qwen run.
     $qwenPinned = $RunnerAgent -eq 'qwen' -or $TaskAgent -eq 'qwen'
@@ -284,6 +289,7 @@ function Select-QueueAgentAccount {
             elseif ($RunnerAgent -ne 'auto' -and $RunnerAgent -ne $pinned.Provider) { "this watcher runs only '$RunnerAgent'" }
             elseif ($TaskAgent -ne 'any' -and $TaskAgent -ne $pinned.Provider) { "the task's agent is '$TaskAgent'" }
             elseif ($pinned.Provider -eq 'qwen' -and $Difficulty -in @('complex', 'modeling')) { "difficulty $Difficulty does not run on Qwen" }
+            elseif ($pinned.Provider -eq 'antigravity' -and $Difficulty -eq 'complex') { 'difficulty complex runs only on Claude or Codex' }
             elseif ($pinned.Provider -eq 'qwen' -and @($InFlight.Keys | Where-Object { ([string]$_).StartsWith('qwen:') -and [int]$InFlight[$_] -gt 0 }).Count -gt 0) { $null }
             elseif ($ForReview) { 'reviews do not use task pins' }
             else { 'the runner or difficulty excludes it' }
