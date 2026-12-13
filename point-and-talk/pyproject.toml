@@ -36,9 +36,10 @@ packages = ["src/afkmode_talk"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "skills/point-and-talk-review" = "afkmode_talk/skill"
+"web" = "afkmode_talk/web"
 
 [tool.hatch.build.targets.sdist]
-include = ["src/afkmode_talk", "skills", "tests", "README.md"]
+include = ["src/afkmode_talk", "skills", "web", "tests", "README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

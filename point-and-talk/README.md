@@ -72,6 +72,17 @@ talk:
   auto_review: false                 # true opens an agent review when a hotkey recording's transcript is ready (default false)
 ```
 
+## 🌐 Playtests of a browser game
+
+Testers of a hosted web game need to install nothing. Add the recorder module from [`web/`](web/README.md) to your game: after the tester agrees, it records only the game canvas, their microphone, where they point and click, and your game events. Your game uploads the result to your own storage, or the tester downloads one file. Then:
+
+```
+afkmode talk web-recorder --copy-to path/to/your-game/web     # a copy of the recorder that matches your afkmode
+afkmode talk import-bundle playtest.zip --project my-game --commit 0123abcd
+```
+
+`import-bundle` checks the bundle, makes an ordinary session from it and transcribes it locally; frames, `mouse`, events, review and triage work as usual. [web/README.md](web/README.md) has the integration API, the consent text to show testers, the upload hook, the bundle format, supported browsers and measured limits.
+
 ## 🔌 Optional extras
 
 - 📋 **Project review rules:** point `talk.review.adapter` at a markdown file with your project's conventions.
@@ -167,7 +178,7 @@ Review the inventory. Create an empty issue titled `Point and Talk evidence migr
 
 Use a new dry run to verify the result. Open representative issues and comments as an authorized viewer to verify inline media. Resolve directory links and other manual references, including tracked reports, draft packets, wikis, discussions, cross-repository links and commit-pinned URLs. Approve cleanup separately only after the inventory is clear and access is verified. Branch deletion can leave historical objects in GitHub storage. The migration command leaves the branch and history intact.
 
-Other commands mirror what the review needs: `status`, `pause`, `process`, `import` (a video from any screen recorder), `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `glitches`, `clip`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
+Other commands mirror what the review needs: `status`, `pause`, `process`, `import` (a video from any screen recorder), `import-bundle` (a [web recorder](web/README.md) bundle), `web-recorder`, `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `glitches`, `clip`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
 
 A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata), `mouse.csv` and, when configured, `events.jsonl` and `artifacts/`. Times everywhere are seconds on the recording file's timeline, which leaves out paused time.
 

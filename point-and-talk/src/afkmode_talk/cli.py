@@ -13,7 +13,7 @@ from pathlib import Path
 
 from afkmode_core.config import ConfigError
 
-from . import SKILL_DIR, __version__
+from . import SKILL_DIR, WEB_DIR, __version__
 from . import config as cfgmod
 from . import media, notify, recorder, sessions
 from . import platform as plat
@@ -189,6 +189,16 @@ def cmd_import(cfg, a):
     if not a.no_process:
         from . import transcribe
         transcribe.process(session, cfg, track=a.track, echo=print)
+
+
+def cmd_import_bundle(cfg, a):
+    from . import bundle
+    try:
+        bundle.import_bundle(Path(a.bundle), cfg, project=a.project, commit=a.commit, branch=a.branch, build=a.build,
+                             note=a.note, tester=a.tester, max_gb=a.max_gb, process=not a.no_process, echo=print)
+    except bundle.BundleError as exc:
+        print(f"error: the bundle was not imported: {exc}", file=sys.stderr)
+        return 2
 
 
 def cmd_list(cfg, a):
@@ -407,6 +417,33 @@ def cmd_skill_path(cfg, a):
     print(skill_path())
 
 
+def web_dir() -> Path:
+    """Folder of the browser recorder: the packaged copy, or the repository's ``web`` folder in a source checkout."""
+    for folder in (WEB_DIR, Path(__file__).resolve().parents[2] / "web"):
+        if (folder / "point-and-talk-recorder.js").is_file():
+            return folder
+    raise FileNotFoundError("The web recorder was not found in this installation.")
+
+
+def cmd_web_recorder(cfg, a):
+    import base64
+    import hashlib
+    import re
+    folder = web_dir()
+    script = folder / "point-and-talk-recorder.js"
+    data = script.read_bytes()
+    m = re.search(rb'RECORDER_VERSION = "([^"]+)"', data)
+    info = {"path": str(script), "example": str(folder / "example"), "recorder_version": m.group(1).decode() if m else None,
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "integrity": "sha384-" + base64.b64encode(hashlib.sha384(data).digest()).decode()}
+    if a.copy_to:
+        dest = Path(a.copy_to)
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(script, dest / script.name)
+        info["copied_to"] = str(dest / script.name)
+    _print(info)
+
+
 # --- parser -----------------------------------------------------------------------------------------------
 
 def add_commands(sub) -> None:
@@ -449,6 +486,19 @@ def add_commands(sub) -> None:
     sp.add_argument("--track", type=int, default=0, help="audio track index holding the microphone")
     sp.add_argument("--no-process", action="store_true")
     sp.set_defaults(fn=cmd_import)
+
+    sp = sub.add_parser("import-bundle", help="make a session from a web recorder bundle (zip or folder) and "
+                                              "transcribe it locally")
+    sp.add_argument("bundle", help="the bundle zip a tester exported, or the folder of parts your storage received")
+    sp.add_argument("--project", help="project the recording belongs to (default: talk.default_project)")
+    sp.add_argument("--commit", help="commit the tested build was made from (default: the bundle's build metadata)")
+    sp.add_argument("--branch", help="branch of that commit (default: the bundle's build metadata)")
+    sp.add_argument("--build", help="build version (default: the bundle's build metadata)")
+    sp.add_argument("--tester", help="who submitted it, stored as source.submitted_by (a label, not an address)")
+    sp.add_argument("--note")
+    sp.add_argument("--max-gb", type=float, default=8.0, help="refuse bundles larger than this (default 8)")
+    sp.add_argument("--no-process", action="store_true", help="import only; transcribe later with `process`")
+    sp.set_defaults(fn=cmd_import_bundle)
 
     sp = sub.add_parser("list", help="list sessions, newest first")
     sp.add_argument("--project")
@@ -569,6 +619,10 @@ def add_commands(sub) -> None:
     sp.add_argument("--dry-run", action="store_true", help="list what would be created or removed")
     sp.add_argument("--no-start", action="store_true", help="do not (re)start the listener now")
     sp.set_defaults(fn=cmd_setup)
+
+    sp = sub.add_parser("web-recorder", help="where the browser recorder for web playtests is, its version and hashes")
+    sp.add_argument("--copy-to", help="copy point-and-talk-recorder.js into this folder (your game's web files)")
+    sp.set_defaults(fn=cmd_web_recorder)
 
     sub.add_parser("skill-path", help="print the folder of the review skill, to link into an agent's skills folder"
                    ).set_defaults(fn=cmd_skill_path)

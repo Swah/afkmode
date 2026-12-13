@@ -398,7 +398,7 @@ def load(session: Path, crop: str | None = None) -> tuple[Track, dict]:
     if not path.exists():
         why = mouse_meta.get("error") or mouse_meta.get("reason")
         raise NoMouseLog(f"No mouse log in {session.name}: {FILE} is written only by Point and Talk's own recorder "
-                         "on Windows with capture.log_mouse on, so imported videos and sessions recorded before "
+                         "on Windows with capture.log_mouse on (or imported from a web recorder bundle), so imported videos and sessions recorded before "
                          "the cursor log existed have none." + (f" ({why})" if why else ""))
     offset, offset_source = _file_start(session, rec_meta)
     video = ((rec_meta.get("timeline") or {}).get("video") or [{}])[0]

@@ -292,7 +292,7 @@ def render_markdown(meta: dict, doc: dict) -> str:
         + (f" ({p.get('unknown_reason')})" if p.get("unknown_reason") else ""),
         f"- Branch / commit: {p.get('branch') or 'unknown'} @ {commit}"
         + (f", working tree had {p.get('changed_files')} changed files" if p.get("dirty") else
-           (", clean working tree" if p.get("commit") else "")),
+           (", clean working tree" if p.get("commit") and p.get("dirty") is False else "")),
         f"- Build: {build or 'unknown'}",
     ]
     lines = [
