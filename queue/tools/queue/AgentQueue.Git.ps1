@@ -859,7 +859,12 @@ function Invoke-QueueGitIndexed {
     $old = [Environment]::GetEnvironmentVariable('GIT_INDEX_FILE', 'Process')
     [Environment]::SetEnvironmentVariable('GIT_INDEX_FILE', $IndexPath, 'Process')
     try { return (Invoke-QueueGit -RepoRoot $RepoRoot -Arguments $Arguments) }
-    finally { [Environment]::SetEnvironmentVariable('GIT_INDEX_FILE', $old, 'Process') }
+    finally {
+        # PowerShell passes $null to a .NET string as '', and newer .NET keeps an empty variable instead of
+        # deleting it: every later git call of this process would then use an empty index path.
+        if ($null -eq $old) { Remove-Item -LiteralPath 'Env:GIT_INDEX_FILE' -ErrorAction SilentlyContinue }
+        else { [Environment]::SetEnvironmentVariable('GIT_INDEX_FILE', $old, 'Process') }
+    }
 }
 
 function Get-QueueContentTree {
@@ -915,6 +920,124 @@ function Save-QueueWorkSnapshot {
         if (-not $pushed) { Write-Warning "Could not push $recovery (it is kept locally): $($p.Output)" }
     }
     return [pscustomobject]@{ Recovery = $recovery; Commit = $commit; Tree = $tree; Head = $head; Pushed = $pushed }
+}
+
+# ---- Worker-made history ----------------------------------------------------------------------
+# Only the host commits. A worker that commits anyway (a deny rule with a gap) would otherwise have
+# its commits, intermediate and possibly broken, published beside the host's, and a fully committed
+# tree looks clean, so the host's gates would not even run. The host takes the HEAD state before each
+# worker run and compares after it (and again before its own commit): see Resolve-QueueHeadChange.
+
+$script:QueueGitOperationMarkers = @('rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG')
+
+function Get-QueueHeadState {
+    <# A checkout's HEAD as the host sees it: the commit, the branch it is on ('' when detached), a
+       merge in progress (MERGE_HEAD, '' when none) and any other git operation left in progress
+       (rebase, cherry-pick, revert, bisect). #>
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    $head = ([string](Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('rev-parse', 'HEAD'))).Trim()
+    $ref = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('symbolic-ref', '-q', 'HEAD')
+    $merge = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('rev-parse', '-q', '--verify', 'MERGE_HEAD')
+    $ops = @(foreach ($name in $script:QueueGitOperationMarkers) {
+            $path = ([string](Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('rev-parse', '--path-format=absolute', '--git-path', $name))).Trim()
+            if (Test-Path -LiteralPath $path) { $name }
+        })
+    return [pscustomobject]@{
+        Head = $head
+        Ref = $(if ($ref.ExitCode -eq 0) { ([string]$ref.Output).Trim() } else { '' })
+        Merge = $(if ($merge.ExitCode -eq 0) { ([string]$merge.Output).Trim() } else { '' })
+        Operation = ($ops -join ',')
+    }
+}
+
+function Test-QueueHeadStateMoved {
+    <# Whether Current differs from the host's Expected state: another commit or branch, a new git
+       operation, or a merge the host did not start. A host merge that disappeared while HEAD stayed
+       (the worker aborted it) is not a move: the host then commits a plain change and publication
+       merges upstream again. #>
+    param([Parameter(Mandatory)]$Expected, [Parameter(Mandatory)]$Current)
+    return ($Current.Head -ne $Expected.Head -or $Current.Ref -ne $Expected.Ref -or $Current.Operation -ne $Expected.Operation -or
+        ($Current.Merge -and $Current.Merge -ne $Expected.Merge))
+}
+
+function Resolve-QueueHeadChange {
+    <# After a worker run (or before the host's commit): compares Work's HEAD with the host's Expected
+       state (Get-QueueHeadState). Unchanged: Changed = $false, nothing touched.
+       Changed: everything is first kept, untouched, on agent-recovery/<n>/<run>-worker-head (the moved
+       HEAD and every commit under it, plus the exact content with uncommitted edits; the moved branch
+       tip too when it is neither), pushed unless -Push is off. Then:
+         Ordinary (-Rebuild): the expected HEAD is an ancestor of the new one, no git operation is in
+           progress, and no merge commit brings in history other than the host's own merge in
+           progress (concluded by the worker). The task branch is pointed back at the expected HEAD
+           (the host's MERGE_HEAD restored) with the working tree and index untouched: the worker's
+           final tree becomes uncommitted edits on the expected base, which the host gates, reviews
+           and commits as its own, so no worker commit is ever published. The content is checked to be
+           exactly what was kept.
+         Otherwise (or without -Rebuild): Ordinary = $false and nothing else is moved; the caller
+           parks the task with the recovery ref.
+       Returns Changed, Ordinary, Recovery, BranchRecovery, Commits (the new commits, oldest first), Why, Head
+       and ExpectedHead. #>
+    param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)]$Expected, [Parameter(Mandatory)][int]$IssueNumber,
+        [Parameter(Mandatory)][string]$RunId, [switch]$Push, [switch]$Rebuild)
+    $current = Get-QueueHeadState -RepoRoot $Work
+    $out = [pscustomobject]@{ Changed = $false; Ordinary = $false; Recovery = ''; BranchRecovery = ''; Commits = @(); Why = ''; Head = $current.Head; ExpectedHead = $Expected.Head }
+    if (-not (Test-QueueHeadStateMoved -Expected $Expected -Current $current)) { return $out }
+    $out.Changed = $true
+    $snap = Save-QueueWorkSnapshot -RepoRoot $Work -IssueNumber $IssueNumber -RunId $RunId -Suffix '-worker-head' -Push:$Push -Always
+    $out.Recovery = [string]$snap.Recovery
+    # The task branch itself, when the worker moved it and then left it (a checkout elsewhere).
+    $branchTip = ''
+    if ($Expected.Ref) {
+        $tip = Invoke-QueueGit -RepoRoot $Work -Arguments @('rev-parse', '-q', '--verify', $Expected.Ref)
+        if ($tip.ExitCode -eq 0) { $branchTip = ([string]$tip.Output).Trim() }
+    }
+    if ($branchTip -and $branchTip -ne $Expected.Head -and $branchTip -ne $current.Head) {
+        $name = Get-QueueFreeBranchName -RepoRoot $Work -Name "agent-recovery/$IssueNumber/$RunId-worker-branch" -SameAs $branchTip
+        $null = Invoke-QueueGitChecked -RepoRoot $Work -Arguments @('update-ref', "refs/heads/$name", $branchTip)
+        if ($Push) { $null = Invoke-QueueGit -RepoRoot $Work -Arguments @('push', 'origin', $name) }
+        $out.BranchRecovery = $name
+    }
+    $listed = Invoke-QueueGit -RepoRoot $Work -Arguments @('rev-list', '--reverse', $current.Head, "^$($Expected.Head)")
+    if ($listed.ExitCode -eq 0) { $out.Commits = @(([string]$listed.Output) -split "`r?`n" | Where-Object { $_.Trim() }) }
+    $exclude = @("^$($Expected.Head)") + @(if ($Expected.Merge) { "^$($Expected.Merge)" })
+    $why = ''
+    if ($current.Operation) { $why = "a git operation is left in progress ($($current.Operation))" }
+    elseif (-not $Expected.Ref) { $why = 'the host expected a detached HEAD' }
+    elseif ($current.Merge) { $why = $(if ($current.Merge -eq $Expected.Merge) { 'HEAD moved while the host''s merge was still in progress' } else { 'a merge the host did not start is in progress' }) }
+    elseif ($branchTip -and $branchTip -ne $Expected.Head -and $branchTip -ne $current.Head) { $why = "the task branch was moved to $branchTip, apart from HEAD" }
+    elseif ((Invoke-QueueGit -RepoRoot $Work -Arguments @('merge-base', '--is-ancestor', $Expected.Head, $current.Head)).ExitCode -ne 0) {
+        $why = "HEAD $($current.Head) no longer descends from the expected $($Expected.Head) (reset, rebase or another branch)"
+    }
+    elseif ($Expected.Merge -and (Invoke-QueueGit -RepoRoot $Work -Arguments @('merge-base', '--is-ancestor', $Expected.Merge, $current.Head)).ExitCode -ne 0) {
+        $why = 'the host''s merge in progress was dropped and HEAD moved'
+    }
+    else {
+        $merges = Invoke-QueueGitChecked -RepoRoot $Work -Arguments (@('rev-list', '--merges', $current.Head) + $exclude)
+        foreach ($m in @(([string]$merges) -split "`r?`n" | Where-Object { $_.Trim() })) {
+            $parents = @(([string](Invoke-QueueGitChecked -RepoRoot $Work -Arguments @('rev-list', '--parents', '-n', '1', $m))).Trim() -split ' ' | Select-Object -Skip 2)
+            foreach ($p in $parents) {
+                if (-not $Expected.Merge -or (Invoke-QueueGit -RepoRoot $Work -Arguments @('merge-base', '--is-ancestor', $p, $Expected.Merge)).ExitCode -ne 0) {
+                    $why = "worker merge commit $m brings in history the host did not merge"
+                }
+            }
+        }
+    }
+    if ($why) { $out.Why = $why; return $out }
+    $out.Why = 'ordinary descendant of the expected HEAD'
+    if (-not $Rebuild) { return $out }
+    # The host's own candidate: its branch back on the expected HEAD, the worker's tree as edits.
+    $refNow = Invoke-QueueGit -RepoRoot $Work -Arguments @('rev-parse', '-q', '--verify', $Expected.Ref)
+    $old = if ($refNow.ExitCode -eq 0) { ([string]$refNow.Output).Trim() } else { '' }
+    $null = Invoke-QueueGitChecked -RepoRoot $Work -Arguments (@('update-ref', '-m', "queue: worker commits kept on $($snap.Recovery)", $Expected.Ref, $Expected.Head) + @(if ($old) { $old }))
+    $null = Invoke-QueueGitChecked -RepoRoot $Work -Arguments @('symbolic-ref', 'HEAD', $Expected.Ref)
+    if ($Expected.Merge) {
+        $mergeFile = ([string](Invoke-QueueGitChecked -RepoRoot $Work -Arguments @('rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD'))).Trim()
+        [IO.File]::WriteAllText($mergeFile, "$($Expected.Merge)`n", [Text.UTF8Encoding]::new($false))
+    }
+    $after = Get-QueueContentTree -RepoRoot $Work
+    if ($after -ne [string]$snap.Tree) { throw "Rebuilding the host candidate changed the content ($after, kept $($snap.Tree)); the worker's state is on $($snap.Recovery)." }
+    $out.Ordinary = $true
+    return $out
 }
 
 # A gate pass is reused when the same gate (same command, arguments and timeout, the same command

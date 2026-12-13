@@ -609,6 +609,20 @@ switch ($Command) {
         if ((Invoke-QueueGit -RepoRoot $wt -Arguments @('grep', '-l', '-e', '^<<<<<<< ', '-e', '^>>>>>>> ', '--', '.', ':!*.md')).ExitCode -eq 0) {
             throw "Issue #$Issue worktree still contains conflict markers."
         }
+        # Only the host commits (README.md, "Only the host commits"): the worker's own commits are kept on a
+        # ref and folded back into edits on the last host-owned HEAD, then committed below as one host commit.
+        $hostHead = if ($item.PSObject.Properties['host_head'] -and [string]$item.host_head) { [string]$item.host_head } else { [string]$item.base_sha }
+        $expectedState = [pscustomobject]@{ Head = $hostHead; Ref = "refs/heads/$([string]$item.branch)"; Merge = ''; Operation = '' }
+        $headChange = Resolve-QueueHeadChange -Work $wt -Expected $expectedState -IssueNumber $Issue -RunId $runId -Push -Rebuild
+        if ($headChange.Changed -and -not $headChange.Ordinary) {
+            $item.preserved_branch = [string]$headChange.Recovery
+            $item.reason = "Unexpected git history: $($headChange.Why)"
+            $item.updated_utc = [DateTime]::UtcNow.ToString('o')
+            Save-BatchManifest -Manifest $manifest
+            Out-BatchJson ([ordered]@{ status = 'history-refused'; batch_id = $BatchId; issue = $Issue; recovery = [string]$headChange.Recovery; reason = [string]$headChange.Why
+                    hint = "nothing was published; everything is kept on $($headChange.Recovery). Park the issue as blocked (park -State blocked) for the owner." })
+            exit 0
+        }
         $null = Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('add', '-A')
         $hasStaged = (Invoke-QueueGit -RepoRoot $wt -Arguments @('diff', '--cached', '--quiet')).ExitCode -ne 0
         if ($hasStaged) {
@@ -632,6 +646,9 @@ switch ($Command) {
         }
 
         $localHead = (Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('rev-parse', 'HEAD')).Trim()
+        # A later publish of this item (after missing evidence or a failed publication) starts from this host-owned HEAD.
+        $item | Add-Member -NotePropertyName 'host_head' -NotePropertyValue $localHead -Force
+        Save-BatchManifest -Manifest $manifest
         # an experiment goes only to its own explicit branch, and only with its evidence committed.
         if (Test-QueueRequiresHumanValidation -Body ([string]$issueObj.body)) {
             $targetProblem = Get-QueueExperimentTargetProblem -Body ([string]$issueObj.body) -Config $config
@@ -679,6 +696,8 @@ switch ($Command) {
             -Prepare $(if ([bool]$mapSettings.Enabled) { $prepareBlock }) -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ })
         if (-not $pub.Ok) {
             $statusName = if ($pub.Conflict) { 'conflict' } elseif ($pub.GateFailure) { 'gate-failed' } else { 'publish-failed' }
+            # Publication may have left its own merge or map-proof commit in place: that HEAD is the host's too.
+            $item | Add-Member -NotePropertyName 'host_head' -NotePropertyValue ((Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('rev-parse', 'HEAD')).Trim()) -Force
             $item.preserved_branch = [string]$pub.Recovery
             $item.reason = [string]$pub.Reason
             $item.updated_utc = [DateTime]::UtcNow.ToString('o')

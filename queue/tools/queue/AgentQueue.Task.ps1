@@ -356,10 +356,24 @@ function Resolve-QueueStaleClaim {
                 $null = Invoke-QueueGitChecked $RepoRoot @('reset', '--hard', [string]$active.base_sha)
             }
         }
-        elseif ((Test-QueueWorkingTreeClean $RepoRoot) -and $active.PSObject.Properties.Name -contains 'base_sha' -and
-            (Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD')) -ne [string]$active.base_sha) {
-            $publicationPending = $true
-            $recovery = Save-QueuePublicationCandidate $RepoRoot "agent-recovery/$($active.issue_number)/$($active.run_id)" ([string]$active.branch)
+        elseif ($active.PSObject.Properties.Name -contains 'base_sha' -and
+            ([string](Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD'))).Trim() -ne ([string]$active.base_sha).Trim()) {
+            $headNow = ([string](Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD'))).Trim()
+            $hostHead = if ($active.PSObject.Properties.Name -contains 'host_head') { ([string]$active.host_head).Trim() } else { '' }
+            if ($hostHead -and $headNow -eq $hostHead -and (Test-QueueWorkingTreeClean $RepoRoot)) {
+                # Exactly the host's own commit: a publication candidate.
+                $publicationPending = $true
+                $recovery = Save-QueuePublicationCandidate $RepoRoot "agent-recovery/$($active.issue_number)/$($active.run_id)" ([string]$active.branch)
+            }
+            else {
+                # A HEAD the host never committed (the worker's own commits, or edits on top): never a
+                # candidate. Everything is kept on a ref; the next attempt restores its final content
+                # as edits on the then-current base, and the host gates and commits it as its own.
+                $recovery = [string](Save-QueueWorkSnapshot -RepoRoot $RepoRoot -IssueNumber ([int]$active.issue_number) -RunId ([string]$active.run_id) -Suffix '-worker-head' -Push -Always).Recovery
+                foreach ($quit in @(@('rebase', '--quit'), @('cherry-pick', '--quit'), @('revert', '--quit'), @('merge', '--abort'))) { $null = Invoke-QueueGit $RepoRoot $quit }
+                $null = Invoke-QueueGitChecked $RepoRoot @('checkout', '-q', '-f', [string]$active.branch)
+                $null = Invoke-QueueGitChecked $RepoRoot @('add', '-A')
+            }
             $null = Invoke-QueueGitChecked $RepoRoot @('reset', '--hard', [string]$active.base_sha)
         }
         else { $recovery = Save-QueuePreservedWork -RepoRoot $RepoRoot -Branch ([string]$active.branch) -IssueNumber ([int]$active.issue_number) -RunId ([string]$active.run_id) -Push }
@@ -861,7 +875,7 @@ function Invoke-QueueTask {
         $freshAbove = [long](Get-QueueConfigValue -Config $Config -Name 'FixFreshAboveTokens' -Default 150000)
         # gateMemo: the last gate run of this task (tree fingerprint, lines, results, first failure),
         # so a round that changed no file does not pay for the same gates again.
-        $loop = @{ fixes = 0; judged = 0; session = ''; context = [long]0; prompt = $prompt; resume = ''; event = ''; reviewRetry = 0; attempt = 0; reviewed = 0; reviewSnap = ''; priorFindings = @(); gateMemo = $null; sessionWhy = ''; publicationGate = $null; permissionCorrections = 0; checkFixes = 0; checkBaseline = $null }
+        $loop = @{ fixes = 0; judged = 0; session = ''; context = [long]0; prompt = $prompt; resume = ''; event = ''; reviewRetry = 0; attempt = 0; reviewed = 0; reviewSnap = ''; priorFindings = @(); gateMemo = $null; sessionWhy = ''; publicationGate = $null; permissionCorrections = 0; checkFixes = 0; checkBaseline = $null; headState = $null }
         if ($resumeSession) {
             # the released run's own session goes on, in its own worktree, on the same account.
             $loop.session = $resumeSession
@@ -933,6 +947,24 @@ function Invoke-QueueTask {
             & $notes "parked as $Label`: $Reason"
             return [pscustomobject]@{ Outcome = $Outcome; Reason = $Reason }
         }
+        # Parks a HEAD change the host will not rebuild (Resolve-QueueHeadChange): everything is already on
+        # its recovery ref, and the worktree is left exactly as it is for inspection.
+        $parkHeadChange = {
+            param($Change, [string]$When)
+            $short = { param($s) if ($s) { ([string]$s).Substring(0, [Math]::Min(10, ([string]$s).Length)) } else { '' } }
+            $count = @($Change.Commits).Count
+            $text = "<!-- $script:QueueMarkerPrefix-preserved branch=$($Change.Recovery) -->`n" +
+                "**Not published: git history changed $When, and the host cannot safely rebuild its own commit from it.** $($Change.Why).`n`n" +
+                "HEAD is ``$(& $short $Change.Head)`` ($count commit(s) not in the expected ``$(& $short $Change.ExpectedHead)``). Everything is kept on ``$($Change.Recovery)``: those commits and the exact final content, uncommitted edits included" +
+                $(if ($Change.BranchRecovery) { "; the moved task branch on ``$($Change.BranchRecovery)``" } else { '' }) + '. ' +
+                $(if ($Worktree) { "The worktree ``$work`` is left as it is for inspection. " } else { "The checkout ``$work`` is left as it is: put it back on ``$branch`` at ``$(& $short $Change.ExpectedHead)`` before the queue claims again. " }) +
+                "Nothing was published, and no commit from that history will be.`n`n" +
+                "To continue, return the issue to ``agent:ready``: the next attempt restores the final content of ``$($Change.Recovery)`` as uncommitted edits on the current base, and the host gates and commits it as one commit of its own."
+            Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $text
+            Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:blocked') -Remove @('agent:running')
+            & $notes "parked as agent:blocked: unexpected HEAD change $When ($($Change.Why))"
+            return [pscustomobject]@{ Outcome = 'blocked'; Reason = "Unexpected HEAD change $When`: $($Change.Why)" }
+        }
 
         # A release for an account reason: the worktree stays as it is for the next claim of
         # this issue (Save-QueueKeptWorktree); its work is still committed and pushed. Falls back to
@@ -982,6 +1014,7 @@ function Invoke-QueueTask {
                 $result = $reviewResume.result
                 $contractError = ''
                 $stderrText = ''
+                $loop.headState = Get-QueueHeadState -RepoRoot $work
                 & $notes "resuming independent review from $preserved with the original completed result"
             }
             else {
@@ -1002,6 +1035,8 @@ function Invoke-QueueTask {
                 if ($loop.attempt -eq 1) {
                     $costBefore = Get-QueueTaskCostObservation -Account $account -RunRoot $stateRoot -RunId $runId
                 }
+                # The host's HEAD as this worker gets it; every host merge, restore or commit is already in it.
+                $loop.headState = Get-QueueHeadState -RepoRoot $work
                 try {
                     $w = Invoke-QueueWorkerRun -Work $work -Dir $roundDir -PromptText $loop.prompt -Account $account -Model $model -SchemaPath $schemaPath `
                         -RunId $runId -Role $role -ResumeSession $loop.resume -RefinementStatePath $refinementState -IssueNumber $IssueNumber -CostDifficulty $difficulty
@@ -1037,6 +1072,19 @@ function Invoke-QueueTask {
                 else { $stderrText += "`n" + (Get-QueueProviderErrorText -EventsPath $w.EventsPath) }
                 $run = $w.Run
                 & $notes ("{0} round {1} on {2} {3}: {4}" -f $role, $loop.attempt, $account.Provider, $model.Model, $(if ($contractError) { "no result ($contractError)" } else { [string]$result.status }))
+                # Only the host commits. A worker's own commits are kept on a ref and folded back into
+                # edits on the expected HEAD before anything else reads the worktree, so every path
+                # below (gates, review, commit, release, preservation) sees one host-owned candidate.
+                $headChange = Resolve-QueueHeadChange -Work $work -Expected $loop.headState -IssueNumber $IssueNumber -RunId $runId -Push:(-not $NoPublish) -Rebuild
+                if ($headChange.Changed) {
+                    & $notes ("worker moved HEAD to {0} ({1} commit(s) past {2}): {3}; kept on {4}" -f $headChange.Head, @($headChange.Commits).Count, $headChange.ExpectedHead, $headChange.Why, $headChange.Recovery)
+                    if (-not $headChange.Ordinary) { return (& $parkHeadChange $headChange 'after the worker run') }
+                    Write-Host ("Worker-made commit(s) folded back into a host candidate on {0}; kept on {1}." -f $headChange.ExpectedHead.Substring(0, 10), $headChange.Recovery)
+                    & $postStep (("**The worker committed by itself (round {0}); the host rebuilt its own candidate.** {1} commit(s) ({2}) went past the expected ``{3}``. " -f
+                        $loop.attempt, @($headChange.Commits).Count, ((@($headChange.Commits) | ForEach-Object { $_.Substring(0, 10) }) -join ', '), $headChange.ExpectedHead.Substring(0, 10)) +
+                        "They are kept, with the exact final content, on ``$($headChange.Recovery)``. The worker's final tree is now uncommitted on ``$($headChange.ExpectedHead.Substring(0, 10))``: the host checks it and commits it as one commit of its own; no worker commit is published.")
+                }
+                $loop.headState = Get-QueueHeadState -RepoRoot $work
             }
 
             if (-not $resumingReview -and (($contractError -and (Get-QueueFailureKind -Text $stderrText) -eq 'capacity') -or
@@ -1525,6 +1573,16 @@ function Invoke-QueueTask {
                     "`n`nRefs #$IssueNumber`nQueued-by: $($script:QueueMarkerPrefix) ($($account.Provider) $($model.Model))"
                 if ($merging) { $message = "Merge $target into $branch for #$IssueNumber (conflicts resolved by the implementer)`n`nRefs #$IssueNumber" }
                 $sha = ''
+                # Nothing but the worker (already checked above) may have moved HEAD since this round
+                # began; a move during the host's own checks (a reviewer, a gate) is kept and parked, since
+                # those checks cannot vouch for what it changed.
+                if ($null -ne $loop.headState) {
+                    $lateChange = Resolve-QueueHeadChange -Work $work -Expected $loop.headState -IssueNumber $IssueNumber -RunId $runId -Push:(-not $NoPublish)
+                    if ($lateChange.Changed) {
+                        $lateChange.Why = "HEAD moved after the worker had finished, while the host checked the work ($($lateChange.Why))"
+                        return (& $parkHeadChange $lateChange 'before the host commit')
+                    }
+                }
                 & $phase 'commit' @{}
                 try { $sha = Invoke-QueueHostCommit -RepoRoot $work -Message $message.Trim() }
                 catch {
@@ -1560,6 +1618,14 @@ function Invoke-QueueTask {
                     # Nothing new this round, but an earlier round committed: publish that.
                     $ahead = Invoke-QueueGit -RepoRoot $work -Arguments @('rev-list', '--count', "$baseSha..HEAD")
                     if ($ahead.ExitCode -eq 0 -and $ahead.Output.Trim() -ne '0') { $sha = Invoke-QueueGitChecked -RepoRoot $work -Arguments @('rev-parse', 'HEAD') }
+                }
+                if ($sha -and -not $Worktree) {
+                    # Crash recovery (Resolve-QueueStaleClaim) offers for publication only this exact host commit.
+                    $activeNow = Read-QueueJson -Path $activePath
+                    if ($null -ne $activeNow) {
+                        $activeNow | Add-Member -NotePropertyName host_head -NotePropertyValue ([string]$sha).Trim() -Force
+                        Write-QueueJson -Path $activePath -Value $activeNow
+                    }
                 }
 
                 # an experiment publishes only with its actual screenshots committed: checked on the
