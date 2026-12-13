@@ -376,7 +376,10 @@ function Get-MetadataValue {
     $block = Get-QueueMetadataBlock -Body $Body
     $match = [regex]::Match($block, '(?m)^' + [regex]::Escape($Name) + ':[ \t]*(.*?)[ \t]*$')
     if (-not $match.Success) { return '' }
-    return $match.Groups[1].Value.Trim().Trim('"').Trim("'")
+    $value = $match.Groups[1].Value.Trim()
+    # A YAML comment after an unquoted value (`agent: codex  # why`) is not part of it.
+    if ($value -notmatch '^["'']') { $value = ($value -replace '(^|\s)#.*$', '').Trim() }
+    return $value.Trim('"').Trim("'")
 }
 
 function Get-QueueDependencies {
