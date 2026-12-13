@@ -614,6 +614,9 @@ function Invoke-AntigravityRun {
     foreach ($name in $script:AgyBillingEnvironment) { $environment[$name] = $null }
     $denied = @($script:AgyWorkerHooksRelative, $script:AgyWorkerPluginsRelative, '.git') + @(ConvertFrom-Json -InputObject $env:AGENT_QUEUE_DENIED_PATHS)
     $environment['AGENT_QUEUE_DENIED_PATHS'] = ConvertTo-Json -Compress -InputObject $denied
+    # The host browser broker's AGENT_QUEUE_BROWSER_* variables pass through unchanged. The host starts it with
+    # worktree delivery for this runtime (AgentQueue.Task.ps1), so the client, its channel.json and every answer
+    # and screenshot are inside the worktree: no host folder is added to the sandbox for it.
 
     $previous = $null
     $writer = $null

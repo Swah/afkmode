@@ -103,7 +103,9 @@
     # or chrome-headless-shell.exe (machine.yml), outside every checkout; BrowserSha256 optionally pins it.
     # ExportRoot: the project-relative export folder each task worktree serves (for example build/web).
     BrowserBroker = @{ Enabled = $false; Browser = ''; BrowserSha256 = ''; ExportRoot = ''; IdleMinutes = 15; LifetimeMinutes = 360
-        StartSeconds = 45; MaxScreenshots = 400; MaxFileMegabytes = 512 }
+        StartSeconds = 45; MaxScreenshots = 400; MaxFileMegabytes = 512
+        # Optional host-side export the worker can request (operation export); empty: none.
+        ExportCommand = ''; ExportArguments = @(); ExportTimeoutMinutes = 10 }
     # Worktree retention (README.md, "Worktree lifecycle and review evidence"). A published success
     # removes its worktree; a blocked, failed or owner-stopped run, or one whose worker asked
     # (preserve_worktree, owner_review), keeps it this many days (0 = remove at once). An experiment

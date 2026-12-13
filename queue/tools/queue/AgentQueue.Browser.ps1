@@ -13,7 +13,8 @@ Set-StrictMode -Version Latest
 
 $script:QueueBrowserProtocol = 'afkmode.browser/1'
 $script:QueueBrowserEnvNames = @('AGENT_QUEUE_BROWSER_REQUESTS', 'AGENT_QUEUE_BROWSER_RESPONSES', 'AGENT_QUEUE_BROWSER_RUN',
-    'AGENT_QUEUE_BROWSER_SESSION', 'AGENT_QUEUE_BROWSER_CLIENT', 'AGENT_QUEUE_BROWSER_PROTOCOL')
+    'AGENT_QUEUE_BROWSER_SESSION', 'AGENT_QUEUE_BROWSER_CLIENT', 'AGENT_QUEUE_BROWSER_PROTOCOL', 'AGENT_QUEUE_BROWSER_DELIVERY',
+    'AGENT_QUEUE_BROWSER_EXPORT_MINUTES')
 # The broker gets only what Windows, Node and the browser need: no token, key or account variable of the host.
 $script:QueueBrowserInheritedEnv = @('SystemRoot', 'windir', 'SystemDrive', 'ComSpec', 'PATHEXT', 'PATH', 'OS',
     'NUMBER_OF_PROCESSORS', 'PROCESSOR_ARCHITECTURE', 'PROCESSOR_IDENTIFIER', 'USERNAME', 'USERDOMAIN', 'USERPROFILE',
@@ -79,7 +80,46 @@ function Get-QueueBrowserBrokerSettings {
         if (-not [int]::TryParse([string](& $value $pair[0] $pair[2]), [ref]$n) -or $n -lt 1) { throw "queue.BrowserBroker.$($pair[0]) must be a positive whole number." }
         $limits[$pair[1]] = $n
     }
-    return [pscustomobject]@{ Browser = $browser; BrowserSha256 = $sha; ExportRoot = $export; Limits = $limits }
+    return [pscustomobject]@{ Browser = $browser; BrowserSha256 = $sha; ExportRoot = $export; Limits = $limits
+        Export = (Get-QueueBrowserExportSpec -Section $section -Work $Work) }
+}
+
+function Get-QueueBrowserExportSpec {
+    <# queue.BrowserBroker.ExportCommand / ExportArguments / ExportTimeoutMinutes: the export the broker runs on
+       the host when the worker asks (operation export), or $null when the project names none. Resolved and
+       checked like a gate (Invoke-QueueGate): a worktree-relative file or a program on PATH, a .ps1 through
+       Windows PowerShell, the project's refused gate commands and the headless-Godot rule applied before any
+       process exists. Messages name the setting, never a local path. #>
+    param([Parameter(Mandatory)][System.Collections.IDictionary]$Section, [Parameter(Mandatory)][string]$Work)
+    $command = if ($Section.Contains('ExportCommand')) { ([string]$Section['ExportCommand']).Trim() } else { '' }
+    if (-not $command) { return $null }
+    $arguments = @(if ($Section.Contains('ExportArguments') -and $null -ne $Section['ExportArguments']) { @($Section['ExportArguments']) | ForEach-Object { [string]$_ } })
+    $minutes = 10
+    if ($Section.Contains('ExportTimeoutMinutes') -and [string]$Section['ExportTimeoutMinutes'] -ne '') {
+        if (-not [int]::TryParse([string]$Section['ExportTimeoutMinutes'], [ref]$minutes) -or $minutes -lt 1 -or $minutes -gt 120) { throw 'queue.BrowserBroker.ExportTimeoutMinutes must be a whole number 1..120.' }
+    }
+    $program = $command
+    if (-not [IO.Path]::IsPathRooted($program)) {
+        $candidate = Join-Path $Work $program
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $program = [IO.Path]::GetFullPath($candidate) }
+        else {
+            $found = Get-Command $program -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($null -eq $found) { throw 'queue.BrowserBroker.ExportCommand names a program that is neither in the project nor on PATH.' }
+            $program = $found.Source
+        }
+    }
+    elseif (-not (Test-Path -LiteralPath $program -PathType Leaf)) { throw 'queue.BrowserBroker.ExportCommand names a file that does not exist on this machine.' }
+    if ($program -match '(?i)\.(cmd|bat)$') { throw 'queue.BrowserBroker.ExportCommand must be a program or a .ps1 script, not a .cmd or .bat file.' }
+    # The same refusals as a gate, on the configured command (before a .ps1 is wrapped).
+    Assert-QueueGateCommandAllowed -Command $program -Arguments $arguments
+    Assert-QueueGodotLaunch -Command $program -Arguments $arguments
+    if ($program -match '(?i)\.ps1$') {
+        $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $program) + $arguments
+        $program = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    }
+    $environment = [ordered]@{}
+    foreach ($name in @($script:QueueProject.GateEnvironment.Keys)) { $environment[[string]$name] = [string]$script:QueueProject.GateEnvironment[$name] }
+    return [pscustomobject]@{ Command = $program; Arguments = $arguments; TimeoutMinutes = $minutes; Environment = $environment }
 }
 
 function Get-QueueBrowserBrokerEnvironment {
@@ -100,9 +140,13 @@ function Get-QueueBrowserBrokerEnvironment {
 function Start-QueueBrowserBroker {
     <# Starts the broker for one task and exports the worker's AGENT_QUEUE_BROWSER_* variables. Returns the
        broker record, or $null when the project has not opted in. Throws when it is enabled but cannot start:
-       the worker would otherwise be told about a browser that is not there. #>
+       the worker would otherwise be told about a browser that is not there.
+       -WorktreeDelivery: for a runtime whose sandbox cannot read outside its worktree (Antigravity), the broker
+       also writes each answer and screenshot into <worktree>\.agent-run\browser, and the worker gets a copy of
+       the client there (with channel.json) instead of the engine's. #>
     param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$StateRoot, [Parameter(Mandatory)][string]$Work,
-        [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$RunId, [string]$Checkout = '', [string]$ProcessLog = '')
+        [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$RunId, [string]$Checkout = '', [string]$ProcessLog = '',
+        [switch]$WorktreeDelivery)
     $settings = Get-QueueBrowserBrokerSettings -Config $Config -Work $Work -Checkout $Checkout
     if ($null -eq $settings) { return $null }
     $node = (Get-Command node -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
@@ -115,7 +159,8 @@ function Start-QueueBrowserBroker {
     New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
     # The worker's side of the channel: a plain folder of its own worktree (git-ignored .agent-run), so no
     # sandbox needs a new writable root. The broker only reads it; it never writes where the worker can.
-    $requests = Join-Path (Get-QueueBrowserChannelRoot -Work $Work) 'requests'
+    $channel = Get-QueueBrowserChannelRoot -Work $Work
+    $requests = Join-Path $channel 'requests'
     $bytes = [byte[]]::new(32)
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
@@ -126,6 +171,11 @@ function Start-QueueBrowserBroker {
     $brokerSettings = [ordered]@{
         runId = $RunId; worktree = $Work; exportRoot = (Join-Path $Work $settings.ExportRoot.Replace('/', '\')); requestsDir = $requests
         stateDir = $stateDir; browser = $settings.Browser; browserSha256 = $settings.BrowserSha256; hostPid = $PID; limits = $settings.Limits
+        worktreeDelivery = [bool]$WorktreeDelivery
+    }
+    if ($settings.Export) {
+        $brokerSettings['export'] = [ordered]@{ command = $settings.Export.Command; args = @($settings.Export.Arguments)
+            timeoutMinutes = $settings.Export.TimeoutMinutes; env = $settings.Export.Environment }
     }
     [IO.File]::WriteAllText($settingsPath, ($brokerSettings | ConvertTo-Json -Depth 4), [Text.UTF8Encoding]::new($false))
 
@@ -159,17 +209,39 @@ function Start-QueueBrowserBroker {
         throw ("The headless browser broker did not start ($why){0}. Its log is browser\{1}-{2}\broker.log in the queue state folder." -f $(if ($reason) { ": $reason" } else { '' }), $IssueNumber, $RunId)
     }
     $ready = Get-Content -Raw -LiteralPath $readyPath | ConvertFrom-Json
+    $responses = [string]$ready.responses
+    $screenshots = [string]$ready.screenshots
+    $exportMinutes = if ($settings.Export) { [int]$settings.Export.TimeoutMinutes } else { 0 }
+    if ($WorktreeDelivery) {
+        # Everything the worker needs inside its worktree: the answers (written there by the broker), the
+        # client, and its settings for a terminal that does not pass the variables through. The worker may
+        # change these copies; they only ever act for its own run. The engine's client stays the host's.
+        $responses = [string]$ready.worktree_responses
+        $screenshots = [string]$ready.worktree_screenshots
+        $workerClient = Join-Path $channel 'browser-client.js'
+        $channelFile = Join-Path $channel 'channel.json'
+        $channelJson = [ordered]@{ protocol = $script:QueueBrowserProtocol; requests = $requests; responses = $responses; run = $RunId
+            session = $token; export_minutes = $exportMinutes } | ConvertTo-Json
+        foreach ($pair in @(@($workerClient, [IO.File]::ReadAllText($client)), @($channelFile, $channelJson))) {
+            $stream = [IO.File]::Open($pair[0], [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            try { $data = [Text.UTF8Encoding]::new($false).GetBytes([string]$pair[1]); $stream.Write($data, 0, $data.Length) } finally { $stream.Dispose() }
+        }
+        $client = $workerClient
+    }
     $env:AGENT_QUEUE_BROWSER_REQUESTS = $requests
-    $env:AGENT_QUEUE_BROWSER_RESPONSES = [string]$ready.responses
+    $env:AGENT_QUEUE_BROWSER_RESPONSES = $responses
     $env:AGENT_QUEUE_BROWSER_RUN = $RunId
     $env:AGENT_QUEUE_BROWSER_SESSION = $token
     $env:AGENT_QUEUE_BROWSER_CLIENT = $client
     $env:AGENT_QUEUE_BROWSER_PROTOCOL = $script:QueueBrowserProtocol
+    $env:AGENT_QUEUE_BROWSER_DELIVERY = $(if ($WorktreeDelivery) { 'worktree' } else { 'host' })
+    $env:AGENT_QUEUE_BROWSER_EXPORT_MINUTES = $(if ($exportMinutes) { [string]$exportMinutes } else { $null })
     $record = [pscustomobject]@{ Process = $process; Pid = $process.Id; Marker = $marker; StateDir = $stateDir; Requests = $requests
-        Responses = [string]$ready.responses; Screenshots = [string]$ready.screenshots; Origin = [string]$ready.origin; Client = $client
-        ExportRoot = $settings.ExportRoot; Browser = $settings.Browser; ProcessLog = $ProcessLog; Work = $Work }
+        Responses = $responses; Screenshots = $screenshots; Origin = [string]$ready.origin; Client = $client
+        ExportRoot = $settings.ExportRoot; Browser = $settings.Browser; ProcessLog = $ProcessLog; Work = $Work
+        Delivery = $(if ($WorktreeDelivery) { 'worktree' } else { 'host' }); ExportMinutes = $exportMinutes }
     if ($ProcessLog) {
-        try { Add-Content -LiteralPath $ProcessLog -Encoding UTF8 -Value ('{0} browser broker started: pid {1}, {2}, export {3}, browser {4}' -f (Get-Date).ToString('o'), $process.Id, $record.Origin, $settings.ExportRoot, $settings.Browser) } catch { }
+        try { Add-Content -LiteralPath $ProcessLog -Encoding UTF8 -Value ('{0} browser broker started: pid {1}, {2}, export {3}, browser {4}, delivery {5}, host export {6}' -f (Get-Date).ToString('o'), $process.Id, $record.Origin, $settings.ExportRoot, $settings.Browser, $record.Delivery, $(if ($settings.Export) { "$($settings.Export.TimeoutMinutes) min" } else { 'none' })) } catch { }
     }
     return $record
 }
@@ -201,16 +273,23 @@ function Get-QueueBrowserPacketSection {
     param($Broker)
     if ($null -eq $Broker) { return '' }
     $c = $Broker.Client
+    $worktree = [string]$Broker.Delivery -eq 'worktree'
+    $build = if ($Broker.ExportMinutes) { "``export`` asks the host to build it for you (the project's configured export, run outside your sandbox, at most $($Broker.ExportMinutes) min; it answers with success, duration and the last log lines). Run it after each change you want to see, then ``start`` to reload" }
+        else { 'Build or export into that folder first' }
+    $shots = if ($worktree) { "``screenshot --name <name>``: PNG of the page, written into ``.agent-run/browser/screenshots/`` (the answer's ``path``; a repeated name gets a numbered file). Your sandbox cannot reach the review evidence folder, so ``--evidence`` reports ``evidence_error``: copy a screenshot you want the owner to see into ``.agent-scratch/<task>/`` and list it under ``evidence``." }
+        else { "``screenshot --name <name> [--evidence]``: PNG of the page; ``--evidence`` also copies it into your review evidence folder." }
+    $channel = if ($worktree) { 'The client writes its requests into ``.agent-run/browser/requests`` and reads the answers the host writes into ``.agent-run/browser/responses``: use ``.agent-run/browser/`` only through the client' }
+        else { 'The client writes its requests into ``.agent-run/browser/requests``: that is the one place in ``.agent-run/`` it may write, and only through the client' }
     return @"
 
 ## Headless browser (host broker)
 
-This project lets you validate its web export in a headless browser that the queue host runs for you. Do not start a browser yourself: drive this one with ``node "$c" <operation>`` (also in ``AGENT_QUEUE_BROWSER_CLIENT``). It serves only ``$($Broker.ExportRoot)/`` of your worktree, from a private loopback origin that cannot reach the network or other local services. Build or export into that folder first.
+This project lets you validate its web export in a headless browser that the queue host runs for you. Do not start a browser yourself: drive this one with ``node "$c" <operation>`` (also in ``AGENT_QUEUE_BROWSER_CLIENT``). It serves only ``$($Broker.ExportRoot)/`` of your worktree, from a private loopback origin that cannot reach the network or other local services. $build.
 
 - ``start [--page index.html?query] [--width 1280] [--height 720] [--touch]``: opens (or reloads) a page of the export and reports whether WebGL2 is available. ``status``: browser state, page title, recent console lines, refused requests, WebGL2 renderer.
-- ``screenshot --name <name> [--evidence]``: PNG of the page; ``--evidence`` also copies it into your review evidence folder.
-- ``pointer --action click|double_click|down|up|move|drag|wheel --x X --y Y [--to-x --to-y]``, ``key --key <key> [--action press|down|up] [--hold-ms N]``, ``text --text <text>``, ``touch --action tap|start|move|end|swipe --x X --y Y`` (needs ``start --touch``), ``resize --width W --height H``, ``wait --ms N``, ``close``.
+- $shots
+- ``pointer --action click|double_click|down|up|move|drag|wheel --x X --y Y [--to-x --to-y]``, ``key --key <key> [--action press|down|up] [--hold-ms N]``, ``text --text <text>``, ``touch --action tap|start|move|end|swipe --x X --y Y`` (needs ``start --touch``), ``resize --width W --height H``, ``wait --ms N``, ``close``$(if ($Broker.ExportMinutes) { ', ``export``' }).
 
-It prints one JSON answer (exit 0 ok, 1 refused, 2 unavailable). There is no script evaluation, no other URL and no file access. "helper ready" means the broker runs; a screenshot shows whether your page actually renders. The browser closes after an idle period and when the run ends; ``start`` opens it again. The client writes its requests into ``.agent-run/browser/requests``: that is the one place in ``.agent-run/`` it may write, and only through the client. Protocol and limits: ``docs/browser-broker.md`` in the afkmode repository.
+It prints one JSON answer (exit 0 ok, 1 refused, 2 unavailable). There is no script evaluation, no other URL and no file access. "helper ready" means the broker runs; a screenshot shows whether your page actually renders. The browser closes after an idle period and when the run ends; ``start`` opens it again. $channel. Protocol and limits: ``docs/browser-broker.md`` in the afkmode repository.
 "@
 }

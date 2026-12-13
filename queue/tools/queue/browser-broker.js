@@ -6,7 +6,8 @@
 // host-only settings file, and stops it when the run ends. A sandboxed worker cannot start Chromium itself
 // (docs/browser-broker.md, "Diagnosis"), so it asks this broker through files: it writes one request per
 // file into the run's requests folder inside its worktree (browser-client.js does that), and reads the
-// answer from the broker's host-only responses folder. The broker:
+// answer from the broker's host-only responses folder (or, in worktree delivery, from a copy the broker
+// writes back into that worktree; see writeWorktreeFile). The broker:
 //   - serves only the project's approved web export folder of that worktree, from a loopback origin on a
 //     random port (also the browser's only proxy, which refuses every other destination);
 //   - runs the approved browser headless, muted, with a fresh per-run profile, driven over a private
@@ -14,15 +15,20 @@
 //   - accepts a closed set of typed operations (start, status, screenshot, pointer, key, text, touch,
 //     resize, wait, close): no script evaluation, no navigation outside the export, no file paths,
 //     no command-line options from the worker;
-//   - never writes into a folder the worker can write: responses, screenshots, the profile and its log
-//     live in the host-only state folder.
+//   - keeps responses, screenshots, the profile and its log in the host-only state folder. Only with
+//     worktreeDelivery (runtimes whose sandbox cannot read outside the worktree) does it also write a copy
+//     of each response and screenshot into <worktree>/.agent-run/browser, created new, through plain
+//     folders only, checked right before each write;
+//   - runs the project's export command (settings.export, from the owner's configuration) when asked, on
+//     the host, with the same scrubbed environment, and answers with success, duration and a log tail.
 // Everything a worker sends (paths, names, numbers, web content, console text) is untrusted.
 
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
+const { lower, isInside, assertNoReparse, createWorktreeWriter } = require('./browser-delivery');
 
 const PROTOCOL = 'afkmode.browser/1';
 const VERSION = 1;
@@ -64,6 +70,19 @@ const stateDir = path.resolve(requireString('stateDir'));
 const browserPath = path.resolve(requireString('browser'));
 const browserSha256 = (settings.browserSha256 || '').toLowerCase();
 const hostPid = Number(settings.hostPid) || 0;
+// Opt-in: also deliver answers and screenshots into the worktree (the host's copy stays the record).
+const worktreeDelivery = settings.worktreeDelivery === true;
+// Optional host-side export: { command, args, timeoutMinutes, env }, resolved and checked by the host.
+const exportSpec = (() => {
+  const e = settings.export;
+  if (e === undefined || e === null) return null;
+  if (typeof e !== 'object' || typeof e.command !== 'string' || !path.isAbsolute(e.command) || !Array.isArray(e.args) ||
+      e.args.some((a) => typeof a !== 'string') || typeof e.timeoutMinutes !== 'number' || !(e.timeoutMinutes >= 1 && e.timeoutMinutes <= 120) ||
+      (e.env !== undefined && (typeof e.env !== 'object' || Array.isArray(e.env) || Object.values(e.env).some((v) => typeof v !== 'string')))) {
+    fail('settings.export is invalid');
+  }
+  return { command: path.resolve(e.command), args: e.args.slice(), timeoutMinutes: e.timeoutMinutes, env: Object.assign({}, e.env || {}) };
+})();
 const LIMITS = {
   idleMinutes: limit('idleMinutes', 15, 1, 240),
   lifetimeMinutes: limit('lifetimeMinutes', 360, 1, 1440),
@@ -77,42 +96,29 @@ const LIMITS = {
 };
 const REQUEST_MAX_BYTES = 16 * 1024;
 const REQUEST_MAX_AGE_MS = 120 * 1000;
+const RESPONSE_MAX_BYTES = 256 * 1024;
+const SCREENSHOT_MAX_BYTES = 64 * 1024 * 1024;
 const responsesDir = path.join(stateDir, 'responses');
 const shotsDir = path.join(stateDir, 'screenshots');
 const logPath = path.join(stateDir, 'broker.log');
 const stopPath = path.join(stateDir, 'stop');
 const readyPath = path.join(stateDir, 'ready.json');
 const startedAt = Date.now();
+// The worker's channel folder (<worktree>/.agent-run/browser): requests, and with worktreeDelivery the
+// copies of responses and screenshots.
+const channelDir = path.dirname(requestsDir);
+const wtResponsesDir = path.join(channelDir, 'responses');
+const wtShotsDir = path.join(channelDir, 'screenshots');
 
 function log(line) {
   try { fs.appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`); } catch (_) { /* log is best effort */ }
 }
 
 // ---- Paths: canonical, inside their root, no reparse point on the way ----------------------------
+// (browser-delivery.js; with worktreeDelivery, also the only writer into the worker's folder)
 
-const lower = (p) => p.toLowerCase();
-function isInside(child, parent) {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
-}
-function assertNoReparse(root, target) {
-  // Every component from root (inclusive) to target (inclusive) must be a plain folder or file. lstat
-  // reports Windows junctions and symbolic links alike as symbolic links.
-  if (!isInside(target, root)) throw new Error('outside its root');
-  let cursor = root;
-  const parts = path.relative(root, target).split(path.sep).filter(Boolean);
-  const check = (p) => {
-    const st = fs.lstatSync(p);
-    if (st.isSymbolicLink()) throw new Error('a link or junction is not allowed');
-    return st;
-  };
-  let st = check(cursor);
-  for (const part of parts) { cursor = path.join(cursor, part); st = check(cursor); }
-  const real = fs.realpathSync.native(target);
-  const realRoot = fs.realpathSync.native(root);
-  if (!isInside(lower(real), lower(realRoot))) throw new Error('resolves outside its root');
-  return st;
-}
+let worktreeWriter = null; // set at startup with worktreeDelivery
+function writeWorktreeFile(dir, name, data, maxBytes) { return worktreeWriter.writeFile(dir, name, data, maxBytes); }
 
 function mkdirPlain(dir) {
   fs.mkdirSync(dir, { recursive: true });
@@ -128,6 +134,11 @@ try {
   for (const d of [stateDir, responsesDir, shotsDir]) mkdirPlain(d);
   mkdirPlain(requestsDir);
   assertNoReparse(worktree, requestsDir);
+  if (worktreeDelivery) {
+    worktreeWriter = createWorktreeWriter(worktree, channelDir);
+    worktreeWriter.ensureDir(wtResponsesDir);
+    worktreeWriter.ensureDir(wtShotsDir);
+  }
 } catch (e) { fail(e.message); }
 
 // ---- The approved browser ---------------------------------------------------------------------
@@ -217,13 +228,16 @@ server.maxConnections = 128;
 server.headersTimeout = 15000;
 server.requestTimeout = 60000;
 // HTTPS, WebSocket and any other tunnel through the proxy: refused.
+// A tunnel's socket leaves the HTTP server's error handling: the browser resetting it (ECONNRESET) must not
+// become an unhandled 'error' that ends the broker.
 server.on('connect', (req, socket) => {
+  socket.on('error', () => { /* refused anyway */ });
   served.refused += 1;
   served.lastRefused.push(`CONNECT ${String(req.url).slice(0, 160)} (tunnel not allowed)`);
   if (served.lastRefused.length > 20) served.lastRefused.shift();
   socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
 });
-server.on('upgrade', (req, socket) => { served.refused += 1; socket.destroy(); });
+server.on('upgrade', (req, socket) => { socket.on('error', () => { /* refused anyway */ }); served.refused += 1; socket.destroy(); });
 server.on('clientError', (err, socket) => { socket.destroy(); });
 
 // ---- DevTools over a private pipe --------------------------------------------------------------
@@ -577,13 +591,34 @@ const OPS = {
     if (screenshots >= LIMITS.maxScreenshots) throw new RequestError('limit_reached', `at most ${LIMITS.maxScreenshots} screenshots per run`);
     const shot = await b.pipe.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, b.sessionId);
     const bytes = Buffer.from(shot.data || '', 'base64');
-    if (bytes.length < 8 || bytes.length > 64 * 1024 * 1024) throw new RequestError('screenshot_failed', 'the browser returned no usable image');
+    if (bytes.length < 8 || bytes.length > SCREENSHOT_MAX_BYTES) throw new RequestError('screenshot_failed', 'the browser returned no usable image');
     const file = path.join(shotsDir, `${name}.png`);
     const tmp = path.join(shotsDir, `.${name}.${process.pid}.${Date.now()}.tmp`);
     fs.writeFileSync(tmp, bytes, { flag: 'wx' });
     fs.renameSync(tmp, file);
     screenshots += 1;
-    return { path: file, bytes: bytes.length, width: b.width, height: b.height, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    const result = { path: file, bytes: bytes.length, width: b.width, height: b.height, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    if (worktreeDelivery) {
+      // The worker's readable copy. Created new only, so a repeated name gets a numbered file.
+      let copy = '';
+      try {
+        let n = 1;
+        let target = `${name}.png`;
+        for (;;) {
+          try { fs.lstatSync(path.join(wtShotsDir, target)); } catch (e) { if (e.code === 'ENOENT') break; throw e; }
+          n += 1;
+          if (n > LIMITS.maxScreenshots + 1) throw new Error('no free file name');
+          target = `${name}-${n}.png`;
+        }
+        copy = writeWorktreeFile(wtShotsDir, target, bytes, SCREENSHOT_MAX_BYTES);
+      } catch (e) {
+        log(`screenshot ${name}: worktree copy refused: ${e.code || ''} ${clip(e.message, 200)}`);
+        throw new RequestError('screenshot_failed', `the screenshot was taken but could not be delivered into .agent-run/browser/screenshots (${clip(e.message, 200)})`);
+      }
+      result.host_path = file;
+      result.path = copy;
+    }
+    return result;
   },
   async pointer(args) {
     only(args, ['action', 'x', 'y', 'to_x', 'to_y', 'button', 'steps', 'delta_x', 'delta_y', 'modifiers']);
@@ -674,6 +709,11 @@ const OPS = {
     await sleep(ms);
     return { waited_ms: ms };
   },
+  async export(args) {
+    only(args, []);
+    if (!exportSpec) throw new RequestError('not_configured', 'this project has no host-side export (queue.BrowserBroker.ExportCommand); build the export yourself');
+    return runExport();
+  },
   async close(args) {
     only(args, []);
     const closed = await closeBrowser('closed by request');
@@ -689,8 +729,74 @@ const REQUEST_FILE = /^[A-Za-z0-9_-]{1,64}\.json$/;
 function writeResponse(id, body) {
   const file = path.join(responsesDir, `${id}.json`);
   const tmp = path.join(responsesDir, `.${id}.${process.pid}.tmp`);
-  fs.writeFileSync(tmp, JSON.stringify({ protocol: PROTOCOL, id, ...body }, null, 1), { flag: 'w' });
+  const text = JSON.stringify({ protocol: PROTOCOL, id, ...body }, null, 1);
+  fs.writeFileSync(tmp, text, { flag: 'w' });
   fs.renameSync(tmp, file);
+  if (!worktreeDelivery) return;
+  // The host copy above is the record; this one is for a worker that cannot read the state folder.
+  try { writeWorktreeFile(wtResponsesDir, `${id}.json`, Buffer.from(text, 'utf8'), RESPONSE_MAX_BYTES); } catch (e) {
+    log(`${id} worktree delivery refused: ${e.code || ''} ${clip(e.message, 200)}`);
+  }
+}
+
+// ---- Host-side export ---------------------------------------------------------------------------------
+// The owner's configured command, resolved and checked by the host (Get-QueueBrowserBrokerSettings), run in
+// the worktree from here, outside the worker's sandbox: the broker's scrubbed environment (no session token)
+// plus the project's gate environment, a time limit, and its whole tree stopped on timeout or shutdown.
+
+let exportChild = null;
+function stopTree(pid) {
+  if (!pid) return;
+  const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+  try { spawnSync(taskkill, ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 15000 }); } catch (_) { /* the marker sweep follows */ }
+}
+function logTail(file, lines) {
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size;
+      const n = Math.min(size, 64 * 1024);
+      const buf = Buffer.alloc(n);
+      fs.readSync(fd, buf, 0, n, size - n);
+      return tail(buf.toString('utf8').split(/\r?\n/).filter((l) => l.trim()), lines).map((l) => clip(l, 300));
+    } finally { fs.closeSync(fd); }
+  } catch (_) { return []; }
+}
+function runExport() {
+  return new Promise((resolve, reject) => {
+    const logFile = path.join(stateDir, 'export.log');
+    const out = fs.openSync(logFile, 'w');
+    const env = browserEnvironment();
+    Object.assign(env, exportSpec.env, { AGENT_QUEUE_AGENT: '1' });
+    const began = Date.now();
+    let timedOut = false;
+    let done = false;
+    let timer = null;
+    const finish = (code, startError) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      exportChild = null;
+      try { fs.closeSync(out); } catch (_) { /* closed */ }
+      const seconds = Math.round((Date.now() - began) / 100) / 10;
+      const lines = logTail(logFile, 20);
+      log(`export ${startError ? 'did not start' : timedOut ? 'timed out' : `exited ${code}`} after ${seconds} s`);
+      if (!startError && !timedOut && code === 0) { resolve({ exported: true, seconds, exit_code: 0, log_tail: lines }); return; }
+      const why = startError ? `the export command did not start (${clip(startError.message, 200)})`
+        : timedOut ? `the export did not finish within ${exportSpec.timeoutMinutes} min and was stopped` : `the export exited with code ${code}`;
+      const err = new RequestError('export_failed', why);
+      err.details = { seconds, exit_code: code === undefined ? null : code, timed_out: timedOut, log_tail: lines };
+      reject(err);
+    };
+    let child;
+    try {
+      child = spawn(exportSpec.command, exportSpec.args, { cwd: worktree, env, stdio: ['ignore', out, out], windowsHide: true });
+    } catch (e) { finish(null, e); return; }
+    exportChild = child;
+    timer = setTimeout(() => { timedOut = true; stopTree(child.pid); }, exportSpec.timeoutMinutes * 60000);
+    child.on('error', (e) => finish(null, e));
+    child.on('exit', (code) => finish(code, null));
+  });
 }
 
 function readRequest(name) {
@@ -763,6 +869,7 @@ async function pollOnce() {
         const result = await OPS[op](req.args === undefined ? {} : req.args);
         writeResponse(id, { ok: true, op, result });
         log(`${id} ${op} ok`);
+        lastActivity = Date.now();
       } catch (e) {
         const code = e.code || 'failed';
         writeResponse(id, { ok: false, op, error: { code, message: clip(e.message, 800), details: e.details } });
@@ -783,6 +890,7 @@ async function shutdown(why) {
   stopping = true;
   log(`stopping: ${why}`);
   clearInterval(pollTimer); clearInterval(watchTimer);
+  if (exportChild) stopTree(exportChild.pid);
   await closeBrowser(why);
   try { server.close(); } catch (_) { /* exiting */ }
   // The requests folder is the worker's scratch for this run: its files go, links are removed, never followed.
@@ -798,7 +906,9 @@ server.listen(0, '127.0.0.1', () => {
   originHost = `127.0.0.1:${port}`;
   origin = `http://${originHost}`;
   try { verifyBrowser(); } catch (e) { fail(e.message); }
-  fs.writeFileSync(readyPath, JSON.stringify({ protocol: PROTOCOL, version: VERSION, pid: process.pid, run: runId, origin, requests: requestsDir, responses: responsesDir, screenshots: shotsDir, at: new Date().toISOString() }));
+  fs.writeFileSync(readyPath, JSON.stringify({ protocol: PROTOCOL, version: VERSION, pid: process.pid, run: runId, origin, requests: requestsDir, responses: responsesDir, screenshots: shotsDir,
+    delivery: worktreeDelivery ? 'worktree' : 'host', worktree_responses: worktreeDelivery ? wtResponsesDir : null, worktree_screenshots: worktreeDelivery ? wtShotsDir : null,
+    export: !!exportSpec, at: new Date().toISOString() }));
   log(`ready: ${origin} pid ${process.pid} run ${runId}`);
   pollTimer = setInterval(() => { pollOnce(); }, 100);
   watchTimer = setInterval(() => {

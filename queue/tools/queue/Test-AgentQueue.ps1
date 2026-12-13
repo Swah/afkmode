@@ -1,9 +1,10 @@
 [CmdletBinding()]
 param()
 
-# The queue engine's two checks. Each guards a protection whose failure you would not see in normal use
-# (CONTRIBUTING.md, "Testing"): a stranger cannot give the agent orders, and the queue's GitHub token never
-# reaches an agent, a gate or a background job. Offline: a fake GitHub, the engine's default settings.
+# The queue engine's three checks. Each guards a protection whose failure you would not see in normal use
+# (CONTRIBUTING.md, "Testing"): a stranger cannot give the agent orders, the queue's GitHub token never
+# reaches an agent, a gate or a background job, and a link a worker plants cannot redirect the browser
+# broker's writes into its worktree. Offline: a fake GitHub, the engine's default settings.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Test-AgentQueue.ps1
 
 Set-StrictMode -Version Latest
@@ -53,6 +54,40 @@ try {
     $job = [string](Invoke-QueueWithoutGitHubCredential { & cmd.exe /d /c $show })
     Assert-That ($agent -match 'NO-TOKEN' -and $gate -match 'NO-TOKEN' -and $job -match 'NO-TOKEN' -and "$agent,$gate,$job" -notmatch 'HAS-TOKEN') `
         "agents, gates and background jobs start without the queue's GitHub token ($agent | $gate | $job)"
+
+    Write-Host "A link the worker plants cannot redirect the browser broker's writes into its worktree"
+    # Worktree delivery (browser-delivery.js) is the broker's only write where a worker can write. A junction
+    # at the channel folder, at responses or screenshots, or at the answer's own name must refuse the write.
+    $probe = Join-Path $scratch 'delivery-probe.js'
+    [IO.File]::WriteAllText($probe, @'
+const path = require('path');
+const [mod, wt, sub, name] = process.argv.slice(2);
+try {
+  const channel = path.join(wt, '.agent-run', 'browser');
+  require(mod).createWorktreeWriter(wt, channel).writeFile(path.join(channel, sub), name, Buffer.from('answer'), 1024);
+  console.log('WROTE');
+} catch (e) { console.log('REFUSED ' + e.message); }
+'@)
+    $module = Join-Path $PSScriptRoot 'browser-delivery.js'
+    $outside = Join-Path $scratch 'outside'
+    $null = New-Item -ItemType Directory -Path $outside
+    $verdicts = @()
+    foreach ($case in @(@('', 'responses'), @('browser', 'responses'), @('responses', 'responses'), @('screenshots', 'screenshots'), @('answer', 'responses'))) {
+        $wt = Join-Path $scratch ('wt-' + $(if ($case[0]) { $case[0] } else { 'plain' }))
+        $channel = Join-Path $wt '.agent-run\browser'
+        $null = New-Item -ItemType Directory -Path (Join-Path $wt '.agent-run')
+        $link = switch ($case[0]) { 'browser' { $channel } 'responses' { Join-Path $channel 'responses' } 'screenshots' { Join-Path $channel 'screenshots' } 'answer' { Join-Path $channel 'responses\a1.json' } default { '' } }
+        if ($case[0] -ne 'browser') { $null = New-Item -ItemType Directory -Path $channel }
+        if ($case[0] -eq 'answer') { $null = New-Item -ItemType Directory -Path (Join-Path $channel 'responses') }
+        if ($link) { $null = New-Item -ItemType Junction -Path $link -Value $outside }
+        $verdicts += ('{0}:{1}' -f $(if ($case[0]) { $case[0] } else { 'plain' }), (& node $probe $module $wt $case[1] 'a1.json' | Select-Object -First 1))
+        if ($link) { [IO.Directory]::Delete($link, $false) }
+    }
+    $leaked = @(Get-ChildItem -LiteralPath $outside -Force -Recurse | ForEach-Object { $_.Name })
+    $plainWrote = $verdicts[0] -eq 'plain:WROTE'
+    $allRefused = @($verdicts | Select-Object -Skip 1 | Where-Object { $_ -notmatch '^\w+:REFUSED ' }).Count -eq 0
+    Assert-That ($plainWrote -and $allRefused -and $leaked.Count -eq 0) `
+        "a plain channel folder is written and every planted junction is refused with nothing outside the worktree ($($verdicts -join ' | '); outside: $($leaked -join ','))"
 }
 catch { Assert-That $false ("the queue checks aborted: {0} (line {1})" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber) }
 finally {
