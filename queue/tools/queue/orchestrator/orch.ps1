@@ -168,7 +168,7 @@ function Invoke-Claim {
     $placeholder = [pscustomobject]@{ Provider = 'chosen per run'; Name = 'orchestrator' }
     $packet = New-QueueTaskPacket -Issue $issueObj -Repository $Repository -Branch $branch -BaseSha $baseSha -Account $placeholder `
         -Model ([pscustomobject]@{ Model = ''; Effort = '' }) -Difficulty (Get-QueueDifficulty -Body $body) -RestoredWork $restored `
-        -RestoredConflicts $conflicts -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config)
+        -RestoredConflicts $conflicts -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config
     [IO.File]::WriteAllText((Join-Path $agentRun 'current-task.md'), $packet, [Text.UTF8Encoding]::new($false))
     $runId = 'orch-' + (Get-Stamp)
     Add-QueueIssueComment -Repository $Repository -Number $Issue -Body ("<!-- $($script:QueueMarkerPrefix)-claim run=$runId -->`nClaimed by the agent-run queue (orchestrator session) in worktree branch ``$branch`` from ``$target`` ($($baseSha.Substring(0, 7)))." +
@@ -413,6 +413,8 @@ function Invoke-Publish {
     # The publication fence (AgentQueue.Binding.ps1): nothing is committed or pushed to a branch this queue does not publish to.
     $fence = Get-QueuePublishTargetProblem -Config $config -Target $target -Body ([string]$issueObj.body) -IssueNumber $Issue -RepoRoot $repoRoot
     if ($fence) { throw "#$Issue cannot be published to '$target': $fence." }
+    # The task's publication scope (an automatic repair's bounds), checked on the merged tree before the push.
+    Use-QueueTaskScope -Config $config -Repository $Repository -Body ([string]$issueObj.body)
     $result = Read-QueueJson -Path (Join-Path $wt '.agent-run\result.json')
     if ($null -eq $result -or [string]$result.status -ne 'completed') { throw "#$Issue has no completed worker result to publish." }
     if ((Invoke-QueueGit -RepoRoot $wt -Arguments @('grep', '-l', '-e', '^<<<<<<< ', '-e', '^>>>>>>> ', '--', '.', ':!*.md')).ExitCode -eq 0) { throw "#$Issue still has conflict markers." }
@@ -471,6 +473,10 @@ function Invoke-Publish {
         $g = Invoke-Gates -Dir $pub -BaseSha $targetSha -Label "check-$Issue" -OnlyChecks
         if (-not $g.passed) { Out-Line ([ordered]@{ issue = $Issue; status = 'merged-gate-failed'; gates = $g.gates; logs = $g.logs }); return }
         $gateNote = 'project checks on the fast-forward: passed'
+    }
+    if (Test-QueueTaskScopeLimited) {
+        $forbidden = @(Get-QueueForbiddenPaths -Paths @(Get-QueueChangedPaths -RepoRoot $pub -Base $targetSha -Head 'HEAD'))
+        if ($forbidden.Count -gt 0) { Out-Line ([ordered]@{ issue = $Issue; status = 'scope-refused'; paths = $forbidden; hint = 'revert these files in a fix run; only the allowed scope may change' }); return }
     }
     $push = Invoke-QueueGit -RepoRoot $pub -Arguments @('push', 'origin', "HEAD:refs/heads/$target")
     if ($push.ExitCode -ne 0) { Out-Line ([ordered]@{ issue = $Issue; status = 'push-rejected'; detail = $push.Output; hint = 'publish again (it refetches)' }); return }

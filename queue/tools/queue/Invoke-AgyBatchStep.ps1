@@ -491,7 +491,7 @@ switch ($Command) {
         $packet = New-QueueTaskPacket -Issue $refreshed -Repository $Repository -Branch $branch -BaseSha $baseSha `
             -Account $acctObj -Model $modelObj -Difficulty (Get-QueueDifficulty -Body $body) `
             -RestoredWork $restored -RestoredConflicts $conflicts `
-            -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config)
+            -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config
         [IO.File]::WriteAllText((Join-Path $agentRun 'current-task.md'), $packet, [Text.UTF8Encoding]::new($false))
 
         $item.status = 'claimed'
@@ -591,6 +591,8 @@ switch ($Command) {
             exit 0
         }
         $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
+        # The task's publication scope (an automatic repair's bounds); Publish-QueueBranch enforces it.
+        Use-QueueTaskScope -Config $config -Repository $Repository -Body ([string]$issueObj.body)
         $labels = @(Get-LabelNames -Issue $issueObj)
         $runId = [string]$item.run_id
         $pubMarker = if ($runId) { "<!-- $($script:QueueMarkerPrefix)-agy-published run=$runId" } else { '' }

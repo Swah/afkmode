@@ -677,6 +677,10 @@ function Get-QueueAdmissionProblem {
         # listed with the fix, never claimed, never a slot. A busy or spent pinned account is a wait instead.
         $accountProblem = Get-QueueTaskAccountProblem -Body $Body -Config $Config
         if ($accountProblem) { return $accountProblem }
+        # An automatic repair is claimed only within its bounds (AgentQueue.Binding.ps1, "Automatic repairs").
+        if ((Test-QueueAutomaticRepair -Body $Body) -and @((Get-QueueRepairBounds -Config $Config).Allowed).Count -eq 0) {
+            return 'it is an automatic repair (origin: infra) and Repair.AllowedPaths leaves it no path to change: set Repair.AllowedPaths, or authorize it yourself by changing its origin to owner'
+        }
         $branch = Get-QueueTargetBranchProblem -Config $Config -Target (Get-MetadataValue -Body $Body -Name 'target_branch') -Body $Body -IssueNumber $IssueNumber -RepoRoot $RepoRoot -Fresh:$Fresh
         if ($branch) { return $branch }
         if ($IssueNumber -gt 0 -and (Test-QueueAnyTargetBranchEnabled -Config $Config)) {

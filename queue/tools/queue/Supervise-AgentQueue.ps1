@@ -107,7 +107,7 @@ switch ($Command) {
         if (-not $Message) { throw 'nudge needs -Message.' }
         $record = Get-QueueSlotRecord -StateRoot $stateRoot -IssueNumber $Issue
         if ($null -eq $record -or -not (Test-QueueSlotAlive -Record $record)) { throw "#$Issue has no live slot; comment on the issue instead." }
-        $sent = Add-QueueHostRefinement -StatePath (Get-QueueRefinementStatePath -RunRoot $stateRoot -RunId ([string]$record.run_id)) -Text $Message
+        $sent = Add-QueueHostRefinement -StatePath (Get-QueueRefinementStatePath -RunRoot $stateRoot -RunId ([string]$record.run_id)) -Text $Message -Standing owner
         Add-QueueTaskNote -StateRoot $stateRoot -IssueNumber $Issue -Text "supervisor nudge ($(if ($sent) { 'queued' } else { 'not delivered' })): $Message"
         Out-Line ([ordered]@{ issue = $Issue; delivered_at_next_tool_call = $sent })
     }
