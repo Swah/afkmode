@@ -423,13 +423,88 @@ function Connect-QueueBoundGitHub {
 }
 
 $script:QueueProjectAllowedPathsBase = $null
+# Paths the current task may never publish, whatever its allowed scope (an automatic repair's protected paths).
+$script:QueueTaskDeniedPaths = @()
+
+# ---- Automatic repairs (README.md, "Self-repair") ------------------------------------------------
+# The host files a repair from a fixed template; the judgment model's text and the logs it quotes are
+# evidence in it, never instructions. Such an issue is recognised by its metadata block, which the host
+# writes first (`kind: repair` and `origin: infra`), and is bounded at every claim and publication: it may
+# change only Repair.AllowedPaths, never the protected paths below. The owner lifts the bounds by changing
+# `origin` (an explicit edit); nothing the model writes can.
+# The queue's authorization and configuration, agent instructions, and code the host itself loads.
+$script:QueueRepairProtectedPaths = @('.afkmode/', '.github/', '.agent-run/', '.agents/', '.claude/', '.codex/', '.gemini/', '.qwen/',
+    'AGENTS.md', 'CLAUDE.md', 'GEMINI.md', 'QWEN.md', 'tools/queue/', 'tools/hooks/')
+
+function Get-QueueRepairSettings {
+    param($Config = $null)
+    $settings = @{ Enabled = $true; MaxOpen = 2; EngineRepository = ''; EngineAutoQueue = $false; EngineIssueDetail = 'structured'; EvidenceInProject = $false; AllowedPaths = @() }
+    if ($null -ne $Config) {
+        $set = Get-QueueConfigValue -Config $Config -Name 'Repair' -Default @{}
+        if ($set -is [System.Collections.IDictionary]) { foreach ($k in @($set.Keys)) { if ($null -ne $set[$k]) { $settings[$k] = $set[$k] } } }
+    }
+    return $settings
+}
+
+function Test-QueueAutomaticRepair {
+    <# True for an issue body the host filed from its repair template. #>
+    param([AllowEmptyString()][string]$Body)
+    return ((Get-MetadataValue -Body $Body -Name 'kind') -eq 'repair' -and (Get-MetadataValue -Body $Body -Name 'origin') -eq 'infra')
+}
+
+function Get-QueueRepairBounds {
+    <# What an automatic repair may change: Allowed (Repair.AllowedPaths, without the protected ones; empty =
+       it cannot be bounded and is left for the owner) and Denied (the protected paths and Project.PromptFile). #>
+    param($Config = $null)
+    $denied = @($script:QueueRepairProtectedPaths)
+    $prompt = ([string]$script:QueueProject.PromptFile).Replace('\', '/').TrimStart('/')
+    if ($prompt) { $denied += $prompt }
+    $allowed = @(@((Get-QueueRepairSettings -Config $Config).AllowedPaths) | ForEach-Object { ([string]$_).Replace('\', '/').Trim().TrimStart('/') } |
+            Where-Object { $_ -and $_ -notmatch '(^|/)\.\.(/|$)' -and $_ -notmatch '^[A-Za-z]:' -and -not (Test-QueueDeniedPath -Path $_ -Denied $denied) })
+    return [pscustomobject]@{ Allowed = @($allowed); Denied = @($denied) }
+}
+
+function Test-QueueDeniedPath {
+    <# Path matches a denied entry: by prefix, and an entry of one segment (`.claude/`, `AGENTS.md`) also as any
+       folder or file name deeper in the tree, where agents read it as well. Case-insensitive. #>
+    param([string]$Path, [string[]]$Denied = @())
+    $p = ([string]$Path).Replace('\', '/').Trim().TrimStart('/')
+    if (Test-QueuePathUnder -Path $p -Prefixes $Denied) { return $true }
+    $segments = @($p -split '/')
+    foreach ($entry in @($Denied)) {
+        $name = ([string]$entry).Replace('\', '/').Trim('/')
+        if (-not $name -or $name.Contains('/')) { continue }
+        if (@($segments | Where-Object { [string]::Equals($_, $name, [StringComparison]::OrdinalIgnoreCase) }).Count) { return $true }
+    }
+    return $false
+}
+
+function Test-QueueRepairPathBounded {
+    <# A repo-relative path an automatic repair may change under Bounds. #>
+    param([string]$Path, [Parameter(Mandatory)]$Bounds)
+    $p = ([string]$Path).Replace('\', '/').Trim().TrimStart('/')
+    if (-not $p -or $p -match '(^|/)\.\.(/|$)' -or $p -match '^[A-Za-z]:') { return $false }
+    return ((Test-QueuePathUnder -Path $p -Prefixes @($Bounds.Allowed)) -and -not (Test-QueueDeniedPath -Path $p -Denied @($Bounds.Denied)))
+}
 
 function Use-QueueTaskScope {
     <# Sets the publication scope (Project.AllowedPaths) for one task: the project's own scope, restored
-       after any earlier task changed it. The engine does not live inside a project repository, so an engine
-       repair no longer has a scope of its own (Repair.EngineAutoQueue lets a repository that does hold the
-       engine claim them like any task). #>
+       after any earlier task changed it, narrowed for an automatic repair to its bounds (the repair paths
+       inside the project's scope; the protected paths denied). The engine does not live inside a project
+       repository, so an engine repair has no scope of its own beyond that. #>
     param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$Repository, [AllowEmptyString()][string]$Body = '')
     if ($null -eq $script:QueueProjectAllowedPathsBase) { $script:QueueProjectAllowedPathsBase = @($script:QueueProject.AllowedPaths) }
-    $script:QueueProject.AllowedPaths = @($script:QueueProjectAllowedPathsBase)
+    $base = @($script:QueueProjectAllowedPathsBase)
+    $script:QueueProject.AllowedPaths = $base
+    $script:QueueTaskDeniedPaths = @()
+    if (-not (Test-QueueAutomaticRepair -Body $Body)) { return }
+    $bounds = Get-QueueRepairBounds -Config $Config
+    $scope = @($bounds.Allowed)
+    if ($base.Count -gt 0) {
+        # Both limits hold: keep each prefix that lies inside the other list.
+        $scope = @(@($bounds.Allowed | Where-Object { Test-QueuePathUnder -Path $_ -Prefixes $base }) + @($base | Where-Object { Test-QueuePathUnder -Path $_ -Prefixes @($bounds.Allowed) }) | Select-Object -Unique)
+    }
+    # Nothing is publishable without a bound (admission already refuses such a repair; this is the backstop).
+    $script:QueueProject.AllowedPaths = if ($scope.Count -gt 0) { $scope } else { @(':no-repair-paths:') }
+    $script:QueueTaskDeniedPaths = @($bounds.Denied)
 }

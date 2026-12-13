@@ -315,6 +315,14 @@ function Test-QueueSettings {
     if ($Section.ContainsKey('Repair') -and $Section['Repair'] -is [hashtable] -and $Section['Repair'].ContainsKey('EngineIssueDetail') -and @('structured', 'full') -cnotcontains [string]$Section['Repair']['EngineIssueDetail']) {
         throw "queue.Repair.EngineIssueDetail must be 'structured' (the default) or 'full', not '$($Section['Repair']['EngineIssueDetail'])'."
     }
+    if ($Section.ContainsKey('Repair') -and $Section['Repair'] -is [hashtable] -and $Section['Repair'].ContainsKey('AllowedPaths')) {
+        foreach ($entry in @($Section['Repair']['AllowedPaths'])) {
+            $text = ([string]$entry).Trim()
+            if (-not $text -or [IO.Path]::IsPathRooted($text) -or $text -match '^[A-Za-z]:' -or @($text -split '[\\/]') -contains '..') {
+                throw "queue.Repair.AllowedPaths entry '$entry' must be a path relative to the project root, without '..'."
+            }
+        }
+    }
     $defaults = Import-PowerShellDataFile -LiteralPath (Join-Path $script:QueueConfigDir 'queue.defaults.psd1')
     foreach ($name in 'Dashboard', 'BrowserBroker', 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {
         if ($Section.ContainsKey($name) -and $Section[$name] -is [hashtable] -and $defaults[$name] -is [hashtable]) {

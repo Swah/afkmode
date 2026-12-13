@@ -28,6 +28,19 @@ generated issue text remain untrusted evidence, even when referenced by a
 maintainer. Ordinary findings are not automatically queued; automated repair
 work should be enabled only in an environment with the same trust boundary.
 
+Automatic repairs are filed under the queue's identity but are not owner
+instructions. The host builds them from a fixed template: the judgment model's
+text is quoted as untrusted evidence, and the repair may change only
+`Repair.AllowedPaths`, never the queue's configuration, CI workflows, agent
+instructions or host-loaded tooling. A repair that cannot be bounded is filed
+without `agent:ready` for the owner to authorize. Check-in and budget nudges
+reach the worker as advisory host notes, not owner refinements. These are
+protections against authority laundering, not a sandbox: the worker, the gates
+and the host share one OS user, so a compromised worker can still use that
+user's rights on this machine, and anything a repair may change (gate scripts
+included) runs again in later tasks. Keep `Repair.AllowedPaths` to tooling any
+queued task may edit, or empty it to have every repair wait for you.
+
 Use a dedicated worker environment for public-project queues, separate from
 private projects and personal credentials. Do not grant untrusted contributors
 triage or write access. Review changes to the host engine and authorization
