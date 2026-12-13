@@ -121,12 +121,26 @@ function Merge-QueuePublicationBase {
     return $settled
 }
 
+function Get-QueueTaskDeniedPaths {
+    <# The current task's denied paths (Use-QueueTaskScope, AgentQueue.Binding.ps1); none when that is not loaded. #>
+    if (-not (Test-Path -LiteralPath 'variable:script:QueueTaskDeniedPaths')) { return @() }
+    return @(@($script:QueueTaskDeniedPaths) | Where-Object { $_ })
+}
+
+function Test-QueueTaskScopeLimited {
+    <# True when the current task's publication scope limits anything (Use-QueueTaskScope). #>
+    return (@($script:QueueProject.AllowedPaths).Count -gt 0 -or @(Get-QueueTaskDeniedPaths).Count -gt 0)
+}
+
 function Get-QueueForbiddenPaths {
-    <# Paths outside Project.AllowedPaths (empty = no limit). An unreadable change is refused whole. #>
+    <# Paths outside Project.AllowedPaths (empty = no limit), and paths the task may never change (an automatic
+       repair's protected paths, Use-QueueTaskScope). An unreadable change is refused whole. #>
     param([AllowNull()][string[]]$Paths)
     $allowed = @($script:QueueProject.AllowedPaths)
-    if ($allowed.Count -eq 0) { return @() }
-    return @($Paths | Where-Object { $_ -and -not (Test-QueuePathUnder -Path $_ -Prefixes $allowed) })
+    $denied = @(Get-QueueTaskDeniedPaths)
+    if ($allowed.Count -eq 0 -and $denied.Count -eq 0) { return @() }
+    return @($Paths | Where-Object { $_ -and (($allowed.Count -gt 0 -and -not (Test-QueuePathUnder -Path $_ -Prefixes $allowed)) -or
+                ($denied.Count -gt 0 -and (Test-QueueDeniedPath -Path $_ -Denied $denied))) })
 }
 
 function Publish-QueueBranch {
@@ -193,7 +207,7 @@ function Publish-QueueBranch {
                 $null = & $Prepare $upstream $settled
                 if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw (Get-QueueDirtyTreeMessage $RepoRoot 'Publication preparation left uncommitted changes.') }
             }
-            $forbidden = @(Get-QueueForbiddenPaths -Paths @(if (@($script:QueueProject.AllowedPaths).Count) { Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $upstream -Head 'HEAD' }))
+            $forbidden = @(Get-QueueForbiddenPaths -Paths @(if (Test-QueueTaskScopeLimited) { Get-QueueChangedPaths -RepoRoot $RepoRoot -Base $upstream -Head 'HEAD' }))
             if ($forbidden.Count -gt 0) { throw "Publication refused: paths outside this project's allowed scope: $($forbidden -join ', ')" }
             $sha = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD')
             $recovery = Save-QueuePublicationCandidate $RepoRoot $RecoveryBranch $Branch
