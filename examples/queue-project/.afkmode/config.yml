@@ -74,6 +74,7 @@ queue:
 #   Accounts:
 #     - { Provider: claude, Name: main, Home: "~/.claude" }
 #     - { Provider: codex, Name: main, Home: "~/.codex", WindowsSandbox: unelevated }
+#     - { Provider: codex, Name: shared, Home: "~/.codex-shared", WeeklyUsageTargetPercent: 75 }
 #   Engine:
 #     Pin: "0123456789abcdef0123456789abcdef01234567"
 #

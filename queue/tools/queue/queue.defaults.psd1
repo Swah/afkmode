@@ -31,16 +31,16 @@
     # publication lease or a recovery ref another issue still owns. README.md, "Any existing branch".
     AllowAnyTargetBranch = $false
 
-    # Agent accounts, in fallback order. Selection ranks the accounts that are not cooling down by how
-    # much unspent capacity is about to be forfeited, so several subscriptions share the queue; config
-    # order only breaks ties. None by default: list them in the profile (queue.Accounts).
+    # Agent accounts, in fallback order. Eligible subscriptions with the fewest runs in flight are
+    # ranked by their weekly target deficit per hour until reset, or actual headroom per hour if all
+    # have reached their targets. None by default: list them in the profile (queue.Accounts).
     #   Provider: claude | codex | qwen | antigravity        Home: the account's config directory (~ = user profile)
     # claude -> CLAUDE_CONFIG_DIR, codex -> CODEX_HOME, qwen -> local Ollama (no home needed),
     # antigravity -> the machine's one agy login, Gemini quota group (no home; opt-in, README "Antigravity workers").
-    # Other keys: Name, Kind ('api' for a credits account), Weight (default 1.0; below 1 spends the account
-    # less eagerly), HighModel (replaces the `high` model for that account), WindowsSandbox ('unelevated'
-    # (default) or 'elevated'; the elevated backend raises a UAC prompt), PingModels and ExpectedPlan
-    # (account ping only).
+    # Other keys: Name, Kind ('api' for a credits account), WeeklyUsageTargetPercent (0-100, default 90;
+    # e.g. 75 for a shared subscription, ranking only), HighModel (replaces the `high` model for that account),
+    # WindowsSandbox ('unelevated' by default, or 'elevated', which raises a UAC prompt), PingModels and
+    # ExpectedPlan (account ping only).
     Accounts = @()
     # Tool servers (MCP) to switch off, besides those an account's own config.toml lists, while a Codex
     # account's usage is read (Get-AccountUsage.ps1, the account ping). None by default.
@@ -57,8 +57,6 @@
     RedeemBankedResets      = $false   # opt-in per machine; needs Resets.RedeemCommand
     MandatoryReservePercent = 10.0
     MaxReadyWaitSeconds     = 1800
-    # An account entry may also set Weight (default 1.0; e.g. 0.75 to spend a shared/business
-    # account less eagerly than an equivalent personal one).
 
     # Which provider a task runs on when the watcher is started with -Agent auto. A task can ask
     # for one runtime with `agent: claude|codex` in its metadata. Antigravity is opt-in: add it here

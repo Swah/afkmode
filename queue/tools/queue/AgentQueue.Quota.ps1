@@ -647,21 +647,45 @@ function Format-QueueUsageReading {
 
 $script:QueueWeeklyWindowHours = 168.0
 $script:QueueUnknownResetHours = 84.0
-$script:QueueMinimumPerishabilityHours = 0.25
+$script:QueueMinimumResetHours = 0.25
 
-function Get-QueueAgentAccountPerishability {
-    <# Headroom per hour until reset: how urgently unspent capacity will otherwise be forfeited. #>
-    param([AllowNull()]$Window, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
-    if ($null -eq $Window) { return 0.0 }
-    $headroom = 100.0 - [double]$Window.UsedPercent
-    if ($headroom -le 0) { return 0.0 }
+function Get-QueueWeeklyUsageScore {
+    <# Percentage points per hour until reset, for both the soft target and actual capacity. #>
+    param([double]$UsedPercent, [double]$TargetPercent, [AllowNull()]$ResetsAt,
+        [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
     $hours = $script:QueueUnknownResetHours
-    if ($null -ne $Window.ResetsAt) {
-        try { $hours = ([DateTimeOffset]::FromUnixTimeSeconds([long]$Window.ResetsAt) - $NowUtc).TotalHours } catch { $hours = $script:QueueUnknownResetHours }
+    $reset = [long]::MaxValue
+    if ($null -ne $ResetsAt) {
+        try {
+            $hours = ([DateTimeOffset]::FromUnixTimeSeconds([long]$ResetsAt) - $NowUtc).TotalHours
+            $reset = [long]$ResetsAt
+        }
+        catch { $hours = $script:QueueUnknownResetHours }
     }
-    if ($hours -lt $script:QueueMinimumPerishabilityHours) { $hours = $script:QueueMinimumPerishabilityHours }
+    if ($hours -lt $script:QueueMinimumResetHours) { $hours = $script:QueueMinimumResetHours }
     if ($hours -gt $script:QueueWeeklyWindowHours) { $hours = $script:QueueWeeklyWindowHours }
-    return [Math]::Round($headroom / $hours, 4)
+    $deficit = [Math]::Max(0.0, $TargetPercent - $UsedPercent)
+    return [pscustomobject]@{
+        TargetPercent = $TargetPercent
+        UsedPercent = $UsedPercent
+        TargetDeficit = $deficit
+        TargetScore = $deficit / $hours
+        HeadroomScore = [Math]::Round([Math]::Max(0.0, 100.0 - $UsedPercent) / $hours, 4)
+        Reset = $reset
+    }
+}
+
+function Test-QueueCandidateBetter {
+    <# Fewer in flight wins first. Within that group any positive target deficit outranks accounts
+       at target. If the group has no deficit, actual weekly headroom per hour decides. #>
+    param($A, $B, [switch]$UseHeadroom)
+    if ($A.Busy -ne $B.Busy) { return ($A.Busy -lt $B.Busy) }
+    $score = if ($UseHeadroom -or ($A.Weekly.TargetDeficit -eq 0 -and $B.Weekly.TargetDeficit -eq 0)) { 'HeadroomScore' } else { 'TargetScore' }
+    if ($A.Weekly.$score -ne $B.Weekly.$score) { return ($A.Weekly.$score -gt $B.Weekly.$score) }
+    if ($A.FiveHourUsed -ne $B.FiveHourUsed) { return ($A.FiveHourUsed -lt $B.FiveHourUsed) }
+    if ($A.Weekly.Reset -ne $B.Weekly.Reset) { return ($A.Weekly.Reset -lt $B.Weekly.Reset) }
+    if ($A.LastUsed -ne $B.LastUsed) { return ($A.LastUsed -lt $B.LastUsed) }
+    return ($A.Index -lt $B.Index)
 }
 
 function Get-QueueAgentAccountReadiness {

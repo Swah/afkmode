@@ -18,6 +18,7 @@ function Get-WorkerAccounts {
             Name = [string]$entry.Name
             Home = $accountHome.Replace('%USERPROFILE%', $env:USERPROFILE)
             WindowsSandbox = $(if ($entry.ContainsKey('WindowsSandbox')) { [string]$entry.WindowsSandbox } else { 'unelevated' })
+            WeeklyUsageTargetPercent = Get-QueueWeeklyUsageTarget -Entry $entry
             Notes = $(if ($entry.ContainsKey('Notes')) { [string]$entry.Notes } else { '' })
             Disabled = $disabled
         }
