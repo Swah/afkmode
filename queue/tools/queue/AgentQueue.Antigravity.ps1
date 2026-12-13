@@ -8,6 +8,8 @@ Set-StrictMode -Version Latest
 
 # The workspace hook file agy loads from the project root (https://antigravity.google/docs/hooks).
 $script:AgyWorkerHooksRelative = '.agents/hooks.json'
+# The workspace plugin manifest the runner writes to exclude every plugin folder for the session.
+$script:AgyWorkerPluginsRelative = '.agents/plugins.json'
 
 # Windows matches literal command rules exactly. Use regex rules for git and gh commands with
 # arguments, backed by the same checks in the PreToolUse guard.
@@ -42,6 +44,11 @@ function Resolve-AgyWorkerCli {
 }
 
 function Assert-AgyWorkerProfile {
+    <# Refuses a profile or workspace that could run startup code before the queue's guard hook: custom hooks,
+       a plugins.json manifest, top-level MCP servers or a workspace personal-customization directory. Plugin
+       folders are allowed because the runner excludes each of them for the session (New-AgyWorkerPluginsJson)
+       and checks with `agy -p "/plugin list"` that none loads (Assert-AgyWorkerPluginsExcluded). Returns the
+       plugin directory names to exclude. #>
     param([string]$Cli, [string]$WorkingDirectory)
     $profile = Get-AgyWorkerGeminiRoot
     $account = Get-AgyPingEnvironment -ExeOverride $Cli -ProfileRoot $profile
@@ -50,10 +57,22 @@ function Assert-AgyWorkerProfile {
     # Startup code can run before any PreToolUse hook or terminal permission check.
     $customizationRoots = @((Join-Path $profile 'config'))
     $customizationRoots += @('.agents', '.agent', '_agents', '_agent' | ForEach-Object { Join-Path $WorkingDirectory $_ })
+    # A repository's .gemini/config.json can add a personal customization directory with its own hooks.
+    if (Test-Path -LiteralPath (Join-Path $WorkingDirectory '.gemini\config.json') -ErrorAction Stop) {
+        throw 'Antigravity worker refuses a workspace .gemini/config.json (it can add customization directories).'
+    }
+    $plugins = [Collections.Generic.List[string]]::new()
     foreach ($root in $customizationRoots) {
-        foreach ($relative in @('hooks.json', 'plugins', 'plugins.json')) {
+        foreach ($relative in @('hooks.json', 'plugins.json')) {
             if (Test-Path -LiteralPath (Join-Path $root $relative) -ErrorAction Stop) {
-                throw 'Antigravity worker requires a profile and workspace without custom hooks or plugins.'
+                throw "Antigravity worker requires a profile and workspace without custom hooks or plugin manifests ($relative in $root)."
+            }
+        }
+        $pluginRoot = Join-Path $root 'plugins'
+        if (Test-Path -LiteralPath $pluginRoot -ErrorAction Stop) {
+            if (-not (Test-Path -LiteralPath $pluginRoot -PathType Container)) { throw "Antigravity worker refuses a plugins path that is not a folder ($pluginRoot)." }
+            foreach ($folder in @(Get-ChildItem -LiteralPath $pluginRoot -Directory -Force -ErrorAction Stop)) {
+                if (-not $plugins.Contains($folder.Name)) { $plugins.Add($folder.Name) }
             }
         }
         $mcpPath = Join-Path $root 'mcp_config.json'
@@ -68,7 +87,36 @@ function Assert-AgyWorkerProfile {
                 throw 'MCP servers configured.'
             }
         }
-        catch { throw 'Antigravity worker refuses unreadable MCP settings or MCP server definitions.' }
+        catch { throw "Antigravity worker refuses unreadable MCP settings or MCP server definitions outside plugins ($mcpPath)." }
+    }
+    return @($plugins | Sort-Object)
+}
+
+function New-AgyWorkerPluginsJson {
+    <# The workspace plugin manifest the runner writes for one session: it skips every listed plugin folder in
+       every location, the personal profile included (https://antigravity.google/docs/customization-discovery). #>
+    param([AllowEmptyCollection()][string[]]$Exclude)
+    return ('{"exclude":' + (ConvertTo-Json -Compress -InputObject @($Exclude)) + '}')
+}
+
+function Assert-AgyWorkerPluginsExcluded {
+    <# After the manifest is written: asks the CLI which plugins this workspace loads (a slash command, no model
+       turn) and refuses unless each one is disabled or ships with the CLI itself. #>
+    param([Parameter(Mandatory)][string]$Cli, [Parameter(Mandatory)][string]$WorkingDirectory, [Parameter(Mandatory)][string]$SettingsPath)
+    $reply = Invoke-AgyCliProcess -Exe $Cli -ArgsList @('-p', '/plugin list', '--output-format', 'json', '--settings', $SettingsPath) -Cwd $WorkingDirectory -Timeout 90
+    try { $doc = $reply.Out | ConvertFrom-Json -ErrorAction Stop } catch { $doc = $null }
+    $command = Get-AgyJsonProperty -Object $doc -Name 'command'
+    if ($reply.ExitCode -ne 0 -or [string](Get-AgyJsonProperty -Object $doc -Name 'status') -cne 'SUCCESS' -or
+        [string](Get-AgyJsonProperty -Object $command -Name 'name') -cne 'plugin' -or [int](Get-AgyJsonProperty -Object $doc -Name 'num_turns') -ne 0) {
+        throw 'Antigravity worker could not confirm which plugins the session loads (agy -p "/plugin list" gave no plugin list).'
+    }
+    $builtin = ((Join-Path (Get-AgyWorkerGeminiRoot) 'antigravity-cli\builtin\plugins') -replace '\\', '/').TrimEnd('/').ToLowerInvariant() + '/'
+    foreach ($plugin in @(Get-AgyJsonProperty -Object (Get-AgyJsonProperty -Object $command -Name 'data') -Name 'plugins')) {
+        if ($null -eq $plugin) { continue }
+        if ((Get-AgyJsonProperty -Object $plugin -Name 'enabled') -eq $false) { continue }
+        $path = ([string](Get-AgyJsonProperty -Object $plugin -Name 'path') -replace '\\', '/').ToLowerInvariant()
+        if ($path -and $path.StartsWith($builtin) -and $path -notmatch '(^|/)\.\.(/|$)') { continue }
+        throw ("Antigravity worker refused: plugin '{0}' would load in the worker session." -f [string](Get-AgyJsonProperty -Object $plugin -Name 'name'))
     }
 }
 
@@ -114,7 +162,8 @@ function Get-AntigravityUsageWindows {
        turn), in a process without Google API keys or billing variables. #>
     param([Parameter(Mandatory)][string]$WorkingDirectory, [int]$TimeoutSeconds = 30)
     $cli = Resolve-AgyWorkerCli
-    Assert-AgyWorkerProfile -Cli $cli -WorkingDirectory $WorkingDirectory
+    # `agy usage` makes no model turn and loads no plugins, so the plugin folders need no exclusion here.
+    $null = Assert-AgyWorkerProfile -Cli $cli -WorkingDirectory $WorkingDirectory
     $reply = Invoke-AgyCliProcess -Exe $cli -ArgsList @('usage', '--json') -Cwd $WorkingDirectory -Timeout $TimeoutSeconds
     if ($reply.ExitCode -ne 0) {
         $detail = (($reply.Err + ' ' + $reply.Out) -replace '\s+', ' ').Trim()
@@ -130,7 +179,7 @@ function New-AgyWorkerSettingsJson {
     <# Session-only settings (--settings, never saved): no AI credits, the plan's own model routing, and the
        host's git and GitHub commands denied. #>
     param([Parameter(Mandatory)][string]$Worktree)
-    $protectedFiles = @('.git', $script:AgyWorkerHooksRelative) | ForEach-Object {
+    $protectedFiles = @('.git', $script:AgyWorkerHooksRelative, $script:AgyWorkerPluginsRelative) | ForEach-Object {
         'write_file({0})' -f (Join-Path $Worktree $_).Replace('\', '/')
     }
     return ([ordered]@{
@@ -150,9 +199,36 @@ function New-AgyWorkerHooksJson {
         ConvertTo-Json -Depth 8 -Compress)
 }
 
-function Remove-QueueAgyWorkerHook {
-    # On interruption the runner's finally may never execute. Only remove the queue's own hook.
+function Test-AgyWorkerPluginsJsonText {
+    <# Whether a file's text is exactly a manifest New-AgyWorkerPluginsJson writes (the queue's own). #>
+    param([AllowEmptyString()][string]$Text)
+    try { $doc = $Text | ConvertFrom-Json -ErrorAction Stop } catch { return $false }
+    if ($doc -isnot [pscustomobject] -or @($doc.PSObject.Properties.Name) -join ',' -cne 'exclude') { return $false }
+    $names = @($doc.exclude | ForEach-Object { if ($_ -is [string]) { $_ } })
+    if ($names.Count -ne @($doc.exclude).Count) { return $false }
+    return ((New-AgyWorkerPluginsJson -Exclude $names) -ceq $Text)
+}
+
+function Remove-QueueAgyWorkerPlugins {
+    # The queue's own plugin manifest, after the run or on recovery; a file of any other content is left.
     param([Parameter(Mandatory)][string]$Worktree, [switch]$RequireMatch)
+    $path = Join-Path $Worktree $script:AgyWorkerPluginsRelative
+    $parent = Get-Item -LiteralPath (Split-Path -Parent $path) -Force -ErrorAction SilentlyContinue
+    if ($null -ne $parent -and $parent.PSIsContainer -and -not ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        $file = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if ($null -ne $file -and -not $file.PSIsContainer -and -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+            $file.Length -le 65536 -and (Test-AgyWorkerPluginsJsonText -Text ([IO.File]::ReadAllText($path)))) {
+            Remove-Item -LiteralPath $path -Force -ErrorAction Stop
+            return
+        }
+    }
+    if ($RequireMatch) { throw 'Antigravity worker plugin manifest was changed or removed during the run.' }
+}
+
+function Remove-QueueAgyWorkerHook {
+    # On interruption the runner's finally may never execute. Only remove the queue's own hook and manifest.
+    param([Parameter(Mandatory)][string]$Worktree, [switch]$RequireMatch)
+    if (-not $RequireMatch) { Remove-QueueAgyWorkerPlugins -Worktree $Worktree }
     $path = Join-Path $Worktree $script:AgyWorkerHooksRelative
     $parent = Get-Item -LiteralPath (Split-Path -Parent $path) -Force -ErrorAction SilentlyContinue
     if ($null -ne $parent -and $parent.PSIsContainer -and -not ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
