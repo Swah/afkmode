@@ -192,6 +192,8 @@ function Invoke-QueueQuotedNative {
 . (Join-Path $PSScriptRoot 'AgentQueue.GitHubAuth.ps1')
 # Optional repository binding, worker denied paths, refused gate commands.
 . (Join-Path $PSScriptRoot 'AgentQueue.Binding.ps1')
+# Who may steer the queue, and the owner-only security policy a task may not change on its own.
+. (Join-Path $PSScriptRoot 'AgentQueue.Security.ps1')
 # Durable review evidence outside the disposable worktrees.
 . (Join-Path $PSScriptRoot 'AgentQueue.Evidence.ps1')
 
@@ -830,41 +832,6 @@ function Get-QueueIssue {
     return $issue
 }
 
-function Select-QueueControlComments {
-    param([object[]]$Comments, [string[]]$TrustedLogins, [string]$HostLogin = '')
-    foreach ($comment in @($Comments)) {
-        if ($null -eq $comment -or $null -eq $comment.PSObject.Properties['author'] -or $null -eq $comment.author) { continue }
-        $author = [string]$comment.author.login
-        if (-not $author) { continue }
-        if ($TrustedLogins -contains $author -or ($HostLogin -and $author -eq $HostLogin -and
-                ([string]$comment.body).StartsWith("<!-- $script:QueueMarkerPrefix", [StringComparison]::Ordinal))) {
-            $comment
-        }
-    }
-}
-
-function Get-QueueTaskAuthorizationProblem {
-    <# Last-mile authorization, independent of how an issue number reached the host. #>
-    param($Issue, [string[]]$TrustedLogins, $Config, [switch]$Claimed, [switch]$IdentityOnly)
-    if ($null -eq $Issue -or $null -eq $Issue.PSObject.Properties['author'] -or $null -eq $Issue.author -or
-        -not [string]$Issue.author.login -or $TrustedLogins -notcontains [string]$Issue.author.login) {
-        return 'issue author is not trusted'
-    }
-    if (-not ([string]$Issue.title).StartsWith([string]$Config.TitlePrefix, [StringComparison]::Ordinal)) {
-        return 'issue does not have the configured task title prefix'
-    }
-    if ($IdentityOnly) { return '' }
-    if ([string]$Issue.state -ne 'OPEN') { return 'issue is not open' }
-    $labels = @(Get-LabelNames -Issue $Issue)
-    $required = if ($Claimed) { 'agent:running' } else { 'agent:ready' }
-    if ($labels -notcontains $required) { return "missing $required label" }
-    if (-not $Claimed -and $labels -contains 'agent:running') { return 'issue is already running' }
-    if (@($labels | Where-Object { $script:QueueBlockedLabels -contains $_ -or $_ -eq $script:QueueValidationLabel }).Count) {
-        return 'issue has a blocking label'
-    }
-    return ''
-}
-
 function Get-QueuePreservedBranch {
     <# The newest preserved-work marker in an issue's comments, or ''. A later discarded marker (the
        owner's stop-issue discard) cancels every earlier one: that work is never restored. #>
@@ -917,22 +884,6 @@ function Initialize-QueueLabel {
     Invoke-Checked gh @('label', 'create', $label.Name, '--repo', $Repository, '--color', $label.Color, '--description', $label.Description, '--force')
 }
 
-function Get-QueueTrustedLogins {
-    <# Whose issues, comments and decision verdicts count as maintainer instructions:
-       the repository owner plus TrustedAuthors (trimmed, optional leading '@' stripped,
-       deduplicated case-insensitively to match GitHub logins). #>
-    param([Parameter(Mandatory)][string]$Repository, $Config = $null)
-    $logins = @(($Repository -split '/', 2)[0])
-    if ($null -ne $Config -and $Config.ContainsKey('TrustedAuthors')) { $logins += @($Config.TrustedAuthors) }
-    $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-    $result = New-Object System.Collections.Generic.List[string]
-    foreach ($raw in $logins) {
-        $clean = ([string]$raw).Trim().TrimStart('@')
-        if ($clean -and $seen.Add($clean)) { [void]$result.Add($clean) }
-    }
-    return @($result.ToArray())
-}
-
 function Get-QueueCommentKey {
     <# A comment's identity: its GitHub node id, or author+time when a snapshot carries no id. #>
     param([Parameter(Mandatory)]$Comment)
@@ -940,32 +891,6 @@ function Get-QueueCommentKey {
     if ($Comment.PSObject.Properties.Name -contains 'id') { $id = [string]$Comment.id }
     if ($id) { return $id }
     return ('{0}@{1}' -f [string]$Comment.author.login, [string]$Comment.createdAt)
-}
-
-function Get-QueueOwnerComments {
-    <#
-        The issue comments that are task instructions, oldest first: written by a trusted login and
-        not one of the queue host's own comments (every host comment carries a queue marker). The
-        task packet and the live-refinement channel share this filter, so a comment that could never
-        steer a task before the claim cannot steer it after.
-    #>
-    param([Parameter(Mandatory)]$Issue, [Parameter(Mandatory)][string[]]$TrustedLogins)
-    $selected = New-Object System.Collections.Generic.List[object]
-    $index = 0
-    foreach ($comment in @($Issue.comments)) {
-        $index++
-        if ($null -eq $comment) { continue }
-        $author = [string]$comment.author.login
-        if ($TrustedLogins -notcontains $author) { continue }
-        $body = [string]$comment.body
-        if ($body -match ('<!-- ' + [regex]::Escape($script:QueueMarkerPrefix))) { continue }
-        if ([string]::IsNullOrWhiteSpace($body)) { continue }
-        [void]$selected.Add([pscustomobject]@{
-                Key = (Get-QueueCommentKey -Comment $comment); Author = $author
-                CreatedAt = [string]$comment.createdAt; Body = $body.Trim(); Order = $index
-            })
-    }
-    return @($selected.ToArray() | Sort-Object -Property @{ Expression = 'CreatedAt' }, @{ Expression = 'Order' })
 }
 
 function Add-QueueIssueComment {

@@ -553,6 +553,16 @@ switch ($Command) {
         $runTests = Test-QueueFlag -Body $issueBody -Name 'run_tests' -Default $false
         $gateTarget = if ($item.target_branch) { [string]$item.target_branch } else { Get-BatchTargetBranch -Body $issueBody }
         $runCheckGates = Test-QueueShouldRunCheckGates -Config $config -Body $issueBody -TargetBranch $gateTarget -RunTests ($runTests -or $ForceGates)
+        # The queue's protected security policy (AgentQueue.Security.ps1), before any gate runs the changed files and whatever run_tests says.
+        $security = Get-QueueSecurityPolicyOutcome -RepoRoot ([string]$item.worktree) -Base ([string]$item.base_sha) -Config $config `
+            -Authorized (Test-QueueSecurityMaintenance -Issue $issueObj -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config))
+        if ($null -ne $security) {
+            $item.gate_lines = @('Security policy: FAILED (security-policy)')
+            $item.updated_utc = [DateTime]::UtcNow.ToString('o')
+            Save-BatchManifest -Manifest $manifest
+            Out-BatchJson ([ordered]@{ issue = $Issue; passed = $false; skipped = $false; lines = @($item.gate_lines); detail = [string]$security.Detail })
+            exit 0
+        }
         if (-not $runTests -and -not $ForceGates -and -not $runCheckGates) {
             $item.gate_lines = @('Host gates skipped (run_tests: false)')
             $item.updated_utc = [DateTime]::UtcNow.ToString('o')
@@ -703,7 +713,8 @@ switch ($Command) {
             }
         }
         $pub = Publish-QueueBranch -RepoRoot $wt -Branch $target -RecoveryBranch "agent-recovery/$Issue/$runId" -Verify $verifyBlock -VerifiedSha $localHead -AlwaysVerify:$runCheckGates `
-            -Prepare $(if ([bool]$mapSettings.Enabled) { $prepareBlock }) -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ })
+            -Prepare $(if ([bool]$mapSettings.Enabled) { $prepareBlock }) -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) `
+            -SecurityMaintenance (Test-QueueSecurityMaintenance -Issue $issueObj -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config))
         if (-not $pub.Ok) {
             $statusName = if ($pub.Conflict) { 'conflict' } elseif ($pub.GateFailure) { 'gate-failed' } else { 'publish-failed' }
             # Publication may have left its own merge or map-proof commit in place: that HEAD is the host's too.

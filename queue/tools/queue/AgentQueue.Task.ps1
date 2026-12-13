@@ -188,6 +188,12 @@ function New-QueueTaskPacket {
     $tier = Get-QueueValidationTier -Body ([string]$Issue.body)
     [void]$builder.AppendLine("- Validation: $tier. Follow the project's validation notes and the acceptance checks below. Report any rendered checks that still need a play session.")
     if ($BudgetLine) { [void]$builder.AppendLine($BudgetLine) }
+    if (Test-QueueSecurityMaintenance -Issue $Issue -TrustedLogins $TrustedLogins) {
+        [void]$builder.AppendLine('- Security maintenance (security_maintenance: true): the owner authorized this task to change the queue''s protected security policy (queue/README.md, "Protected security policy") where the task needs it.')
+    }
+    else {
+        [void]$builder.AppendLine('- Protected security policy: the host does not publish changes to the queue''s authorization settings or protected security files from this task (queue/README.md, "Protected security policy"). Leave them unchanged; if the task cannot be done without one, return `blocked` with `owner_review` and name the change.')
+    }
     if (Test-QueueRequiresHumanValidation -Body ([string]$Issue.body)) {
         [void]$builder.AppendLine(("- Human validation (requires_human_test_after: true): this is a visual experiment. The host publishes it to ``{0}`` only and leaves the issue open for the owner, who decides from the completion comment without opening the game. Commit actual screenshots, never mock-ups: before (the base, {1}) and after (your change) PNG/JPEG pairs taken the same way, any contact sheets, and a manifest ``docs/visual-experiments/<slug>/evidence.json`` with ``""schema"": 1``, ``""issue"": {2}``, a ``summary``, the ``capture`` settings and ``pairs`` of ``caption``/``before``/``after`` paths (format: README.md, ""Visual experiments""). Capture only in the isolated browser (the project capture script), never a native window or desktop tool. Without valid evidence the host sends the task back and never presents it as ready for review." -f
             (Get-MetadataValue -Body ([string]$Issue.body) -Name 'target_branch'), $BaseSha.Substring(0, [Math]::Min(10, $BaseSha.Length)), $Issue.number))
@@ -501,6 +507,8 @@ function Invoke-QueueTask {
     $phase = { param($name, $fields) if ($null -ne $OnPhase) { & $OnPhase $name $fields } }
     $stopClaimed = $false
     $taskContext = Get-QueueReviewTaskContext -Issue $issue -TrustedLogins $trustedLogins
+    # Owner-authorized security maintenance (AgentQueue.Security.ps1): only the issue itself grants it, never the worker.
+    $securityMaintenance = Test-QueueSecurityMaintenance -Issue $issue -TrustedLogins $trustedLogins
     $reviewResume = Get-QueueApplicableReview $issue $stateRoot $IssueNumber $trustedLogins $taskContext -Worktree:$Worktree
     if (-not $RunId) { $RunId = New-QueueRunId }
     $preserved = Get-QueuePreservedBranch -Issue $issue
@@ -1260,6 +1268,25 @@ function Invoke-QueueTask {
                 $merging = (Invoke-QueueGit -RepoRoot $work -Arguments @('rev-parse', '-q', '--verify', 'MERGE_HEAD')).ExitCode -eq 0
                 $dirty = $merging -or -not (Test-QueueWorkingTreeClean -RepoRoot $work)
                 $runTests = Test-QueueFlag -Body $body -Name 'run_tests' -Default $false
+                # ---- The queue's protected security policy, before any gate runs the changed files and whatever
+                # run_tests says: a change the issue does not authorize goes back to the worker in a fix round, then to the owner.
+                if ($dirty -and -not $merging) {   # a merge is checked at publication, against the target
+                    $securityBase = if ($null -ne $loop.checkBaseline -and $loop.checkBaseline['Base']) { [string]$loop.checkBaseline['Base'] } else { $baseSha }
+                    $security = Get-QueueSecurityPolicyOutcome -RepoRoot $work -Base $securityBase -Authorized $securityMaintenance -Config $Config
+                    if ($null -ne $security) {
+                        $detail = [string]$security.Detail
+                        $gateLines += 'Security policy: FAILED (security-policy)'
+                        $failure = [pscustomobject]@{
+                            Fix = (New-QueueFixBrief -Kind judgment -IssueNumber $IssueNumber -Detail ("Revert every change to the protected security policy listed below; the rest of the task stays as it is. If the task cannot be done without one, return ``blocked`` with ``owner_review`` and name the change.`n$detail"))
+                            Type = 'security-policy'; Summary = 'The change touches the queue''s protected security policy without the owner''s authorization.'; Details = $detail
+                            Signature = [string]$security.Signature; Allowed = @()
+                            Default = {
+                                return (& $park 'agent:blocked' "**Not published: protected security policy.**`n`n``````text`n$detail`n``````" 'blocked' 'protected security policy changed without authorization')
+                            }
+                        }
+                        break
+                    }
+                }
                 if ($dirty -and ($runTests -or $checkGates.Count -gt 0)) {
                     & $phase 'gates' @{}
                     # Once the worktree holds a merge with upstream, the checks and gate selection compare with that
@@ -1759,6 +1786,8 @@ function Invoke-QueueTask {
                     $fenceBody = $body
                     try { $fenceBody = [string](Get-QueueIssue -Repository $Repository -Number $IssueNumber).body } catch { Write-Warning "Publication fence: could not re-read #${IssueNumber}; checking the claimed text: $($_.Exception.Message)" }
                     $fence = Get-QueuePublishTargetProblem -Config $Config -Target $target -Body $fenceBody -IssueNumber $IssueNumber -RepoRoot $RepoRoot
+                    # Security maintenance as the issue says now (the owner may grant or revoke it during the run).
+                    $publishSecurity = Test-QueueSecurityMaintenance -Issue ([pscustomobject]@{ author = $issue.author; body = $fenceBody }) -TrustedLogins $trustedLogins
                     if ($fence) {
                         $fenceRef = "agent-recovery/$IssueNumber/$runId"
                         $fenceKept = Invoke-QueueGit -RepoRoot $work -Arguments @('push', 'origin', "HEAD:refs/heads/$fenceRef")
@@ -1772,7 +1801,7 @@ function Invoke-QueueTask {
                     # After a publication gate failed in this run, every later candidate is gated again,
                     # even one that is not a new merge: the task's own commit is no longer proof enough.
                     $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication `
-                        -VerifiedSha $(if ($null -ne $loop.publicationGate) { '' } else { $sha }) -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0)
+                        -VerifiedSha $(if ($null -ne $loop.publicationGate) { '' } else { $sha }) -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0) -SecurityMaintenance $publishSecurity
                     if (-not $published.Ok) {
                         $recoveryBranch = $published.Recovery
                         if (-not $recoveryBranch) { throw "Publication failed before preservation: $($published.Reason)" }
@@ -1786,7 +1815,7 @@ function Invoke-QueueTask {
                                 & $setMergedBaseline
                                 & $notes 'publication conflict cleared by a plain merge; publishing again'
                                 $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication -VerifiedSha '' `
-                                    -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0)
+                                    -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0) -SecurityMaintenance $publishSecurity
                                 if ($published.Ok) { $recoveryBranch = '' }
                                 elseif ($published.Recovery) { $recoveryBranch = $published.Recovery }
                             }
@@ -1902,6 +1931,13 @@ function Invoke-QueueTask {
                                     Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $text
                                     Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:blocked') -Remove @('agent:running')
                                     return [pscustomobject]@{ Outcome = 'blocked'; Reason = "$gateHead; automatic attempts exhausted" }
+                                }
+                                if ($publishRoute -eq 'policy-gate' -and [string]$gateFailure.Kind -eq 'security-policy') {
+                                    $text = "<!-- $script:QueueMarkerPrefix-preserved branch=$recoveryBranch -->`n**${gateHead}: the task changed the queue's protected security policy without the owner's authorization.**`n`n" +
+                                        "``````text`n$([string]$gateFailure.Detail)`n```````n`nCandidate: ``$recoveryBranch``. Logs: ``$taskRoot``. Nothing was pushed to ``$target``. If the change is intended, add ``security_maintenance: true`` to the issue's metadata block and return it to ``agent:ready``; otherwise comment what to keep and return it."
+                                    Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body $text
+                                    Set-QueueIssueLabels -Repository $Repository -Number $IssueNumber -Add @('agent:blocked') -Remove @('agent:running')
+                                    return [pscustomobject]@{ Outcome = 'blocked'; Reason = "$gateHead" }
                                 }
                                 if ($publishRoute -eq 'policy-gate') {
                                     $text = "<!-- $script:QueueMarkerPrefix-preserved branch=$recoveryBranch -->`n**${gateHead}: the task changed the project check's own policy.**`n`n" +

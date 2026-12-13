@@ -30,7 +30,25 @@ work should be enabled only in an environment with the same trust boundary.
 
 Use a dedicated worker environment for public-project queues, separate from
 private projects and personal credentials. Do not grant untrusted contributors
-triage or write access. Review changes to the host engine and authorization
-configuration before deploying them; project configuration and worker-writable
-files are not independent security boundaries. Login-based authorization also
-assumes trusted usernames remain under the control of their intended owners.
+triage or write access. Login-based authorization also assumes trusted usernames
+remain under the control of their intended owners.
+
+## Protected security policy
+
+A queued task cannot publish a change to the queue's authorization settings
+(trusted authors, the bound repository and branches, refused commands, worker
+and gate environments, and similar keys in `.afkmode/config.yml`), to the engine
+files that enforce them, or to the security checks, unless its own issue, written
+by a trusted author, says `security_maintenance: true`. The host checks this from
+git objects before any gate runs and again on every publication path, with gates
+or path allowlists off too. A worker's output, a comment, a settings change or an
+issue the host filed for a worker cannot grant the exception. Details:
+[queue/README.md](queue/README.md#protected-security-policy).
+
+What this does not do: it is not a sandbox. A worker runs as the same Windows
+user as the host, so during its run it can read and change anything that user
+can, including the host checkout, the profile and the running engine copy. The
+guard only keeps such changes from being published for later runs. It also
+covers named engine files, not every caller of them, so review engine changes
+before a watcher restarts on them, and treat project configuration and
+worker-writable files as not independent security boundaries.

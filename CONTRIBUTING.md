@@ -28,7 +28,7 @@ Tests are accepted for two domains only: **privacy** (private data leaving your 
 The tests that meet this bar:
 
 - `tools/test_privacy_scan.py`: the privacy scanner still flags a secret, a personal path, an email and a private word.
-- `queue/tools/queue/Test-AgentQueue.ps1`: a stranger's issue or comment never reaches the agent, and the queue's GitHub token never reaches an agent, a gate or a background job.
+- `queue/tools/queue/Test-AgentQueue.ps1`: a stranger's issue or comment never reaches the agent, the queue's GitHub token never reaches an agent, a gate or a background job, and a task cannot publish a change to the queue's authorization settings or security code unless the owner's issue authorizes it.
 - `point-and-talk/tests/test_evidence.py`: screenshots are filed only into a private repository.
 - `point-and-talk/tests/test_bundle_import.py`: a tester's web recorder bundle cannot name files outside its own layout, and FFmpeg never guesses its media format.
 

@@ -7,6 +7,11 @@
 
     TrustedAuthors = @()
 
+    # Project files a task may change only with the owner's `security_maintenance: true` on its issue, besides
+    # the engine's own protected files and the authorization settings (README.md, "Protected security policy"):
+    # repository-relative paths, folders ending in '/', or globs. A list in the project replaces this one.
+    SecurityPaths  = @()
+
     # Issue title prefix and the label that admits an issue. Only issues authored by the repository
     # owner (or a login in TrustedAuthors) are ever claimed.
     TitlePrefix    = '[agent-task]'

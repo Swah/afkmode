@@ -211,6 +211,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Engine` | `Checkout` (this machine's clone of the engine repository) and `Pin` (empty or `latest`, the default: the latest `origin/main`; a full sha: a troubleshooting override). See "Engine selection". |
 | `SharedState` | The machine-wide account state folder. Empty means `%LOCALAPPDATA%\AgentQueue` (the name is kept so state written by earlier engines carries over). |
 | `AgyVerbs`, `PingAccounts`, `MapProof`, `WorkerDeniedPaths`, `MasterIssue` | Optional features, below. |
+| `SecurityPaths` | Project files (repository-relative paths, folders ending in `/`, or globs) that a task may change only with `security_maintenance: true` on its issue, besides the engine's own protected files. Empty by default. See "Protected security policy". |
 
 ### Patterns
 
@@ -349,7 +350,7 @@ The entry only names the gate: the engine builds the command itself (`afkmode ch
 
 ### Fail fast
 
-What kind of failure a gate had decides the next step: a timeout, a missing command or a refusal is infrastructure (the task is parked `agent:infra-blocked` with logs); a failing check is a source failure (a fix round with the gate output, then `agent:source-failed` with the work preserved). A gate is not rerun when nothing it depends on changed. A project check that cannot run (`check-error`) is infrastructure; a task that changed the check's own configuration (`policy-changed`) is parked for the owner.
+What kind of failure a gate had decides the next step: a timeout, a missing command or a refusal is infrastructure (the task is parked `agent:infra-blocked` with logs); a failing check is a source failure (a fix round with the gate output, then `agent:source-failed` with the work preserved). A gate is not rerun when nothing it depends on changed. A project check that cannot run (`check-error`) is infrastructure; a task that changed the check's own configuration (`policy-changed`), or the queue's protected security policy without authorization (`security-policy`, see "Protected security policy"), is parked for the owner.
 
 ### Outcomes, publication and recovery
 
@@ -370,6 +371,25 @@ Publication preserves the candidate on a recovery ref, takes a remote lease, mer
 **Gate classes at publication, concurrent publication.** A candidate that fails its publication gates is not retried blindly: a design or content verdict parks the task for the owner, an infrastructure failure keeps the candidate for a retry once the machine is fine, and a source failure gets one fix round. Two publications of one repository are serialised by a lock.
 
 **Processes a run starts.** Every process of a run is recorded in `<task root>\processes.log` and ends with the run; `tools\queue\Stop-QueueTestProcesses.ps1` stops leftovers of a run, never a process outside it.
+
+### Protected security policy
+
+A task publishes to the branch the next watcher reads its settings from, and in the engine's own repository the next engine runs from. So the host refuses to publish a change that loosens who may steer the queue, or how that is enforced, unless the owner authorized it on the issue. Everything else a task changes, including the rest of the project's configuration and the rest of the engine, is ordinary work and needs no approval.
+
+**What is protected.**
+
+- **Authorization settings** in the project's `.afkmode/config.yml`, under `queue:`: `TrustedAuthors`, `TitlePrefix`, `GitHubUser`, `Repository`, `DefaultBranch`, `AllowedTargetBranches`, `AllowAnyTargetBranch`, `Engine`, `Repair`, `EvidenceUpload`, `WorkerDeniedPaths`, `SecurityPaths`, and `Project.MarkerPrefix`, `RefusedCommands`, `RefusedGateCommands`, `HumanLaunchers`, `AllowedPaths`, `AgentEnvironment`, `GateEnvironment`, `LinkedFolders`. Also protected: every gate whose `Command` or `Arguments` names a protected file (the security checks) must stay unchanged. The project layer is the one a task can change, and it overrides the profile, so it is compared on its own: afkmode resolves the committed file before and after the change with no profile, machine or local layer. The same keys are compared in the engine's `queue.defaults.psd1`, read as a data file.
+- **Protected files**: the engine files that implement authorization, credentials, the settings precedence, the publication fence and the security checks (`AgentQueue.Security.ps1`, `AgentQueue.Config.ps1`, `AgentQueue.GitHubAuth.ps1`, `AgentQueue.Binding.ps1`, `AgentQueue.Publication.ps1`, `AgentQueue.LiveRefinement.ps1`, `live-refinement-hook.js`, `github-credential.gitconfig`, `Get-QueueApiKey.ps1`, `Test-AgentQueue.ps1` and `queue/Launch-AgentQueue.ps1`; the list is in `AgentQueue.Security.ps1`), plus the project's `SecurityPaths`. A project can add files but cannot remove the engine's.
+
+**Where it is enforced.** The host decides from git objects and afkmode's resolver alone (no worktree code runs), from its own engine copy and settings, never the task's:
+
+- After the worker says it is done, before any gate runs the changed files, whatever `run_tests` says. An unauthorized change goes back to the worker in a fix round with the list to revert (or to stop with `owner_review`); when the fix rounds are used up, the task is parked `agent:blocked` with its work preserved.
+- In every publication path (the watcher, parallel slots, the Antigravity batch, the orchestrator and `Resume-QueuePublication.ps1`), on the candidate merged with the branch it lands on, before any verifier, preparation or push. This holds with no gates configured, `run_tests: false` and an empty `AllowedPaths`. A refused candidate stays on its recovery ref, nothing is pushed and the task is parked `agent:blocked`.
+- A change whose policy cannot be checked (for example, a settings file afkmode cannot read) is refused the same way.
+
+**The maintenance route.** To change the policy on purpose (new trusted authors, the engine's own security code, a security check), put `security_maintenance: true` in the issue's metadata block. Only an issue by a trusted author grants it. An issue the host filed itself (a repair, a finding, a worker's issue request: any queue marker in its body) never does, and neither does a worker's result, a comment or a change to the settings. The publication path reads the issue again, so adding the key and returning a parked task to `agent:ready` publishes the preserved work, and removing it during a run revokes it. `Resume-QueuePublication.ps1 -SecurityMaintenance` is the operator's route for a candidate already reviewed by hand. Changes made outside the queue (a maintainer's own commit) are not affected.
+
+**What remains possible.** This guard keeps a queued task from changing the policy that later runs use. It does not isolate a worker running as the same Windows user: during its run, a worker can read and write anything that user can, including the host checkout, the profile and the running engine's copy. Those changes are not published, but they are not prevented either. It does not prove that every caller of the protected functions in the unprotected engine files (for example the dispatch checks in `AgentQueue.Task.ps1`) still calls them. A change to those files is ordinary engine work, and engine changes still deserve review before a watcher restarts on them. See [SECURITY.md](../SECURITY.md).
 
 ### Time budget
 
@@ -421,6 +441,7 @@ origin: owner-design
 | `depends_on` | Issue numbers; the task waits until each is closed. |
 | `target_branch` | Empty (the bound branch), the bound branch, an exact `AllowedTargetBranches` entry, a visual experiment's own branch, or, with `AllowAnyTargetBranch: true`, any other existing branch. Anything else is never claimed, and `/dry-run`, `ready`, the idle report and the dashboard say why. See "Target branches". |
 | `checkin_minutes`, `budget_minutes` with `budget_reason` | Optional cadence and active budget. |
+| `security_maintenance` | `true` authorizes this task to change the queue's protected security policy. Omit it for ordinary work. See "Protected security policy". |
 
 Never ask a worker to wait for the owner: split the work so the queued task builds what lets the owner act, and a later task depends on it.
 

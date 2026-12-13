@@ -751,6 +751,9 @@ function Get-QueueGateFailureClass {
     $kind = Get-QueueGateKind -Outcome $Outcome
     # policy-changed: the task changed the check's own policy: a design question for the owner, never a fix round.
     if ($kind -eq 'policy-changed') { return 'policy' }
+    # security-policy: the task changed the queue's protected security policy without the owner's authorization
+    # (AgentQueue.Security.ps1): never published, parked for the owner.
+    if ($kind -eq 'security-policy') { return 'policy' }
     if ($kind -in @('missing', 'refused', 'gate-timeout', 'launch', 'isolation', 'check-error')) { return 'infra' }
     if ($kind -in @('timeout', 'budget')) {
         if ($Unchanged) { return 'stall' }
@@ -782,6 +785,7 @@ function Format-QueueGateDiagnosis {
         'refused' { $lines += 'The queue refused to launch the gate as configured.' }
         'check-error' { $lines += 'The project check could not run (a setup or checker failure, not a finding): a machine or configuration problem, not a source failure.' }
         'policy-changed' { $lines += 'The task changed the project check''s own policy (its configuration or a file it names), so a pass is not accepted. Parked for the owner: review that change on its own, then return the task.' }
+        'security-policy' { $lines += 'The task changed the queue''s protected security policy (an authorization setting or a protected security file) and the issue does not authorize security maintenance, so it is not published. Revert those changes; an intended one needs `security_maintenance: true` on the issue.' }
     }
     if ($kind -eq 'timeout' -and $null -ne $Outcome.PSObject.Properties['IsCheck']) {
         $lines = @($lines | Where-Object { $_ -notmatch '^One scene used up' })

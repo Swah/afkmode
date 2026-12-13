@@ -369,6 +369,10 @@ function Invoke-Gate {
     $target = Get-TargetBranch -Body ([string]$issueObj.body)
     $null = Invoke-QueueGit -RepoRoot $wt -Arguments @('fetch', 'origin')
     $base = (Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('merge-base', 'HEAD', "origin/$target")).Trim()
+    # The queue's protected security policy (AgentQueue.Security.ps1), before any gate runs the changed files.
+    $security = Get-QueueSecurityPolicyOutcome -RepoRoot $wt -Base $base -Config $config `
+        -Authorized (Test-QueueSecurityMaintenance -Issue $issueObj -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config))
+    if ($null -ne $security) { Out-Line ([ordered]@{ issue = $Issue; status = 'security-policy'; detail = [string]$security.Detail }); return }
     $res = Invoke-Gates -Dir $wt -BaseSha $base -Label "issue-$Issue"
     Write-QueueJson -Path (Join-Path $wt '.agent-run\gates.json') -Value $res
     $res['issue'] = $Issue
@@ -449,6 +453,11 @@ function Invoke-Publish {
         Out-Line ([ordered]@{ issue = $Issue; status = 'conflict'; hint = "sync -Issue $Issue, then a fix run to resolve" }); return
     }
     $head = (Invoke-QueueGitChecked -RepoRoot $pub -Arguments @('rev-parse', 'HEAD')).Trim()
+    # Nothing that changes the queue's protected security policy is pushed unless the issue authorizes it,
+    # whatever gates or run_tests say (AgentQueue.Security.ps1).
+    $security = Get-QueueSecurityPolicyOutcome -RepoRoot $pub -Base $targetSha -Head $head -Config $config `
+        -Authorized (Test-QueueSecurityMaintenance -Issue (Get-QueueIssue -Repository $Repository -Number $Issue) -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config))
+    if ($null -ne $security) { Out-Line ([ordered]@{ issue = $Issue; status = 'security-policy'; detail = [string]$security.Detail; task = $taskSha }); return }
     $gateNote = 'not re-run (fast-forward of the task tree, no merge in it)'
     # A candidate with a merge the target lacks (this publish merge, or a sync merge inside the task) is
     # a tree no gate has seen: it is gated before the push whatever the task's test flag says.
