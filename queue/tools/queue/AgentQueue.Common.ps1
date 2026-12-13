@@ -816,11 +816,53 @@ function Get-QueueIssue {
     if (Get-QueueFakeGitHubRoot) {
         $issue = Read-QueueJson -Path (Get-QueueFakeIssuePath -Number $Number)
         if ($null -eq $issue) { throw "gh issue view $Number failed: fake issue not found" }
-        return $issue
     }
-    $json = Invoke-Checked gh @('issue', 'view', "$Number", '--repo', $Repository,
-        '--json', 'number,title,body,labels,author,state,comments,url') -Capture -TimeoutSeconds $TimeoutSeconds
-    return ($json | ConvertFrom-Json)
+    else {
+        $json = Invoke-Checked gh @('issue', 'view', "$Number", '--repo', $Repository,
+            '--json', 'number,title,body,labels,author,state,comments,url') -Capture -TimeoutSeconds $TimeoutSeconds
+        $issue = $json | ConvertFrom-Json
+    }
+    # All consumers of this snapshot (including recovery and completion) use the same provenance
+    # boundary. Public discussion is available separately via Get-QueueAllIssueComments.
+    $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config (Get-QueueConfig))
+    $hostLogin = if (Get-QueueFakeGitHubRoot) { 'owner' } else { [Environment]::GetEnvironmentVariable('AGENT_QUEUE_GITHUB_USER') }
+    $issue.comments = @(Select-QueueControlComments -Comments @($issue.comments) -TrustedLogins $trusted -HostLogin $hostLogin)
+    return $issue
+}
+
+function Select-QueueControlComments {
+    param([object[]]$Comments, [string[]]$TrustedLogins, [string]$HostLogin = '')
+    foreach ($comment in @($Comments)) {
+        if ($null -eq $comment -or $null -eq $comment.PSObject.Properties['author'] -or $null -eq $comment.author) { continue }
+        $author = [string]$comment.author.login
+        if (-not $author) { continue }
+        if ($TrustedLogins -contains $author -or ($HostLogin -and $author -eq $HostLogin -and
+                ([string]$comment.body).StartsWith("<!-- $script:QueueMarkerPrefix", [StringComparison]::Ordinal))) {
+            $comment
+        }
+    }
+}
+
+function Get-QueueTaskAuthorizationProblem {
+    <# Last-mile authorization, independent of how an issue number reached the host. #>
+    param($Issue, [string[]]$TrustedLogins, $Config, [switch]$Claimed, [switch]$IdentityOnly)
+    if ($null -eq $Issue -or $null -eq $Issue.PSObject.Properties['author'] -or $null -eq $Issue.author -or
+        -not [string]$Issue.author.login -or $TrustedLogins -notcontains [string]$Issue.author.login) {
+        return 'issue author is not trusted'
+    }
+    if (-not ([string]$Issue.title).StartsWith([string]$Config.TitlePrefix, [StringComparison]::Ordinal)) {
+        return 'issue does not have the configured task title prefix'
+    }
+    if ($IdentityOnly) { return '' }
+    if ([string]$Issue.state -ne 'OPEN') { return 'issue is not open' }
+    $labels = @(Get-LabelNames -Issue $Issue)
+    $required = if ($Claimed) { 'agent:running' } else { 'agent:ready' }
+    if ($labels -notcontains $required) { return "missing $required label" }
+    if (-not $Claimed -and $labels -contains 'agent:running') { return 'issue is already running' }
+    if (@($labels | Where-Object { $script:QueueBlockedLabels -contains $_ -or $_ -eq $script:QueueValidationLabel }).Count) {
+        return 'issue has a blocking label'
+    }
+    return ''
 }
 
 function Get-QueuePreservedBranch {

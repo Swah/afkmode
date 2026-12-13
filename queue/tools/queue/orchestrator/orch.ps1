@@ -134,6 +134,8 @@ function Invoke-Ready {
 function Invoke-Claim {
     Assert-Issue
     $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
+    $authorization = Get-QueueTaskAuthorizationProblem -Issue $issueObj -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config
+    if ($authorization) { throw "#$Issue cannot be claimed: $authorization." }
     $body = [string]$issueObj.body
     # Schema, a finished experiment waiting for the owner or an experiment without its own branch.
     $admission = Get-QueueAdmissionProblem -Body $body -Labels @(Get-LabelNames -Issue $issueObj) -Config $config -IssueNumber $Issue -RepoRoot $repoRoot -Fresh
@@ -196,6 +198,8 @@ function Invoke-Run {
     $wt = Get-Worktree $Issue
     if (-not (Test-Path -LiteralPath $wt)) { throw "Claim #$Issue first (no worktree at $wt)." }
     $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
+    $authorization = Get-QueueTaskAuthorizationProblem -Issue $issueObj -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config -Claimed
+    if ($authorization) { throw "#$Issue cannot run: $authorization." }
     $body = [string]$issueObj.body
     $difficulty = if ($Kind -eq 'review') { 'high' } else { Get-QueueDifficulty -Body $body }
     $taskAgent = if ($Kind -eq 'review') { 'any' } else { Get-QueueTaskAgent -Body $body }

@@ -387,11 +387,13 @@ function Get-QueueRepairMarkerSignatures {
     $found = @()
     if (Get-QueueFakeGitHubRoot) { $issues = @(Get-QueueFakeIssues | Where-Object { [string]$_.state -eq 'OPEN' }) }
     else {
-        $json = Invoke-Checked gh @('issue', 'list', '--repo', $Repository, '--state', 'open', '--limit', '200', '--json', 'number,body') -Capture
+        $json = Invoke-Checked gh @('issue', 'list', '--repo', $Repository, '--state', 'open', '--limit', '200', '--json', 'number,body,author') -Capture
         $issues = if ([string]::IsNullOrWhiteSpace($json)) { @() } else { @(ConvertFrom-Json -InputObject $json) }
     }
     $pattern = '<!-- ' + [regex]::Escape($Prefix) + '-repair signature=(\S*) -->'
+    $trusted = @(Get-QueueTrustedLogins -Repository $Repository -Config (Get-QueueConfig))
     foreach ($issue in $issues) {
+        if ($trusted -notcontains [string]$issue.author.login) { continue }
         $m = [regex]::Match([string]$issue.body, $pattern)
         if ($m.Success) { $found += [pscustomobject]@{ Number = [int]$issue.number; Signature = $m.Groups[1].Value } }
     }
@@ -569,7 +571,8 @@ function New-QueueRepairIssue {
                 return (& $result $number 'filed')
             }
             $open = @(@(Get-QueueIssueSummaries -Repository $where -Label 'agent:ready') + @(Get-QueueIssueSummaries -Repository $where -Label 'agent:running') |
-                    Where-Object { (Get-MetadataValue -Body ([string]$_.body) -Name 'kind') -eq 'repair' })
+                    Where-Object { @(Get-QueueTrustedLogins -Repository $where -Config $Config) -contains [string]$_.author.login -and
+                        (Get-MetadataValue -Body ([string]$_.body) -Name 'kind') -eq 'repair' })
             foreach ($i in $open) { if ($Signature -and ([string]$i.body).Contains($marker)) { return (& $result ([int]$i.number) 'existing') } }
             if (@($open | Select-Object -ExpandProperty number -Unique).Count -ge [int]$settings.MaxOpen) { return (& $result 0 "cap of $($settings.MaxOpen) open repairs reached") }
             $url = New-QueueFindingIssue -Repository $where -Title $issueTitle -Body $text -Labels $labels

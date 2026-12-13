@@ -435,6 +435,16 @@ switch ($Command) {
             Start-Sleep -Seconds $script:QueueClaimSettleSeconds
         }
         $refreshed = Get-QueueIssue -Repository $Repository -Number $Issue
+        $authorization = Get-QueueTaskAuthorizationProblem -Issue $refreshed -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config
+        if ($authorization -or $refreshed.title -cne $issueObj.title -or $refreshed.body -cne $issueObj.body) {
+            Add-QueueIssueComment -Repository $Repository -Number $Issue -Body "<!-- $script:QueueMarkerPrefix-claim-withdrawn run=$runId -->`nTask authorization or content changed during claim."
+            $item.status = 'skipped'
+            $item.reason = 'task authorization or content changed during claim'
+            $item.updated_utc = [DateTime]::UtcNow.ToString('o')
+            Save-BatchManifest -Manifest $manifest
+            Out-BatchJson ([ordered]@{ claimed = $false; batch_id = $BatchId; issue = $Issue; reason = $item.reason })
+            exit 0
+        }
         $winner = Get-QueueClaimWinner -Issue $refreshed -RunId $runId
         if ($winner -ne $runId) {
             Add-QueueIssueComment -Repository $Repository -Number $Issue -Body ("<!-- $($script:QueueMarkerPrefix)-claim-withdrawn run=$runId -->`nAntigravity batch ``$BatchId`` withdrew its claim (earlier claim won: ``$winner``).")

@@ -461,6 +461,12 @@ function Invoke-QueueTask {
     $script:QueueTaskEvidenceListed = @()
     $script:QueueTaskRetainRequest = ''
     $script:QueueTaskRetainRecovery = ''
+    $issue = Get-QueueIssue -Repository $Repository -Number $IssueNumber
+    $trustedLogins = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
+    $authorization = Get-QueueTaskAuthorizationProblem -Issue $issue -TrustedLogins $trustedLogins -Config $Config -IdentityOnly
+    if ($authorization) {
+        return [pscustomobject]@{ Outcome = 'wait'; Reason = "#$IssueNumber not authorized: $authorization"; RetryAt = (Get-Date).AddMinutes(30) }
+    }
     $requestJournal =Get-QueueIssueRequestJournalPath -StateRoot $stateRoot -Repository $Repository -Number $IssueNumber
     $savedRequests = Read-QueueJson -Path $requestJournal
     if ($null -ne $savedRequests -and -not $savedRequests.done) {
@@ -470,7 +476,10 @@ function Invoke-QueueTask {
         }
         catch { return [pscustomobject]@{ Outcome = 'wait'; Reason = $_.Exception.Message; RetryAt = (Get-Date).AddMinutes(2) } }
     }
-    $issue = Get-QueueIssue -Repository $Repository -Number $IssueNumber
+    $authorization = Get-QueueTaskAuthorizationProblem -Issue $issue -TrustedLogins $trustedLogins -Config $Config
+    if ($authorization) {
+        return [pscustomobject]@{ Outcome = 'wait'; Reason = "#$IssueNumber not authorized: $authorization"; RetryAt = (Get-Date).AddMinutes(30) }
+    }
     $body = [string]$issue.body
     $difficulty = Get-QueueDifficulty -Body $body
     $target = Get-MetadataValue -Body $body -Name 'target_branch'
@@ -491,7 +500,6 @@ function Invoke-QueueTask {
     # Phase writes arbitrate stops against critical sections. A failed write must prevent entry.
     $phase = { param($name, $fields) if ($null -ne $OnPhase) { & $OnPhase $name $fields } }
     $stopClaimed = $false
-    $trustedLogins = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
     $taskContext = Get-QueueReviewTaskContext -Issue $issue -TrustedLogins $trustedLogins
     $reviewResume = Get-QueueApplicableReview $issue $stateRoot $IssueNumber $trustedLogins $taskContext -Worktree:$Worktree
     if (-not $RunId) { $RunId = New-QueueRunId }
@@ -653,7 +661,8 @@ function Invoke-QueueTask {
     $runId = $RunId
     Write-QueueStep -Step 'claiming' -Detail "#$IssueNumber on GitHub"
     $fresh = Get-QueueIssue -Repository $Repository -Number $IssueNumber
-    if ((Get-LabelNames -Issue $fresh) -notcontains 'agent:ready' -or [string]$fresh.state -ne 'OPEN' -or
+    if ((Get-QueueTaskAuthorizationProblem -Issue $fresh -TrustedLogins $trustedLogins -Config $Config) -or
+        $fresh.title -cne $issue.title -or $fresh.body -cne $issue.body -or
         (Get-QueueAdmissionProblem -Body ([string]$fresh.body) -Labels @(Get-LabelNames -Issue $fresh) -Config $Config -IssueNumber $IssueNumber -RepoRoot $RepoRoot -Fresh) -or
         # the target chosen above must still be the one the issue declares (an owner edit re-decides it at the next claim)
         -not [string]::Equals((Get-MetadataValue -Body ([string]$fresh.body) -Name 'target_branch'), (Get-MetadataValue -Body $body -Name 'target_branch'), [StringComparison]::Ordinal) -or
@@ -669,7 +678,15 @@ function Invoke-QueueTask {
         "<!-- $script:QueueMarkerPrefix-claim run=$runId -->`n$claimText" +
         $(if ($Worktree) { " Parallel slot, worktree branch ``$branch`` from ``$target``." } else { '' }))
     Start-Sleep -Seconds $script:QueueClaimSettleSeconds
-    $winner = Get-QueueClaimWinner -Issue (Get-QueueIssue -Repository $Repository -Number $IssueNumber) -RunId $runId
+    $afterClaim = Get-QueueIssue -Repository $Repository -Number $IssueNumber
+    if ((Get-QueueTaskAuthorizationProblem -Issue $afterClaim -TrustedLogins $trustedLogins -Config $Config) -or
+        $afterClaim.title -cne $issue.title -or $afterClaim.body -cne $issue.body) {
+        Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body "<!-- $script:QueueMarkerPrefix-claim-withdrawn run=$runId -->`nTask authorization or content changed during claim."
+        & $notStarted 'task authorization or content changed during claim' 'withdrawn' ((Get-Date).AddSeconds(30))
+        & $dropWorktree
+        return [pscustomobject]@{ Outcome = 'wait'; RetryAt = (Get-Date).AddSeconds(30); Reason = 'Task changed during claim.' }
+    }
+    $winner = Get-QueueClaimWinner -Issue $afterClaim -RunId $runId
     if ($winner -ne $runId) {
         Write-Host ("Another watcher claimed #{0} first (run {1}); this one steps back." -f $IssueNumber, $winner)
         Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body (
