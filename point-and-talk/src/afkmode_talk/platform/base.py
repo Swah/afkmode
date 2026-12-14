@@ -35,6 +35,11 @@ class Capture:
         """Start logging the cursor next to the recording. Returns (metadata dict or None, logger or None)."""
         return None, None
 
+    def followed_mic(self, settings: dict) -> str | None:
+        """While recording: the microphone to switch to when ``mic_device`` follows the system's default recording
+        device and that default changed to another connected microphone; None otherwise (cheap, polled each second)."""
+        return None
+
 
 class Hotkeys:
     """Global hotkeys: a resident listener."""

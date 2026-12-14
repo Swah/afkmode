@@ -155,7 +155,7 @@ def _process(session: Path, cfg: dict, force: bool, track: int | None, overrides
         warnings = []
         if level["peak_dbfs"] < SILENT_PEAK_DBFS:
             warnings.append(f"The microphone track is nearly silent (peak {level['peak_dbfs']} dBFS): check that "
-                            f"talk.audio.mic_device is the microphone you speak into (`afkmode talk devices`).")
+                            f"talk.audio.mic_device is the microphone you speak into (`afkmode talk devices`; `default` follows Windows).")
             echo("WARNING: " + warnings[-1])
 
         _add_cuda_dll_dirs()

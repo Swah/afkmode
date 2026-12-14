@@ -61,7 +61,7 @@ talk:
     my-game: Ctrl+Alt+Shift+M
   pause_hotkey: Ctrl+Shift+Alt+S     # pauses and resumes whatever is recording (default; null = none)
   audio:
-    mic_device: null                 # null = first microphone; `afkmode talk devices` lists them
+    mic_device: default              # follows the Windows default recording device; or a name from `afkmode talk devices`
   capture:
     monitor: 0
     fps: 30
@@ -148,7 +148,9 @@ afkmode talk review [SESSION]          # open the agent review
 
 `talk.pause_hotkey` (default **Ctrl+Shift+Alt+S**) or `afkmode talk pause` pauses the running recording, whatever its project, and the same key resumes it. A press when nothing is recording does nothing. Holding the key toggles once. A press while a recording is starting, stopping, or still pausing or resuming gets the short "busy" blip and is ignored. The recording hotkey, `afkmode talk stop` or the Start-menu toggle stop a paused recording normally. It is joined, transcribed and reviewed once, like any other.
 
-Pausing is a real pause, not a mute. FFmpeg finishes its file and the cursor logger stops polling, so nothing from the pause is captured or written, not even to a temporary file. Resuming records a new segment with the same monitor, microphones and encoder. When the recording stops, the segments are joined into one `recording.mkv` without the paused time, and the usual files follow: `transcript.md`, frames and clips, `mouse.csv` and `events.jsonl`, all on that joined timeline. Game events from a pause are dropped. A fraction of a second after each pause press (FFmpeg's last frames) may still be in the recording. The badge shows `PAUSED` with the time recorded so far, in its own colour, and says on its second line that nothing is recording. Two tones sound on pause (falling) and on resume (rising).
+Pausing is a real pause, not a mute. FFmpeg finishes its file and the cursor logger stops polling, so nothing from the pause is captured or written, not even to a temporary file. Resuming records a new segment with the same monitor, microphones and encoder (with `mic_device: default`, the microphone Windows records from now). When the recording stops, the segments are joined into one `recording.mkv` without the paused time, and the usual files follow: `transcript.md`, frames and clips, `mouse.csv` and `events.jsonl`, all on that joined timeline. Game events from a pause are dropped. A fraction of a second after each pause press (FFmpeg's last frames) may still be in the recording. The badge shows `PAUSED` with the time recorded so far, in its own colour, and says on its second line that nothing is recording. Two tones sound on pause (falling) and on resume (rising).
+
+Switching headsets needs no setting with `mic_device: default`: each recording starts on the device Windows records from, and when that default changes while recording (you turn another headset on, or unplug the one in use) the recording moves to the new device by itself, silently. It is a pause and an immediate resume: one to two seconds around the switch (FFmpeg starting again) are not recorded, and `session.json` lists it under `pauses` with `reason: mic_switch`. A named `mic_device` that is not connected no longer stops the recording: the Windows default is recorded instead and a message says so.
 
 `session.json` → `recording.pauses` lists when each pause started and ended. `recording.active_intervals` maps each recorded wall-clock span to the recording's clock: `{start_unix, end_unix, offset_s}`, where `offset_s` is the clock at `start_unix` (subtract `timeline.file_start` for the file timeline). If the join fails, or the recorder dies mid-session, the segments stay in the session's `segments/` folder and `afkmode talk process` joins them first.
 
@@ -200,7 +202,7 @@ talk:
     other-app: Ctrl+Alt+Shift+O
   pause_hotkey: Ctrl+Shift+Alt+S          # pause/resume the running recording; null = none
   audio:
-    mic_device: null                      # `afkmode talk devices` lists the names; null = first microphone
+    mic_device: default                   # the Windows default recording device, followed; a name from `afkmode talk devices`; null = first listed
     system_device: null                   # optional loopback device, recorded as audio track 2
   capture:
     monitor: 0                            # or "cursor" (the screen the pointer is on); window_title: "My Game" (GDI capture), region: [x, y, w, h]

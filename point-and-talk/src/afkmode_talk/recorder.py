@@ -30,6 +30,8 @@ from . import platform as plat
 
 STOP_REQUEST = "stop.request"
 PAUSE_REQUEST = "pause.request"
+MIC_POLL_S = 1.0                             # how often a recording that follows the default microphone checks it
+MIC_GONE_WAIT_S = 4                          # seconds to wait for a new default when the recorded microphone vanished
 # States in which the host process owns the session.
 LIVE_STATES = ("starting", "recording", "pausing", "paused", "resuming", "stopping")
 
@@ -299,13 +301,17 @@ def _log_tail(log_path: Path, offset: int = 0) -> str:
     return "\n".join(text.strip().splitlines()[-6:])
 
 
-def _pinned(cfg: dict, settings: dict) -> dict:
+def _pinned(cfg: dict, settings: dict, mic: str | None = None) -> dict:
     """The settings a resumed segment records with: the capture backend, monitor and microphones the first segment
-    resolved, so `monitor: cursor` is not re-evaluated and every segment can be joined."""
+    resolved, so `monitor: cursor` is not re-evaluated and every segment can be joined. The microphone is ``mic``
+    when given (a switch to the new default device); with `mic_device: default` it is resolved again, so a resume
+    records from the device in use now; otherwise it is the one the last segment recorded."""
     cap = dict(cfg["capture"], backend=settings.get("backend"))
     if settings.get("backend") == "ddagrab":
         cap["monitor"] = settings.get("monitor")
-    aud = dict(cfg["audio"], mic_device=settings.get("mic_device"), system_device=settings.get("system_device"))
+    follows = str(settings.get("mic_setting") or "").strip().lower() == "default"
+    mic = mic or ("default" if follows else settings.get("mic_device"))
+    aud = dict(cfg["audio"], mic_device=mic, system_device=settings.get("system_device"))
     return {**cfg, "capture": cap, "audio": aud}
 
 
@@ -375,19 +381,36 @@ def host(session: Path) -> int:
 
     sessions.set_status(session, "recording")
     backend.notify.sound("start", sounds)
+    if settings.get("mic_warning"):
+        backend.notify.message("Point and Talk: microphone", settings["mic_warning"])
 
     # Pause stops ffmpeg and the cursor log; resume starts a new segment on the same settings (segments.py).
     stop_file, pause_file = session / STOP_REQUEST, session / PAUSE_REQUEST
     done: list[dict] = []                    # finished segments, once the recording has been paused
-    seg = {"file": out.name, "t0_unix": round(t0, 3)}
+    seg = {"file": out.name, "t0_unix": round(t0, 3), "mic_device": settings.get("mic_device")}
     pauses: list[dict] = []
     live_at, active_s = time.time(), 0.0
     failure = None
+    # With `mic_device: default` a change of the system's default recording device (or ffmpeg ending because its
+    # microphone went away) switches microphones: a pause and an immediate resume on the new device, with no beep.
+    next_mic_check = time.time() + MIC_POLL_S
     while not stop_file.exists():
-        if proc is not None and proc.poll() is not None:
+        ended = proc is not None and proc.poll() is not None
+        switch_to = None
+        if proc is not None and (ended or time.time() >= next_mic_check):
+            next_mic_check = time.time() + MIC_POLL_S
+            for _ in range(MIC_GONE_WAIT_S if ended else 1):   # an unplugged default takes a moment to move on
+                try:
+                    switch_to = backend.capture.followed_mic(settings)
+                except Exception:
+                    switch_to = None
+                if switch_to or not ended:
+                    break
+                time.sleep(1.0)
+        if ended and not switch_to:
             break                            # ffmpeg ended by itself
-        request = _take_request(pause_file)
-        if request == "pause" and proc is not None:
+        request = "switch" if switch_to else _take_request(pause_file)
+        if request in ("pause", "switch") and proc is not None:
             sessions.set_status(session, "pausing", active_s=round(active_s, 3))
             if mouse_log:
                 mouse_log.pause()
@@ -401,27 +424,38 @@ def host(session: Path) -> int:
                 first.parent.mkdir(exist_ok=True)
                 os.replace(out, first)
                 seg["file"] = first.relative_to(session).as_posix()
-            done.append(segments.describe(session, seg))
-            pauses.append({"paused_at_unix": round(paused_at, 3), "resumed_at_unix": None})
+            if request != "switch":
+                done.append(segments.describe(session, seg))
+            elif seg["file"] != out.name and (session / seg["file"]).exists():
+                try:
+                    done.append(segments.describe(session, seg))
+                except Exception:            # the microphone vanished mid-write: drop what cannot be read
+                    pass
+            pause = {"paused_at_unix": round(paused_at, 3), "resumed_at_unix": None}
+            if request == "switch":
+                pause.update(reason="mic_switch", from_mic=settings.get("mic_device"), to_mic=switch_to)
+            pauses.append(pause)
             _save_recording(session, segments=done, pauses=pauses)
-            if not stopped or seg["ffmpeg_exit_code"] != 0:
+            if request == "pause" and (not stopped or seg["ffmpeg_exit_code"] != 0):
                 failure = f"ffmpeg did not stop cleanly when pausing (exit code {seg['ffmpeg_exit_code']})"
                 break
-            sessions.set_status(session, "paused", active_s=round(active_s, 3))
-            backend.notify.sound("pause", sounds)
-        elif request == "resume" and proc is None:
+            if request == "pause":
+                sessions.set_status(session, "paused", active_s=round(active_s, 3))
+                backend.notify.sound("pause", sounds)
+        if request in ("resume", "switch") and proc is None:
             sessions.set_status(session, "resuming", active_s=round(active_s, 3))
             path = segments.segment_path(session, len(done) + 1)
             offset = log_path.stat().st_size if log_path.exists() else 0
             t0_seg = time.time()
             try:
-                seg_args, _ = build_ffmpeg_args(_pinned(cfg, settings), path, t0_seg)
+                seg_args, seg_settings = build_ffmpeg_args(_pinned(cfg, settings, switch_to), path, t0_seg)
                 proc = subprocess.Popen(seg_args, stdin=subprocess.PIPE, stdout=log, stderr=log,
                                         creationflags=media.CREATE_NO_WINDOW)
             except Exception as exc:
                 failure = f"Could not resume the recording: {exc}"
                 break
-            seg = {"file": path.relative_to(session).as_posix(), "t0_unix": round(t0_seg, 3)}
+            seg = {"file": path.relative_to(session).as_posix(), "t0_unix": round(t0_seg, 3),
+                   "mic_device": seg_settings.get("mic_device")}
             _save_recording(session, segments=done + [seg])   # findable by `process` if this host dies
             if not _wait_live(proc, log_path, offset):
                 if proc.poll() is None:
@@ -435,10 +469,18 @@ def host(session: Path) -> int:
             live_at = time.time()
             pauses[-1]["resumed_at_unix"] = round(live_at, 3)
             _save_recording(session, pauses=pauses)
+            if seg_settings.get("mic_device") != settings.get("mic_device"):
+                source = "windows-default" if request == "switch" else seg_settings.get("mic_source")
+                settings.update(mic_device=seg_settings.get("mic_device"), mic_source=source)
+                meta = sessions.read_json(session / "session.json", {})
+                meta["recording"]["settings"].update(mic_device=settings["mic_device"],
+                                                     mic_source=settings["mic_source"])
+                sessions.write_json(session / "session.json", meta)   # the badge shows the microphone now recorded
             if mouse_log:
                 mouse_log.resume()
             sessions.set_status(session, "recording", active_s=round(active_s, 3))
-            backend.notify.sound("resume", sounds)
+            if request == "resume":
+                backend.notify.sound("resume", sounds)
         time.sleep(0.25)
 
     ended_unix = time.time()

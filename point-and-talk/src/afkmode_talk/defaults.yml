@@ -14,7 +14,8 @@ talk:
     encoder: auto             # auto = h264_nvenc when available, else libx264
     quality: 23               # nvenc -cq / x264 -crf; lower is better quality and bigger files
   audio:
-    mic_device: null          # DirectShow name; null = the first microphone listed (afkmode talk devices)
+    mic_device: null          # default = the Windows default recording device, followed while recording; a DirectShow
+                              # name (afkmode talk devices; if absent, the Windows default is used); null = the first listed
     system_device: null       # optional DirectShow loopback device, recorded as audio track 2
   transcription:
     model: large-v3-turbo     # any faster-whisper model name or a local CTranslate2 model folder
