@@ -8,9 +8,83 @@ Set-StrictMode -Version Latest
 
 $script:QueueLfsPointerPrefix = 'version https://git-lfs.github.com/spec/v1'
 
-function Invoke-QueueGit {
+# A dropped connection or a busy server, as git itself (or ssh) reports it. Only its own error lines
+# count, so a hook's output that merely mentions a timeout is not one.
+$script:QueueTransientGitError = '(?im)^(?:fatal|error|ssh|send-pack|fetch-pack|client_loop|kex_exchange_identification)\b.*(?:' +
+    'RPC failed|(?:HTTP|returned error:) (?:408|429|500|502|503|504)\b|unexpected disconnect|hung up unexpectedly|' +
+    'Connection (?:was )?(?:reset|closed by)|timed out|Recv failure|Send failure|Could(?: not|n''t) resolve host|' +
+    'Temporary failure in name resolution|early EOF)'
+# Refusals that another attempt would only repeat, whatever else the output says.
+$script:QueueFinalGitError = '(?i)\[(?:remote )?rejected\]|non-fast-forward|hook declined|Authentication failed|' +
+    'Permission denied|Permission to \S+ denied|could not read (?:Username|Password)|Repository not found|' +
+    '(?:HTTP|returned error:) (?:401|403|404)\b'
+
+function Get-QueuePushExpectation {
+    <# What origin holds once `git push ... origin <refspec>...` has landed: full ref name -> commit
+       ('' for a deleted ref). Empty when that cannot be told, so nothing is then taken as landed. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string[]]$Arguments)
-    return (Invoke-Native -File 'git' -Arguments (@('-C', $RepoRoot) + $Arguments))
+    $expected = @{}
+    $at = [Array]::IndexOf($Arguments, 'origin')
+    if ($at -lt 0) { return $expected }
+    foreach ($spec in @($Arguments | Select-Object -Skip ($at + 1))) {
+        $source, $target = $spec.TrimStart('+') -split ':', 2
+        if ($null -eq $target) { $target = $source }
+        if (-not $target.StartsWith('refs/')) { $target = "refs/heads/$target" }
+        $sha = ''
+        if ($source) {
+            $resolved = Invoke-Native -File 'git' -Arguments @('-C', $RepoRoot, 'rev-parse', '--verify', '--quiet', "$source^{commit}")
+            if ($resolved.ExitCode -ne 0) { return @{} }
+            $sha = $resolved.Output.Trim()
+        }
+        $expected[$target] = $sha
+    }
+    return $expected
+}
+
+function Test-QueueRemoteHolds {
+    <# Whether origin's refs are exactly as Expected (Get-QueuePushExpectation). False when unreadable. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][hashtable]$Expected)
+    if ($Expected.Count -eq 0) { return $false }
+    $listed = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments (@('ls-remote', 'origin') + @($Expected.Keys))
+    if ($listed.ExitCode -ne 0) { return $false }
+    $lines = @($listed.Output -split "`r?`n")
+    foreach ($ref in @($Expected.Keys)) {
+        $sha = ''
+        foreach ($line in $lines) {
+            $value, $name = $line -split "`t", 2
+            if ($name -ceq $ref) { $sha = $value }
+        }
+        if ($sha -cne $Expected[$ref]) { return $false }
+    }
+    return $true
+}
+
+function Invoke-QueueGit {
+    <# Runs git in RepoRoot. push, fetch and ls-remote are tried up to three times over a transient
+       transport error; any other failure is returned at once. A push can land and still lose its
+       answer, so after such an error origin is read first: refs already as pushed mean success.
+       Expect names the refs that prove it, when the refspecs do not. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string[]]$Arguments, [hashtable]$Expect = $null)
+    $command = @('-C', $RepoRoot) + $Arguments
+    $verb = $Arguments[0]
+    $ambiguous = $false
+    for ($attempt = 1; ; $attempt++) {
+        $result = Invoke-Native -File 'git' -Arguments $command
+        if ($result.ExitCode -eq 0 -or @('push', 'fetch', 'ls-remote') -notcontains $verb) { return $result }
+        $transient = $result.Output -match $script:QueueTransientGitError -and $result.Output -notmatch $script:QueueFinalGitError
+        if ($transient) { $ambiguous = $true }
+        # Also after a later refusal: the retry of a push that did land is refused.
+        if ($verb -eq 'push' -and $ambiguous) {
+            if ($null -eq $Expect) { $Expect = Get-QueuePushExpectation -RepoRoot $RepoRoot -Arguments $Arguments }
+            if (Test-QueueRemoteHolds -RepoRoot $RepoRoot -Expected $Expect) {
+                Write-Host "git push reported an error but origin already has it, so it succeeded: $($result.Output)"
+                return [pscustomobject]@{ ExitCode = 0; Output = $result.Output }
+            }
+        }
+        if (-not $transient -or $attempt -ge 3) { return $result }
+        Write-Host "git $verb hit a transient transport error (attempt $attempt of 3), retrying: $($result.Output)"
+        Start-Sleep -Seconds (2 * $attempt)
+    }
 }
 
 function Invoke-QueueGitChecked {

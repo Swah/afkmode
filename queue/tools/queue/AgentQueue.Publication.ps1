@@ -221,7 +221,10 @@ function Publish-QueueBranch {
             # A sibling release commit fences expired holders. Atomic push makes it impossible
             # to update the target if another holder has advanced the lease in the meantime.
             $release = New-QueuePublicationToken $RepoRoot $token $owner -1
-            $push = Invoke-QueueGit $RepoRoot @('push', '--atomic', 'origin', "HEAD:refs/heads/$Branch", "${release}:$leaseRef")
+            # If the answer is lost, the target alone proves the atomic push landed: the next publisher may already
+            # have moved the lease. With nothing new for the target, only the release commit can prove it.
+            $proof = if ($sha -ne $upstream) { @{ "refs/heads/$Branch" = $sha } } else { @{ $leaseRef = $release } }
+            $push = Invoke-QueueGit $RepoRoot @('push', '--atomic', 'origin', "HEAD:refs/heads/$Branch", "${release}:$leaseRef") -Expect $proof
             if ($push.ExitCode -eq 0) {
                 $token = ''
                 Remove-Item -LiteralPath (Get-QueuePublicationJournalPath $RepoRoot)
