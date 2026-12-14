@@ -19,6 +19,17 @@ $script:QueueFinalGitError = '(?i)\[(?:remote )?rejected\]|non-fast-forward|hook
     'Permission denied|Permission to \S+ denied|could not read (?:Username|Password)|Repository not found|' +
     '(?:HTTP|returned error:) (?:401|403|404)\b'
 
+# Another worktree's fetch moved or created a shared remote-tracking ref between this fetch reading and writing it.
+# A held or stale .lock file is a different message and is not retried.
+$script:QueueRefRaceError = "^error: cannot lock ref 'refs/remotes/[^']+': (?:is at [0-9a-f]+ but expected [0-9a-f]+|reference already exists)\s*$"
+
+function Test-QueueRefRaceOnly {
+    <# True when every error a fetch reported is that race. #>
+    param([AllowNull()][string]$Output)
+    $errors = @(([string]$Output) -split "`r?`n" | Where-Object { $_ -match '^(?:error|fatal):' })
+    return $errors.Count -gt 0 -and @($errors | Where-Object { $_ -notmatch $script:QueueRefRaceError }).Count -eq 0
+}
+
 function Get-QueuePushExpectation {
     <# What origin holds once `git push ... origin <refspec>...` has landed: full ref name -> commit
        ('' for a deleted ref). Empty when that cannot be told, so nothing is then taken as landed. #>
@@ -63,6 +74,7 @@ function Invoke-QueueGit {
     <# Runs git in RepoRoot. push, fetch and ls-remote are tried up to three times over a transient
        transport error; any other failure is returned at once. A push can land and still lose its
        answer, so after such an error origin is read first: refs already as pushed mean success.
+       A fetch that only lost the race for a remote-tracking ref (Test-QueueRefRaceOnly) is tried again too.
        Expect names the refs that prove it, when the refspecs do not. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string[]]$Arguments, [hashtable]$Expect = $null)
     $command = @('-C', $RepoRoot) + $Arguments
@@ -81,9 +93,12 @@ function Invoke-QueueGit {
                 return [pscustomobject]@{ ExitCode = 0; Output = $result.Output }
             }
         }
-        if (-not $transient -or $attempt -ge 3) { return $result }
-        Write-Host "git $verb hit a transient transport error (attempt $attempt of 3), retrying: $($result.Output)"
-        Start-Sleep -Seconds (2 * $attempt)
+        $race = $verb -eq 'fetch' -and (Test-QueueRefRaceOnly $result.Output)
+        if (-not ($transient -or $race) -or $attempt -ge 3) { return $result }
+        $kind = if ($race) { 'lost a shared tracking-ref race' } else { 'hit a transient transport error' }
+        Write-Host "git $verb $kind (attempt $attempt of 3), retrying: $($result.Output)"
+        if ($race) { Start-Sleep -Milliseconds (Get-Random -Minimum 100 -Maximum 500) }
+        else { Start-Sleep -Seconds (2 * $attempt) }
     }
 }
 
