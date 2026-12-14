@@ -13,13 +13,20 @@ function New-QueuePublicationToken {
     return (Invoke-QueueGitChecked $RepoRoot ($args + @('-m', $message)))
 }
 
+# Linked worktrees share the remote-tracking refs, so two fetches that both update one can fail on it. Publication
+# reads FETCH_HEAD (one per worktree) only; an empty --refmap stops git's opportunistic tracking-ref update.
+function Invoke-QueueIsolatedFetch {
+    param([string]$RepoRoot, [string]$Ref)
+    $null = Invoke-QueueGitChecked $RepoRoot @('fetch', '--no-tags', '--refmap=', 'origin', $Ref)
+    return (Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD'))
+}
+
 function Get-QueuePublicationToken {
     param([string]$RepoRoot, [string]$Ref)
     $remote = Invoke-QueueGit $RepoRoot @('ls-remote', '--exit-code', 'origin', $Ref)
     if ($remote.ExitCode -eq 2) { return $null }
     if ($remote.ExitCode -ne 0) { throw "Cannot read publication lease: $($remote.Output)" }
-    $null = Invoke-QueueGitChecked $RepoRoot @('fetch', '--no-tags', 'origin', $Ref)
-    $sha = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
+    $sha = Invoke-QueueIsolatedFetch $RepoRoot $Ref
     $message = Invoke-QueueGitChecked $RepoRoot @('show', '-s', '--format=%B', $sha)
     if (-not $message.StartsWith('queue-lease-v1:', [StringComparison]::Ordinal)) { throw "Unknown publication lease format at $Ref; operator review required." }
     $data = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($message.Substring(15))) | ConvertFrom-Json
@@ -174,8 +181,7 @@ function Publish-QueueBranch {
         if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw (Get-QueueDirtyTreeMessage $RepoRoot 'Publication requires a clean, committed tree.') }
         $recovery = Save-QueuePublicationCandidate $RepoRoot $RecoveryBranch $Branch
         if ($null -ne $Prepare) {
-            $null = Invoke-QueueGitChecked $RepoRoot @('fetch', 'origin', $Branch)
-            $early = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
+            $early = Invoke-QueueIsolatedFetch $RepoRoot "refs/heads/$Branch"
             $settled = @(Merge-QueuePublicationBase $RepoRoot $early $GeneratedPaths)
             & $securityGuard $early
             $null = & $Prepare $early $settled
@@ -187,8 +193,7 @@ function Publish-QueueBranch {
         # verification normally hits the gate pass cache (the same upstream and tree). If upstream moved meanwhile, the
         # in-lease verification below runs for real.
         if ($AlwaysVerify) {
-            $null = Invoke-QueueGitChecked $RepoRoot @('fetch', 'origin', $Branch)
-            $preUpstream = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
+            $preUpstream = Invoke-QueueIsolatedFetch $RepoRoot "refs/heads/$Branch"
             if ((Invoke-QueueGit $RepoRoot @('merge-base', '--is-ancestor', $preUpstream, 'HEAD')).ExitCode -eq 0) {
                 & $securityGuard $preUpstream
                 & $Verify $preUpstream (Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD'))
@@ -197,8 +202,7 @@ function Publish-QueueBranch {
         }
         $token = Enter-QueuePublicationLease $RepoRoot $leaseRef $owner $WaitSeconds $LeaseSeconds
         for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
-            $null = Invoke-QueueGitChecked $RepoRoot @('fetch', 'origin', $Branch)
-            $upstream = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
+            $upstream = Invoke-QueueIsolatedFetch $RepoRoot "refs/heads/$Branch"
             $before = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD')
             $settled = @(Merge-QueuePublicationBase $RepoRoot $upstream $(if ($null -ne $Prepare) { $GeneratedPaths } else { @() }))
             # The task's contribution on the upstream it lands on, before anything of it runs or is pushed.
