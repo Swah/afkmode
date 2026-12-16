@@ -959,7 +959,8 @@ function Invoke-QueueProcessSweep {
 function Invoke-QueueAgentProcess {
     <#
         Runs one agent CLI to completion inside a job object and returns its exit code.
-        - StdinText is written to its standard input (UTF-8, no BOM), then the input is closed.
+        - StdinText is written to its standard input (UTF-8, no BOM) while its output is already
+          being read, then the input is closed.
         - Each line of standard output goes to OnLine; standard error goes to StderrPath.
           OnStderr receives this launch's captured standard error after it is logged.
           OnIdle can update the display during the wait for the next line.
@@ -1058,10 +1059,17 @@ function Invoke-QueueAgentProcess {
         }
         $beat = { param($phase) if ($null -ne $heartbeat) { $heartbeat.SetPhase($phase) } }
 
+        # Output is read before the prompt is written, and the prompt is written in the background:
+        # a CLI that prints more than a pipe buffer (4 KB) before it reads its input, such as agy's
+        # init event echoing a --json-schema, would otherwise block on its output while the host
+        # blocks on the input, with no limit (MaxMinutes) able to end it.
         $errorTask = $process.StandardError.ReadToEndAsync()
+        $lineTask = $process.StandardOutput.ReadLineAsync()
         $stdinBytes = $utf8.GetBytes($StdinText)
         & $beat 'writing the prompt to the agent'
-        try { $process.StandardInput.BaseStream.Write($stdinBytes, 0, $stdinBytes.Length); $process.StandardInput.Close() }
+        $stdinTask = $null
+        $stdinOpen = $true
+        try { $stdinTask = $process.StandardInput.BaseStream.WriteAsync($stdinBytes, 0, $stdinBytes.Length) }
         catch { Write-Warning "Could not write the prompt to the agent: $($_.Exception.Message)" }
 
         $started = $process.StartTime
@@ -1071,8 +1079,15 @@ function Invoke-QueueAgentProcess {
         $leftoversStopped = $false
         $exitedAt = $null
         $stopReason = ''
-        $lineTask = $process.StandardOutput.ReadLineAsync()
         while ($true) {
+            # Close the input once the whole prompt is in (end of input starts or ends the agent's turn).
+            if ($stdinOpen -and ($null -eq $stdinTask -or $stdinTask.IsCompleted)) {
+                $stdinOpen = $false
+                if ($null -ne $stdinTask -and $stdinTask.IsFaulted) {
+                    Write-Warning "Could not write the prompt to the agent: $($stdinTask.Exception.GetBaseException().Message)"
+                }
+                try { $process.StandardInput.Close() } catch { }
+            }
             if (-not $process.HasExited -and ((Get-Date) - $lastSample).TotalSeconds -ge $SampleSeconds) {
                 & $beat 'listing the run processes'
                 try { Update-QueueRunProcesses -Tracked $tracked -AgentId $process.Id -Since $started -RunId $RunId -Checked $checked } catch { Write-Warning "Could not list the run's processes: $($_.Exception.Message)" }
@@ -1082,7 +1097,7 @@ function Invoke-QueueAgentProcess {
                 }
                 $lastSample = Get-Date
             }
-            & $beat 'waiting for agent output'
+            & $beat $(if ($stdinOpen) { 'writing the prompt to the agent (reading its output meanwhile)' } else { 'waiting for agent output' })
             if ($lineTask.Wait(1000)) {
                 $line = $lineTask.Result
                 if ($null -eq $line) { break }
