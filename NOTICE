@@ -2,3 +2,7 @@ afkmode
 Copyright 2026 The afkmode authors
 
 This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+skills/backlog-discovery/scan_backlog.py adapts code from Sleepytoken
+(https://github.com/erkamyaman/sleepytoken), Copyright (c) 2026 Erkam Yaman,
+under the MIT License (see skills/backlog-discovery/THIRD_PARTY_NOTICES.md).
