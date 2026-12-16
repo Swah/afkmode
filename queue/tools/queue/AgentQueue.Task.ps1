@@ -20,9 +20,9 @@ function Get-QueueTaskResultError {
     param($Result, [Parameter(Mandatory)][string[]]$Required)
     if ($null -eq $Result) { return 'The agent produced no parseable structured task result.' }
     foreach ($name in $Required) {
-        # Older retained results predate the request array and assumptions; those, preserve_worktree and evidence are optional
+        # Older retained results predate the request array; preserve_worktree and evidence are optional
         # to the host (listed as required only because strict structured-output schemas demand it).
-        if ($name -in @('github_issue_requests', 'preserve_worktree', 'evidence', 'assumptions')) { continue }
+        if ($name -in @('github_issue_requests', 'preserve_worktree', 'evidence')) { continue }
         if ($Result.PSObject.Properties.Name -notcontains $name) { return "Structured task result is missing $name." }
     }
     $status = ([string]$Result.status).Trim()
@@ -277,7 +277,6 @@ function Format-QueueReport {
             @{ Title = 'Owner comments during the run'; Items = $RefinementLines },
             @{ Title = 'Host gates'; Items = $GateLines },
             @{ Title = 'Validation run by the agent'; Items = @($Result.validation_run) },
-            @{ Title = 'Assumptions'; Items = @(Get-QueueResultField $Result 'assumptions') },
             @{ Title = 'Design decisions'; Items = @($Result.design_decisions) },
             @{ Title = 'Deviations'; Items = @($Result.deviations) },
             @{ Title = 'Limitations'; Items = @($Result.limitations) },

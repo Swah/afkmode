@@ -753,11 +753,6 @@ switch ($Command) {
             [void]$sb.AppendLine('**Validation**')
             foreach ($vr in @($text.ValidationRun)) { if (-not [string]::IsNullOrWhiteSpace($vr)) { [void]$sb.AppendLine("- $($vr.Trim())") } }
         }
-        if (@($text.Assumptions).Count -gt 0) {
-            [void]$sb.AppendLine()
-            [void]$sb.AppendLine('**Assumptions**')
-            foreach ($am in @($text.Assumptions)) { [void]$sb.AppendLine("- $am") }
-        }
         if (@($text.Limitations).Count -gt 0) {
             [void]$sb.AppendLine()
             [void]$sb.AppendLine('**Limitations**')
