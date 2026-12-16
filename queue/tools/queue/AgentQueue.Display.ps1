@@ -15,6 +15,12 @@ function New-QueueDisplay {
         CodexItemTextIsPublic = $false
         ClaudeEvents = [Collections.Generic.HashSet[string]]::new()
         CodexReasoning = [Collections.Generic.List[hashtable]]::new()
+        QuietSeconds = 45; LastHeartbeat = ''
+        # Antigravity only: agy's conversation folder, the transcript read position and unprinted text.
+        AgyBrain = ''; AgyTranscript = ''; AgyOffset = [long]0; AgyText = @{}
+        AgySteps = [Collections.Generic.HashSet[string]]::new()
+        AgyThoughts = [Collections.Generic.HashSet[string]]::new()
+        AgySummaries = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     }
 }
 
@@ -40,8 +46,12 @@ function Write-QueueNarrative {
 
 function Show-QueueActivity {
     param($Display, [datetime]$Now = [datetime]::UtcNow)
-    if (-not $Display.Activity -or ($Now - $Display.LastUpdate).TotalSeconds -lt 45) { return }
-    Write-Host "[Activity] $($Display.Activity)"
+    if (-not $Display.Activity -or ($Now - $Display.LastUpdate).TotalSeconds -lt $Display.QuietSeconds) { return }
+    # Antigravity does not repeat the same label: it would bury the narrative above it.
+    if ($Display.Provider -ne 'Antigravity' -or $Display.Activity -cne $Display.LastHeartbeat) {
+        Write-Host "[Activity] $($Display.Activity)"
+        $Display.LastHeartbeat = $Display.Activity
+    }
     $Display.Activity = ''
     $Display.LastUpdate = $Now
 }
@@ -279,6 +289,139 @@ function Show-QueueCodexEvent {
         }
         '^turn\.completed$' { $Display.Activity = '' }
     }
+}
+
+# ---- Antigravity ---------------------------------------------------------------------------------
+# agy's stream-json carries assistant text (incremental text_delta chunks) and tool steps, but no
+# thought summaries. agy records those, with a short toolSummary per command, in the conversation's
+# own transcript under its brain folder; `step_index` there matches the stream.
+
+function Remove-QueueControlCharacter {
+    param([string]$Text)
+    return ($Text -replace '\x1b\[[0-?]*[ -/]*[@-~]', '' -replace '[\x00-\x08\x0B-\x1F\x7F-\x9F]', '')
+}
+
+function Read-QueueAgyTranscript {
+    <# Prints the thought summaries appended since the last call. Only complete lines are consumed. #>
+    param($Display, [datetime]$Now = [datetime]::UtcNow)
+    if (-not $Display.AgyTranscript) { return }
+    $stream = $null
+    try {
+        if (-not (Test-Path -LiteralPath $Display.AgyTranscript -PathType Leaf)) { return }
+        $stream = [IO.File]::Open($Display.AgyTranscript, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        if ($stream.Length -lt $Display.AgyOffset) { $Display.AgyOffset = [long]0 }
+        if ($stream.Length -eq $Display.AgyOffset) { return }
+        $null = $stream.Seek($Display.AgyOffset, [IO.SeekOrigin]::Begin)
+        $bytes = [byte[]]::new($stream.Length - $Display.AgyOffset)
+        $count = 0
+        while ($count -lt $bytes.Length) {
+            $read = $stream.Read($bytes, $count, $bytes.Length - $count)
+            if ($read -le 0) { break }
+            $count += $read
+        }
+    } catch [IO.IOException], [UnauthorizedAccessException] { return }
+    finally { if ($null -ne $stream) { $stream.Dispose() } }
+    $end = [Array]::LastIndexOf($bytes, [byte]10, $count - 1)
+    if ($end -lt 0) { return }
+    $Display.AgyOffset += $end + 1
+    foreach ($line in [Text.Encoding]::UTF8.GetString($bytes, 0, $end).Split([char]10)) {
+        try { $entry = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
+        if ((Get-Prop $entry 'type') -ne 'PLANNER_RESPONSE') { continue }
+        foreach ($call in @(Get-Prop $entry 'tool_calls')) {
+            $arguments = Get-Prop $call 'args'
+            $command = [string](Get-Prop $arguments 'CommandLine')
+            $summary = [string](Get-Prop $arguments 'toolSummary')
+            if ($command -and $summary) { $Display.AgySummaries[$command] = $summary }
+        }
+        if (-not $Display.AgyThoughts.Add([string](Get-Prop $entry 'step_index'))) { continue }
+        Write-QueueNarrative $Display (Remove-QueueControlCharacter ([string](Get-Prop $entry 'thinking'))) $Now -Reasoning
+    }
+}
+
+function Write-QueueAgyText {
+    <# Prints a step's buffered assistant text: whole lines while it streams, the rest when it ends.
+       Text that may be the JSON task result is held until the end so it can be recognized. #>
+    param($Display, [string]$Key, [datetime]$Now, [switch]$Final)
+    $buffer = $Display.AgyText[$Key]
+    if ($null -eq $buffer) { return }
+    $pending = $buffer.Text.Substring($buffer.Printed)
+    if (-not $Final) {
+        if ($buffer.Text.TrimStart() -match '^(\{|`)') { return }
+        $cut = $pending.LastIndexOf("`n")
+        # A long paragraph without a newline is shown sentence by sentence.
+        if ($cut -lt 0 -and $pending.Length -gt 300) { $cut = $pending.LastIndexOf('. ') }
+        if ($cut -lt 0) { return }
+        $pending = $pending.Substring(0, $cut + 1)
+    }
+    $buffer.Printed += $pending.Length
+    Write-QueueNarrative $Display (Remove-QueueControlCharacter $pending).TrimEnd() $Now
+}
+
+function Show-QueueAgyEvent {
+    param($Display, $Event, [datetime]$Now = [datetime]::UtcNow)
+    $kind = [string](Get-Prop $Event 'event')
+    if ($kind -eq 'init') {
+        $Display.QuietSeconds = 180
+        $Display.PublicReasoning = $true
+        $id = [string](Get-Prop $Event 'conversation_id')
+        if ($Display.AgyBrain -and $id -cmatch '\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\z') {
+            $Display.AgyTranscript = Join-Path $Display.AgyBrain "$id\.system_generated\logs\transcript_full.jsonl"
+        }
+    }
+    # Before the event, so a step's reasoning precedes its final text and the tools it led to.
+    Read-QueueAgyTranscript $Display $Now
+    if ($kind -eq 'step_update') {
+        $step = Get-Prop $Event 'step_update'
+        $state = [string](Get-Prop $step 'state')
+        switch ([string](Get-Prop $step 'step_type')) {
+            'agent_response' {
+                $key = '{0}/{1}' -f (Get-Prop $step 'conversation_id'), (Get-Prop $step 'step_index')
+                if ($Display.AgySteps.Contains($key)) { break }
+                $delta = [string](Get-Prop $step 'text_delta')
+                if ($delta) {
+                    if (-not $Display.AgyText.ContainsKey($key)) { $Display.AgyText[$key] = @{ Text = ''; Printed = 0 } }
+                    $buffer = $Display.AgyText[$key]
+                    # Chunks are incremental; a final chunk that restates everything so far is a snapshot.
+                    if ($state -eq 'DONE' -and $buffer.Text.Length -ge 20 -and $delta.StartsWith($buffer.Text, [StringComparison]::Ordinal)) { $buffer.Text = $delta }
+                    else { $buffer.Text += $delta }
+                }
+                $final = $state -ne 'ACTIVE'
+                Write-QueueAgyText $Display $key $Now -Final:$final
+                if ($final) {
+                    $null = $Display.AgySteps.Add($key)
+                    $Display.AgyText.Remove($key)
+                }
+                if ($state -eq 'ERROR') { Write-QueueProviderError $Display ([string](Get-Prop (Get-Prop $step 'error') 'message')) $Now }
+            }
+            'tool' {
+                $tool = Get-Prop $step 'tool_info'
+                $name = [string](Get-Prop $step 'tool_name')
+                if ($state -eq 'ERROR') {
+                    Show-QueueToolFailure $Display ([string](Get-Prop (Get-Prop $tool 'error') 'message')) 'A tool reported an error.' $Now
+                }
+                elseif ($state -eq 'ACTIVE') {
+                    $parameters = Get-Prop $tool 'parameters'
+                    $command = [string](Get-Prop $parameters 'CommandLine')
+                    # Only the file name: the folders are personal paths and add nothing to a status line.
+                    $file = ([string](Get-Prop $parameters 'Path') -split '[\\/]')[-1]
+                    $toolKind = switch ($name) { 'run_command' { 'Bash' } { $_ -in @('read_file', 'view_file', 'grep_search', 'find_by_name', 'list_dir') } { 'Read' } { $_ -in @('write_file', 'edit_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'sed_file') } { 'Write' } default { $name } }
+                    Set-QueueToolActivity $Display $toolKind $command
+                    if ($command -and $Display.AgySummaries.ContainsKey($command)) { $Display.Activity = Remove-QueueControlCharacter $Display.AgySummaries[$command] }
+                    elseif ($file -and $toolKind -eq 'Read') { $Display.Activity = "Reading $file." }
+                    elseif ($file -and $toolKind -eq 'Write') { $Display.Activity = "Editing $file." }
+                }
+            }
+        }
+    }
+    elseif ($kind -eq 'result') {
+        foreach ($key in @($Display.AgyText.Keys)) { Write-QueueAgyText $Display $key $Now -Final }
+        $Display.AgyText.Clear()
+        $Display.Activity = ''
+        $result = Get-Prop $Event 'result'
+        $status = [string](Get-Prop $result 'status')
+        if ($status -cne 'SUCCESS') { Write-QueueProviderError $Display ("run ended {0}: {1}" -f $status, [string](Get-Prop $result 'error')) $Now }
+    }
+    Show-QueueActivity $Display $Now
 }
 
 function Show-QueueProviderEvent {
