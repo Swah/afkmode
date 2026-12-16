@@ -60,6 +60,18 @@ switch ($Command) {
         # Bounded: one row per slot (with its current host step and what it reused), then the
         # watcher: running or not, its state, why nothing is claimed when it is idle. No GitHub call.
         $report = Get-QueueStatusReport -StateRoot $stateRoot -Config $config
+        $schedule = Get-QueueScheduleStatus -StateRoot $stateRoot
+        if ($null -ne $schedule) {
+            $report.Summary['schedule'] = $schedule
+            $watcher = Read-QueueJson -Path (Get-QueueWatcherStatePath -StateRoot $stateRoot)
+            if ($schedule.state -ne 'active' -or $null -eq $watcher -or
+                -not $watcher.PSObject.Properties['pid'] -or $watcher.pid -ne $schedule.pid) {
+                $report.Summary['watcher'] = "running: scheduled $($schedule.state)"
+                $report.Summary['watcher_updated_min'] = $null
+                $report.Summary['idle'] = $null
+            }
+            if ($schedule.state -eq 'deadline reached (no new claims)') { $report.Summary['stopping'] = $true }
+        }
         foreach ($row in @($report.Rows)) { Out-Line $row }
         Out-Line $report.Summary
     }

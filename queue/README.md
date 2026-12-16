@@ -26,6 +26,7 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 | `START_AGENT_QUEUE.cmd /usage` | Shows each account's 5-hour and weekly usage |
 | `START_AGENT_QUEUE.cmd /pause` and `/resume` | Keeps polling but claims nothing, and undoes that |
 | `START_AGENT_QUEUE.cmd /stop` | 🛑 Drains: running tasks finish, nothing new is claimed, then the watcher exits |
+| `START_AGENT_QUEUE.cmd /at:23:30 /until:08:00 /keep-awake` | Waits until 23:30, then stops taking new work at 08:00 |
 | `START_AGENT_QUEUE.cmd /stop-now` | 🚨 Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and the tasks are parked |
 
 > 💡 `/stop-issue:N` and `/resume-issue:N` stop and resume a single issue.
@@ -237,7 +238,7 @@ The map-proof messages name the file in `MapProof.Artifact`.
 3. `queue.Engine.Pin`, when it holds a full sha: a troubleshooting override (to hold a project on a known commit, or to try one). Remove it, or set it to `latest`, to go back to the default.
 4. Otherwise (the default) the **latest `origin/main`** of `queue.Engine.Checkout`: the launcher fetches `origin main` once, then reads `refs/remotes/origin/main`. When the fetch fails (offline, GitHub down) it uses the `origin/main` the checkout already knows and says so. A merged engine fix therefore reaches every project at its next start; nothing needs promoting.
 
-Every launch prints one `ENGINE:` line: the commit, how it was chosen, and whether it is unchanged or `updated from` the last good engine. The commit must be an ancestor of `origin/main`; for a pin the checkout lacks, the launcher fetches once and asks again. The launcher copies the commit with `git archive <sha> queue` into `<project>\.agent-run\engine\<sha>` once, records `engine-snapshot.json` (the engine's identity `source: afkmode/queue`, the commit, and a hash of `tools` and of the launcher), and makes the copy again only if either changed since. A folder without that identity (a leftover copy of an earlier engine) is not a copy of this engine: it is ignored, and `current` and `last-good` pointing at one count as absent. The copy must pass `Test-EngineStartup.ps1`; if that fails, or the watcher dies during startup, the launcher goes back once to `last-good`, prints `ENGINE ROLLBACK` and logs it in `rollbacks.log`. A watcher that got going and ran for a minute (or exited cleanly) becomes `last-good`. A running watcher never fetches or copies an engine: selection happens only at launch.
+Every launch prints one `ENGINE:` line: the commit, how it was chosen, and whether it is unchanged or `updated from` the last good engine. The commit must be an ancestor of `origin/main`; for a pin the checkout lacks, the launcher fetches once and asks again. The launcher copies the commit with `git archive <sha> queue` into `<project>\.agent-run\engine\<sha>` once, records `engine-snapshot.json` (the engine's identity `source: afkmode/queue`, the commit, and a hash of `tools` and of the launcher), and makes the copy again only if either changed since. A folder without that identity (a leftover copy of an earlier engine) is not a copy of this engine: it is ignored, and `current` and `last-good` pointing at one count as absent. The copy must pass `Test-EngineStartup.ps1`; if that fails, or an ordinary watcher dies during startup, the launcher goes back once to `last-good`, prints `ENGINE ROLLBACK` and logs it in `rollbacks.log`. A scheduled watcher reports a startup error and exits with its original window. A watcher that got going and ran for a minute (or exited cleanly) becomes `last-good`. A running watcher never fetches or copies an engine: selection happens only at launch.
 
 `Promote-AgentQueue.ps1 [-Commit <ref>] [-ProfilePath <yml>]` is optional: it runs the queue checks on a detached worktree of an `origin/main` commit and prints its sha; with `-ProfilePath` it writes that sha as the `Pin:` override.
 
@@ -263,6 +264,23 @@ From the project root, `START_AGENT_QUEUE.cmd` forwards to the launcher.
 | `/tool:<Name> [arguments]` | Runs the engine script `tools/queue/<Name>.ps1` (or `.cmd`) for this project. See "Engine selection". |
 
 `tools\queue\Supervise-AgentQueue.ps1` (`status`, `ready`, `inspect -Issue N`, `events`, `nudge`, `pause`, `resume`, `stop`, `stop-issue`, `resume-issue`, `stop-now`, `park`, `cleanup`) supervises a running watcher and prints one JSON line per row.
+
+### Scheduled runs
+
+```cmd
+START_AGENT_QUEUE.cmd /at:23:30 /until:08:00 /keep-awake
+START_AGENT_QUEUE.cmd codex /profile:codex:alpha /for:6h
+START_AGENT_QUEUE.cmd /dry-run /at:23:30 /until:08:00
+```
+
+- `/at:HH:mm` waits for the next occurrence of that local time in 24-hour format. Without it, the window starts when the watcher resolves the schedule. A minute whose start has already passed rolls to tomorrow. `/at` can also be used alone to delay an ordinary run.
+- `/until:HH:mm` sets the next occurrence after the planned start, including across midnight. `/for:6h` instead sets an interval from the planned start. Use one positive whole number with an `h`, `m`, or `s` suffix. Use one deadline option, and give `/at` and `/until` different times.
+- The launcher selects the engine and resolves its settings at invocation. The watcher resolves the window once, displays dates with UTC offsets, and uses those UTC instants for the run. A time that falls in a daylight-saving gap or a repeated hour on the selected date is rejected. Time-zone changes leave resolved instants fixed. System-clock corrections can change how much time is left. If the computer wakes after the deadline, the queue skips the expired window.
+- The deadline stops new claims. Claims already submitted and active tasks finish normally, including gates, reviews and publication. Completion can extend past the deadline. For preservation on demand, use the existing `/stop-now` command. The separate `/drain` flag still changes quota routing, and a schedule uses the usual accounts, pins and reserves.
+- The waiting watcher holds the checkout's watcher lock. Use `/status` to see its window and `/stop` to cancel it or drain an active run. Closing the launcher ends the schedule. The schedule is one-shot and lives in the running watcher. `/dry-run` prints the resolved window and previews the currently eligible work without waiting or claiming.
+- `/keep-awake` asks Windows to inhibit idle sleep while the watcher is waiting, running and draining, and releases the request on exit. The display can turn off. The request cannot wake a sleeping computer, and Windows can override it on manual sleep or battery-powered Modern Standby. If Windows refuses the request, the watcher warns and continues.
+
+The schedule and temporary sleep request were inspired by [Sleepytoken's scheduling](https://github.com/erkamyaman/sleepytoken/blob/main/src/schedule.rs) and [keep-awake behavior](https://github.com/erkamyaman/sleepytoken/blob/main/src/awake.rs).
 
 ### Accounts
 

@@ -468,7 +468,8 @@ function Invoke-QueueTask {
         [int]$MaxFixRounds = 0,
         [switch]$Judgment,
         [scriptblock]$OnPhase = $null,
-        [string]$RunId = ''
+        [string]$RunId = '',
+        [datetime]$DeadlineUtc = [datetime]::MinValue
     )
     $stateRoot = if ($StateRoot) { $StateRoot } else { Get-QueueRunRoot -RepoRoot $RepoRoot }
     $script:QueueCostTask = $null
@@ -476,6 +477,8 @@ function Invoke-QueueTask {
     $script:QueueTaskEvidenceListed = @()
     $script:QueueTaskRetainRequest = ''
     $script:QueueTaskRetainRecovery = ''
+    $deadlineOutcome = [pscustomobject]@{ Outcome = 'withdrawn'; Reason = 'Scheduled drain deadline reached before claim.'; SkipWorktreeCleanup = $true }
+    if ($DeadlineUtc -ne [datetime]::MinValue -and (Test-QueueScheduleDeadline $DeadlineUtc)) { return $deadlineOutcome }
     $issue = Get-QueueIssue -Repository $Repository -Number $IssueNumber
     $trustedLogins = @(Get-QueueTrustedLogins -Repository $Repository -Config $Config)
     $authorization = Get-QueueTaskAuthorizationProblem -Issue $issue -TrustedLogins $trustedLogins -Config $Config -IdentityOnly
@@ -631,6 +634,7 @@ function Invoke-QueueTask {
     }
 
     # Pre-claim checks: a checkout that cannot be used leaves the issue unclaimed.
+    if ($DeadlineUtc -ne [datetime]::MinValue -and (Test-QueueScheduleDeadline $DeadlineUtc)) { return $deadlineOutcome }
     $work = $RepoRoot
     $resumed = $null
     try {
@@ -691,6 +695,11 @@ function Invoke-QueueTask {
     }
     $claimText = if ($reviewResume) { 'Claimed by the local agent queue to resume independent review.' }
     else { "Claimed by the local agent queue: ``$($account.Provider)`` / ``$($account.Name)`` / ``$(if ($model.Model) { $model.Model } else { 'cli default' })``." }
+    if ($DeadlineUtc -ne [datetime]::MinValue -and (Test-QueueScheduleDeadline $DeadlineUtc)) {
+        & $notStarted $deadlineOutcome.Reason $deadlineOutcome.Outcome
+        $deadlineOutcome.SkipWorktreeCleanup = $false
+        return $deadlineOutcome
+    }
     Add-QueueIssueComment -Repository $Repository -Number $IssueNumber -Body (
         "<!-- $script:QueueMarkerPrefix-claim run=$runId -->`n$claimText" +
         $(if ($Worktree) { " Parallel slot, worktree branch ``$branch`` from ``$target``." } else { '' }))

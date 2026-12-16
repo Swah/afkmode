@@ -675,11 +675,11 @@ function Get-QueueEngineSnapshot {
 function Set-QueueEngineMark {
     <# Tells the launcher which engine runs here ('current') and which one lasted its first minute
        ('last-good', the engine a rollback returns to). Nothing outside a launcher. #>
-    param([Parameter(Mandatory)][ValidateSet('current', 'last-good')][string]$Name)
+    param([Parameter(Mandatory)][ValidateSet('current', 'last-good')][string]$Name, [switch]$Pending)
     $snapshot = Get-QueueEngineSnapshot
     if ($null -eq $snapshot -or -not $env:AGENT_QUEUE_STARTED_FILE) { return }
     [IO.File]::WriteAllText((Join-Path (Split-Path -Parent $env:AGENT_QUEUE_STARTED_FILE) $Name), [string]$snapshot.commit)
-    if ($Name -eq 'current') { [IO.File]::WriteAllText($env:AGENT_QUEUE_STARTED_FILE, [string]$snapshot.commit) }
+    if ($Name -eq 'current' -and -not $Pending) { [IO.File]::WriteAllText($env:AGENT_QUEUE_STARTED_FILE, [string]$snapshot.commit) }
 }
 
 function Get-QueueEngineCheckout {
