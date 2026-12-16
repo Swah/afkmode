@@ -234,8 +234,10 @@ function Remove-QueueAgyWorkerHook {
     if ($null -ne $parent -and $parent.PSIsContainer -and -not ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         $file = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
         if ($null -ne $file -and -not $file.PSIsContainer -and -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            $expected = New-AgyWorkerHooksJson -GuardScript (Join-Path $PSScriptRoot 'godot-launch-hook.js')
-            if ($file.Length -le 4096 -and [IO.File]::ReadAllText($path) -ceq $expected) {
+            # The queue's own hook as any engine wrote it: the guard path names the engine folder, which differs
+            # once the watcher has updated since the run started (a hand-over or a restored recovery branch).
+            $shape = [regex]::Escape((New-AgyWorkerHooksJson -GuardScript 'GUARD-DIR/godot-launch-hook.js')).Replace('GUARD-DIR', '[^"\\]+')
+            if ($file.Length -le 4096 -and [IO.File]::ReadAllText($path) -cmatch "^$shape$") {
                 Remove-Item -LiteralPath $path -Force -ErrorAction Stop
                 return
             }

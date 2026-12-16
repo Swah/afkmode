@@ -587,6 +587,9 @@ function Invoke-AntigravityRun {
     if ($ReadOnly -or $NoEdits -or $ResumeSession) { throw 'Antigravity runs only fresh implementation sessions (no judgments, reviews or resumed sessions).' }
     if (-not (Test-AgyWorkerModel -Model $Model)) { throw "Antigravity workers need an explicit Gemini model (the Gemini quota group); got '$Model'." }
     $cli = Resolve-AgyWorkerCli
+    # A run that was stopped (budget, stop-now, a crash) never removed its own guard hook and manifest; only
+    # those exact queue files go, so the check below still refuses any other hooks or plugin manifest.
+    Remove-QueueAgyWorkerHook -Worktree $RepoRoot
     $excludedPlugins = @(Assert-AgyWorkerProfile -Cli $cli -WorkingDirectory $RepoRoot)
     $pluginsPath = Join-Path $RepoRoot ($script:AgyWorkerPluginsRelative -replace '/', '\')
     # The guard hook goes where agy loads workspace hooks. A project file there would be overwritten, so refuse.

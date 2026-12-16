@@ -387,6 +387,8 @@ function Restore-QueuePreservedWork {
         if ($conflicts.Count -eq 0) { throw "git merge --squash $ref failed ($($merge.ExitCode)): $($merge.Output)" }
     }
     $null = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('reset', '-q')
+    # An older hand-over may have kept the queue's own Antigravity hook and manifest; never bring them back.
+    Remove-QueueAgyWorkerHook -Worktree $RepoRoot
     return [pscustomobject]@{ Restored = $true; Conflicts = $conflicts }
 }
 

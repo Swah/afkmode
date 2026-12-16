@@ -359,6 +359,41 @@ function Get-QueueSlotRecord {
     return (Read-QueueJson -Path (Get-QueueSlotPath -StateRoot $StateRoot -IssueNumber $IssueNumber))
 }
 
+function Get-QueueAwakeTicks {
+    <# This machine's awake time since boot, in 100 ns ticks (QueryUnbiasedInterruptTime: it stops while
+       the computer sleeps or hibernates), or -1 when unavailable. Shared by every process on the machine. #>
+    if (-not ('AgentQueueHost.AwakeClock' -as [type])) {
+        try {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+namespace AgentQueueHost {
+    public static class AwakeClock {
+        [DllImport("kernel32.dll")] static extern bool QueryUnbiasedInterruptTime(out ulong time);
+        public static long Ticks() { ulong t; return QueryUnbiasedInterruptTime(out t) ? (long)t : -1; }
+    }
+}
+'@
+        }
+        catch { return [long]-1 }
+    }
+    try { return [long][AgentQueueHost.AwakeClock]::Ticks() } catch { return [long]-1 }
+}
+
+function Get-QueueAgentElapsedMinutes {
+    <# Minutes since the agent phase began, without time the computer spent asleep: the wall clock, capped by
+       the awake clock when the record has a reading from this boot (a sleeping laptop is not a working agent,
+       and a run must not wake up over its time budget). #>
+    param([string]$Since, $SinceAwake, [datetime]$Now)
+    $wall = [Math]::Max(0.0, ($Now - [datetime]$Since).TotalMinutes)
+    $start = [long]-1
+    if ($null -ne $SinceAwake -and [string]$SinceAwake -ne '' -and [long]::TryParse([string]$SinceAwake, [ref]$start) -and $start -gt 0) {
+        $awakeNow = Get-QueueAwakeTicks
+        if ($awakeNow -ge $start) { return [Math]::Min($wall, ($awakeNow - $start) / 600000000.0) }
+    }
+    return $wall
+}
+
 function Update-QueueSlotRecord {
     <# Merges Fields into the issue's slot record (created when missing). Also keeps the run's active
        implementer time: agent_minutes is the time already spent in phase 'agent', agent_since
@@ -420,6 +455,7 @@ function Merge-QueueSlotFields {
         foreach ($k in @($Record.Keys | Where-Object { $_ -like 'budget_*' -or $_ -like 'step*' -or $_ -like 'reuse_*' })) { $Record.Remove($k) }
         $Record['agent_minutes'] = 0.0
         $Record['agent_since'] = ''
+        $Record['agent_since_awake'] = ''
     }
     # Host steps: every phase change and every Write-QueueStep starts a new step; the one it
     # ends goes to a short history with its duration, so a quiet stretch reads as "gating: Compile
@@ -442,11 +478,15 @@ function Merge-QueueSlotFields {
     }
     if ($Fields.ContainsKey('phase')) {
         $since = if ($Record.Contains('agent_since')) { [string]$Record['agent_since'] } else { '' }
-        if ([string]$Fields['phase'] -eq 'agent') { if (-not $since) { $Record['agent_since'] = $Now.ToString('o') } }
+        if ([string]$Fields['phase'] -eq 'agent') {
+            if (-not $since) { $Record['agent_since'] = $Now.ToString('o'); $Record['agent_since_awake'] = [string](Get-QueueAwakeTicks) }
+        }
         elseif ($since) {
             $done = if ($Record.Contains('agent_minutes')) { [double]$Record['agent_minutes'] } else { 0.0 }
-            $Record['agent_minutes'] = [Math]::Round($done + [Math]::Max(0.0, ($Now - [datetime]$since).TotalMinutes), 3)
+            $awake = if ($Record.Contains('agent_since_awake')) { $Record['agent_since_awake'] } else { $null }
+            $Record['agent_minutes'] = [Math]::Round($done + (Get-QueueAgentElapsedMinutes -Since $since -SinceAwake $awake -Now $Now), 3)
             $Record['agent_since'] = ''
+            $Record['agent_since_awake'] = ''
         }
     }
     foreach ($k in $Fields.Keys) { $Record[$k] = $Fields[$k] }
@@ -495,12 +535,16 @@ function Test-QueueSlotRunning {
 }
 
 function Get-QueueSlotActiveMinutes {
-    <# Active implementer minutes of the record's current run (see Update-QueueSlotRecord). Pure. #>
+    <# Active implementer minutes of the record's current run (see Update-QueueSlotRecord), without time the
+       computer slept (Get-QueueAgentElapsedMinutes). Reads only the record, Now and the machine's awake clock. #>
     param($Record, [datetime]$Now = (Get-Date))
     if ($null -eq $Record) { return 0.0 }
     $names = @($Record.PSObject.Properties.Name)
     $done = if ($names -contains 'agent_minutes' -and $null -ne $Record.agent_minutes) { [double]$Record.agent_minutes } else { 0.0 }
-    if ($names -contains 'agent_since' -and [string]$Record.agent_since) { $done += [Math]::Max(0.0, ($Now - [datetime]$Record.agent_since).TotalMinutes) }
+    if ($names -contains 'agent_since' -and [string]$Record.agent_since) {
+        $awake = if ($names -contains 'agent_since_awake') { $Record.agent_since_awake } else { $null }
+        $done += Get-QueueAgentElapsedMinutes -Since ([string]$Record.agent_since) -SinceAwake $awake -Now $Now
+    }
     return [Math]::Round($done, 2)
 }
 
