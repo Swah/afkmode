@@ -149,7 +149,7 @@ function Get-AgyResultField {
 
 function Resolve-AgyPublishText {
     <# Commit and completion text for publish: explicit parameters win; otherwise the worker result
-       supplies commit_title, commit_description, summary, validation_run, limitations and assumptions. A result
+       supplies commit_title, commit_description, summary, validation_run and limitations. A result
        whose status is not 'completed' refuses publication (park instead). #>
     param($Result, [string]$CommitTitle = '', [string[]]$CommitDescription = @(), [string]$Summary = '',
         [string[]]$ValidationRun = @(), [string[]]$Limitations = @())
@@ -171,6 +171,5 @@ function Resolve-AgyPublishText {
         Summary = $summaryText
         ValidationRun = @(& $pick $ValidationRun 'validation_run')
         Limitations = @(& $pick $Limitations 'limitations')
-        Assumptions = @(& $pick @() 'assumptions')
     }
 }

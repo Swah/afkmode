@@ -56,12 +56,6 @@
       "items": { "type": "string", "maxLength": 600 },
       "description": "Each known remaining limitation, as 'impact -- next step'."
     },
-    "assumptions": {
-      "type": "array",
-      "maxItems": 8,
-      "items": { "type": "string", "maxLength": 600 },
-      "description": "Each consequential inferred requirement or uncertain fact the work relies on, as 'assumed -- evidence, or none -- impact if wrong and how to verify or correct it'. Not a choice, departure or limitation already listed in another field. This is published in the issue comment: no private local data. Use an empty array when there are none."
-    },
     "blocking_reason": {
       "type": "string",
       "maxLength": 5000,
@@ -139,7 +133,6 @@
     "design_decisions",
     "deviations",
     "limitations",
-    "assumptions",
     "blocking_reason",
     "blocker_resolution",
     "commit_title",

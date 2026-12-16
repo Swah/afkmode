@@ -490,7 +490,6 @@ function Invoke-Publish {
     $runs = @($ledger | ForEach-Object { '{0} {1} {2} {3}: {4} min, {5}' -f $_.kind, $_.runtime, $_.model, $_.status, $_.minutes, $(if ($null -ne $_.usage.cost_usd) { '$' + $_.usage.cost_usd } else { "$($_.usage.input + $_.usage.cached) in / $($_.usage.output) out tokens" }) })
     $body = "Completed by the agent-run queue (orchestrator session), commit $($head.Substring(0, 7)) on ``$target``.`n`n$([string]$result.summary)`n" +
         (& $list 'Gates' $gateLines) + (& $list 'Independent review' $reviews) + (& $list 'Validation' $result.validation_run) +
-        (& $list 'Assumptions' @(Get-QueueResultField $result 'assumptions' | Where-Object { $_ })) +
         (& $list 'Design decisions' $result.design_decisions) + (& $list 'Deviations' $result.deviations) +
         (& $list 'Limitations' $result.limitations) + (& $list 'Runs' $runs)
     $findings = @(Publish-QueueFindings -Repository $Repository -Result $result -ParentNumber $Issue -RepoRoot $repoRoot -StateRoot $runRoot -Config $config)

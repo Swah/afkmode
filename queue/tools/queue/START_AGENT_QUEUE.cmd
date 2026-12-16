@@ -47,6 +47,10 @@ rem   /profile:<account>  pin one account: provider:name (claude:main, codex:alp
 rem                       bare name from the queue settings. Default auto. A pinned account
 rem                       waits out its own limit instead of moving to another.
 rem   /once               process at most one task, then exit
+rem   /at:HH:mm           wait until the next occurrence of a local time
+rem   /until:HH:mm        stop claiming at the next local time after start
+rem   /for:6h             claim for a duration from the scheduled start (or now)
+rem   /keep-awake         inhibit Windows idle sleep while waiting, working and draining
 rem   /dry-run            show the next task and which account/model would run it; claims
 rem                       nothing
 rem   /no-publish         commit locally, push nothing
@@ -114,6 +118,10 @@ set "QUEUE_NO_PUBLISH="
 set "QUEUE_DRAIN="
 set "QUEUE_ACTION=run"
 set "QUEUE_RAW="
+set "AFK_QUEUE_SCHEDULE_AT="
+set "AFK_QUEUE_SCHEDULE_UNTIL="
+set "AFK_QUEUE_SCHEDULE_FOR="
+set "AFK_QUEUE_SCHEDULE_AWAKE="
 
 :parse
 if "%~1"=="" goto :parsed
@@ -123,6 +131,10 @@ if /i "%ARG%"=="-?" goto :usage
 if /i "%ARG%"=="/help" goto :usage
 if /i "%ARG%"=="--help" goto :usage
 if /i "%ARG%"=="/once" (set "QUEUE_ONCE=1" & shift & goto :parse)
+if /i "%ARG:~0,4%"=="/at:" goto :schedule_at
+if /i "%ARG:~0,7%"=="/until:" goto :schedule_until
+if /i "%ARG:~0,5%"=="/for:" goto :schedule_for
+if /i "%ARG%"=="/keep-awake" goto :schedule_awake
 if /i "%ARG%"=="/dry-run" (set "QUEUE_DRYRUN=1" & shift & goto :parse)
 if /i "%ARG%"=="/no-publish" (set "QUEUE_NO_PUBLISH=1" & shift & goto :parse)
 rem /allow-stale-settings is acted on by Launch-AgentQueue.ps1 (it removes it); accepted here as a no-op if this file is run directly
@@ -174,7 +186,44 @@ echo ERROR: Unexpected argument: %ARG%
 echo.
 goto :usage
 
+:schedule_at
+if defined AFK_QUEUE_SCHEDULE_AT goto :schedule_duplicate
+set "AFK_QUEUE_SCHEDULE_AT=%ARG%"
+shift
+goto :parse
+
+:schedule_until
+if defined AFK_QUEUE_SCHEDULE_UNTIL goto :schedule_duplicate
+set "AFK_QUEUE_SCHEDULE_UNTIL=%ARG%"
+shift
+goto :parse
+
+:schedule_for
+if defined AFK_QUEUE_SCHEDULE_FOR goto :schedule_duplicate
+set "AFK_QUEUE_SCHEDULE_FOR=%ARG%"
+shift
+goto :parse
+
+:schedule_awake
+if defined AFK_QUEUE_SCHEDULE_AWAKE goto :schedule_duplicate
+set "AFK_QUEUE_SCHEDULE_AWAKE=1"
+shift
+goto :parse
+
+:schedule_duplicate
+echo ERROR: Supply each scheduling option once.
+exit /b 1
+
 :parsed
+set "QUEUE_SCHEDULE="
+if defined AFK_QUEUE_SCHEDULE_AT set "QUEUE_SCHEDULE=-ScheduleFromLauncher"
+if defined AFK_QUEUE_SCHEDULE_UNTIL set "QUEUE_SCHEDULE=-ScheduleFromLauncher"
+if defined AFK_QUEUE_SCHEDULE_FOR set "QUEUE_SCHEDULE=-ScheduleFromLauncher"
+if defined AFK_QUEUE_SCHEDULE_AWAKE set "QUEUE_SCHEDULE=-ScheduleFromLauncher"
+if defined QUEUE_SCHEDULE if not "%QUEUE_ACTION%"=="run" (
+    echo ERROR: Scheduling options apply to queue starts and /dry-run.
+    exit /b 1
+)
 set "PS=powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File"
 rem Started from a PowerShell 7 terminal, cmd passes PowerShell 7's module path on to Windows
 rem PowerShell, which then cannot load its own modules (Import-PowerShellDataFile is missing).
@@ -292,7 +341,7 @@ if defined QUEUE_NO_PUBLISH set "QUEUE_ARGS=%QUEUE_ARGS% -NoPublish"
 if defined QUEUE_DRAIN set "QUEUE_ARGS=%QUEUE_ARGS% -Drain"
 
 echo Starting the agent queue: %QUEUE_ARGS%
-%PS% "%LAUNCHER_DIR%Start-AgentQueue.ps1" %QUEUE_ARGS%
+%PS% "%LAUNCHER_DIR%Start-AgentQueue.ps1" %QUEUE_ARGS% %QUEUE_SCHEDULE%
 exit /b %ERRORLEVEL%
 
 :usage
@@ -305,6 +354,10 @@ echo   thinking   none, low, medium, high, xhigh, max
 echo.
 echo   /profile:^<account^>   pin one account, e.g. claude:main or codex:alpha
 echo   /once                one task, then exit
+echo   /at:HH:mm            wait until the next local time
+echo   /until:HH:mm         stop claiming at a local time and finish active tasks
+echo   /for:6h              set a claim window from start, e.g. 6h, 90m or 30s
+echo   /keep-awake          inhibit Windows idle sleep for a scheduled run
 echo   /dry-run             show what would run next; claim nothing
 echo   /no-publish          commit locally, push nothing
 echo   /drain               spend what is left of every account (no floor, 1%% reserve)

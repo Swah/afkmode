@@ -20,7 +20,13 @@ param(
     [ValidateRange(0, 16)][int]$Parallel = 0,
     # Spend what is left of every account: no headroom floor, a 1% reserve (DrainReservePercent), the
     # emptiest account first. For accounts about to reset. Passed explicitly to slot children.
-    [switch]$Drain
+    [switch]$Drain,
+    [ValidateNotNullOrEmpty()][string]$At,
+    [ValidateNotNullOrEmpty()][string]$Until,
+    [ValidateNotNullOrEmpty()][string]$For,
+    [switch]$KeepAwake,
+    # The cmd parser passes raw schedule values without constructing a shell command from them.
+    [Parameter(DontShow)][switch]$ScheduleFromLauncher
 )
 
 # The shared agent queue. One watcher per checkout:
@@ -35,6 +41,30 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'AgentQueue.Modules.ps1')
 foreach ($modulePath in @(Get-QueueModulePaths -Profile 'watcher')) { . $modulePath }
+if ($ScheduleFromLauncher) {
+    if ($At -or $Until -or $For -or $KeepAwake) { throw 'Pass schedule options through one launcher only.' }
+    foreach ($option in @{ At = 'AT'; Until = 'UNTIL'; For = 'FOR' }.GetEnumerator()) {
+        $raw = [Environment]::GetEnvironmentVariable("AFK_QUEUE_SCHEDULE_$($option.Value)")
+        if ($raw) {
+            $value = $raw.Substring($raw.IndexOf(':') + 1)
+            if (-not $value) { throw "$raw needs a value." }
+            Set-Variable -Name $option.Key -Value $value
+        }
+    }
+    $KeepAwake = $env:AFK_QUEUE_SCHEDULE_AWAKE -eq '1'
+}
+foreach ($name in 'AT', 'UNTIL', 'FOR', 'AWAKE') { [Environment]::SetEnvironmentVariable("AFK_QUEUE_SCHEDULE_$name", $null) }
+$schedule = Resolve-QueueSchedule -At $At -Until $Until -Duration $For -KeepAwake:$KeepAwake
+$deadlineUtc = [datetime]::MinValue
+if ($null -ne $schedule) {
+    $deadlineUtc = $schedule.DeadlineUtc
+    $startLabel = [TimeZoneInfo]::ConvertTime([DateTimeOffset]$schedule.StartUtc, $schedule.Zone).ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz")
+    $deadlineLabel = if ($deadlineUtc -ne [datetime]::MinValue) {
+        [TimeZoneInfo]::ConvertTime([DateTimeOffset]$deadlineUtc, $schedule.Zone).ToString("yyyy-MM-dd'T'HH:mm:ss.fffzzz")
+    } else { $null }
+    Write-Host ("Schedule: start {0}; drain deadline {1}; keep awake {2}." -f $startLabel,
+        $(if ($deadlineLabel) { $deadlineLabel } else { 'none' }), $(if ($KeepAwake) { 'requested' } else { 'off' }))
+}
 Write-Host 'Queue publication protocol: remote-fenced-v1 (atomic push; restart every watcher after queue script updates).'
 
 if (Disable-QueueConsoleQuickEdit) { Write-Host 'Text selection is off in this window, so a click cannot pause the queue.' }
@@ -50,6 +80,46 @@ $config['Drain'] = [bool]$Drain
 $runRoot = Get-QueueRunRoot -RepoRoot $repoRoot
 foreach ($command in @('git', 'gh')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "Required command is not on PATH: $command" }
+}
+$traceMonitor = $null
+$sleepRequest = $null
+$lock = $null
+$lockPath = Join-Path $runRoot 'queue-host.lock'
+$schedulePath = $null
+$stopFile = Join-Path $runRoot 'STOP_AFTER_CURRENT'
+if (-not $DryRun) {
+    # Waiting for a scheduled start reserves the same checkout as an active watcher.
+    try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
+    catch { throw "Another queue watcher already owns this checkout ($lockPath)." }
+}
+try {
+if ($null -ne $schedule -and -not $DryRun) {
+    Set-QueueEngineMark -Name 'current' -Pending
+    if ($KeepAwake) {
+        try { $sleepRequest = New-QueueSleepRequest }
+        catch { Write-Warning "Could not inhibit Windows idle sleep: $($_.Exception.Message). The schedule will continue." }
+    }
+    $schedulePath = Join-Path $runRoot 'schedule.json'
+    $record = [ordered]@{
+        pid = $PID; pid_ticks = [AgentQueueHost.ProcessControl2]::CreationUtcTicks($PID)
+        state = 'waiting'; start = $startLabel; deadline = $deadlineLabel
+        deadline_mode = 'drain'; keep_awake = ($null -ne $sleepRequest)
+    }
+    Write-QueueJson -Path $schedulePath -Value $record
+    while ($true) {
+        if (Test-Path -LiteralPath $stopFile) {
+            Write-Host 'Stop requested before startup; scheduled run canceled.'
+            return
+        }
+        if (Test-QueueScheduleDeadline $deadlineUtc) {
+            Write-Host 'Scheduled deadline passed before startup; exiting without claims.'
+            return
+        }
+        if ([datetime]::UtcNow -ge $schedule.StartUtc) { break }
+        Wait-QueueScheduleTick -Seconds 1 -DeadlineUtc $schedule.StartUtc
+    }
+    $record.state = 'active'
+    Write-QueueJson -Path $schedulePath -Value $record
 }
 # Before anything touches GitHub: the queue's own account, whatever gh account is globally active.
 $Repository = Connect-QueueBoundGitHub -Config $config -GitHubUser $GitHubUser -Repository $Repository -RepoRoot $repoRoot -Write -Git -NoPush:$NoPublish
@@ -98,13 +168,6 @@ if ($DryRun) {
     return
 }
 
-# One watcher per checkout: hold an exclusive lock for the lifetime of the process.
-$traceMonitor = $null
-$lockPath = Join-Path $runRoot 'queue-host.lock'
-try { $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
-catch { throw "Another queue watcher already owns this checkout ($lockPath)." }
-
-try {
     $null = Assert-QueueGitLfsReady -RepoRoot $repoRoot
     Register-QueueStateRoot -StateRoot $runRoot -Repository $Repository
     Set-QueueEngineMark -Name 'current'
@@ -151,7 +214,7 @@ try {
         Write-Host ("Agent queue watching {0}: {1} parallel slots from {2} (agent: {3}, account: {4}). PAUSE / STOP_AFTER_CURRENT live in {5}" -f
             $Repository, $Parallel, $startBranch, $Agent, $Account, $runRoot)
         Invoke-QueueParallelHost -RepoRoot $repoRoot -Repository $Repository -Config $config -Parallel $Parallel -Agent $Agent -Account $Account `
-            -Model $Model -Thinking $Thinking -StartBranch $startBranch -PollSeconds $PollSeconds -Once:$Once -NoPublish:$NoPublish
+            -Model $Model -Thinking $Thinking -StartBranch $startBranch -PollSeconds $PollSeconds -Once:$Once -NoPublish:$NoPublish -DeadlineUtc $deadlineUtc
         return
     }
     Resolve-QueueStaleClaim -RepoRoot $repoRoot -Repository $Repository
@@ -161,16 +224,16 @@ try {
     Write-Host ("Agent queue watching {0} on branch {1} (agent: {2}, account: {3}). PAUSE / STOP_AFTER_CURRENT live in {4}" -f
         $Repository, $startBranch, $Agent, $Account, $runRoot)
 
-    $stopFile = Join-Path $runRoot 'STOP_AFTER_CURRENT'
     $pauseFile = Join-Path $runRoot 'PAUSE'
     $nextBranchCleanup = [DateTime]::MinValue
     $wasIdle = $false
     $pinWaits = @{}
     while ($true) {
         if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force; Write-Host 'Stop requested; exiting.'; break }
+        if (Test-QueueScheduleDeadline $deadlineUtc) { Write-Host 'Scheduled drain deadline reached; exiting.'; break }
         if (Test-Path -LiteralPath $pauseFile) {
             Write-Host 'Paused (delete .agent-run\PAUSE to resume).'
-            Start-Sleep -Seconds $PollSeconds
+            Wait-QueueScheduleTick -Seconds $PollSeconds -DeadlineUtc $deadlineUtc
             if ($Once) { break }
             continue
         }
@@ -184,16 +247,18 @@ try {
             }
             Invoke-QueueAddonMaintenance -StateRoot $runRoot -Repository $Repository -Config $config -Idle:$wasIdle -NoPublish:$NoPublish
             $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent -RunnerAccount $Account -Deferred $pinWaits
+            if (Test-QueueScheduleDeadline $deadlineUtc) { Write-Host 'Scheduled drain deadline reached; exiting.'; break }
             $wasIdle = $null -eq $pick
             if ($null -eq $pick) { Write-Host ('{0:HH:mm:ss} No ready tasks.' -f (Get-Date)) }
             else {
                 $outcome = Invoke-QueueTask -RepoRoot $repoRoot -Repository $Repository -Config $config -IssueNumber $pick.Number `
                     -RunnerAgent $Agent -AccountPin $Account -ModelOverride $Model -ThinkingOverride $Thinking `
-                    -StartBranch $startBranch -NoPublish:$NoPublish
+                    -StartBranch $startBranch -NoPublish:$NoPublish -DeadlineUtc $deadlineUtc
                 Complete-QueueCostTask $outcome
                 # Only reached when the task returned; after Ctrl+C the claim file stays for the next start.
                 Complete-QueueActiveClaim -RepoRoot $repoRoot
                 Write-Host ("Task #{0}: {1} - {2}" -f $pick.Number, $outcome.Outcome, $outcome.Reason)
+                if ($outcome.Outcome -eq 'withdrawn') { break }
                 if ($outcome.Outcome -eq 'wait' -and (Get-QueueTaskAccount -Body ([string]$pick.Issue.body)) -ne 'auto') {
                     # A task waiting for its pinned account is set aside until its retry time; the next
                     # ready task is tried at once (the parallel host keeps the same per-issue waits).
@@ -227,8 +292,10 @@ try {
             $sleep = [Math]::Max($PollSeconds, 120)
         }
         if ($Once) { break }
-        Start-Sleep -Seconds $sleep
+        Wait-QueueScheduleTick -Seconds $sleep -DeadlineUtc $deadlineUtc
     }
+}
+finally { Restore-QueueGitHubAuth }
 }
 finally {
     # The monitor never controls workers; ending it leaves the read-only trace tabs alone.
@@ -236,8 +303,13 @@ finally {
         try { if (-not $traceMonitor.HasExited) { $traceMonitor.Kill() } } catch { }
         $traceMonitor.Dispose()
     }
-    $lock.Dispose()
-    Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+    if ($null -ne $sleepRequest) { [AgentQueueHost.SleepRequest]::Release($sleepRequest) }
+    if ($schedulePath) {
+        # Stop requests for this scheduled watcher must expire before another watcher can start.
+        Remove-Item -LiteralPath @($stopFile, (Join-Path $runRoot 'STOP_NOW'), $schedulePath) -Force -ErrorAction SilentlyContinue
+    }
+    if ($null -ne $lock) {
+        $lock.Dispose()
+        Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
+    }
 }
-}
-finally { Restore-QueueGitHubAuth }
