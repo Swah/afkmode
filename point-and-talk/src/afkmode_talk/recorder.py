@@ -6,8 +6,7 @@ finalised), runs the end-of-session extension hooks, then transcribes the sessio
 
 Timestamps: every input uses the wall clock and ffmpeg keeps them (-copyts) minus the launch time, so the
 screen and microphone streams share one timeline and their real start offset is preserved in the file.
-The host also logs the cursor (mouse.py) and collects game events (extensions.py) against the same t0, so
-mouse.csv and events.jsonl line up with the recording.
+The host also logs the cursor, keyboard and gamepad transitions, and collects game events against the same t0.
 
 Pause and resume (`pause_toggle`, the pause hotkey) stop ffmpeg and the cursor log, then record a new segment on the
 same settings; stop joins the segments into recording.mkv without the paused time (see segments.py).
@@ -373,6 +372,9 @@ def host(session: Path) -> int:
         backend.notify.message("Point and Talk: recording failed", error, error=True, wait=True)
         return 1
 
+    input_meta, input_log = backend.capture.start_input_log(cfg, session, round(t0, 3))
+    if input_meta:
+        _save_recording(session, input=input_meta)
     sessions.set_status(session, "recording")
     backend.notify.sound("start", sounds)
 
@@ -391,6 +393,8 @@ def host(session: Path) -> int:
             sessions.set_status(session, "pausing", active_s=round(active_s, 3))
             if mouse_log:
                 mouse_log.pause()
+            if input_log:
+                input_log.pause()
             paused_at = time.time()
             active_s += paused_at - live_at
             seg["end_unix"] = round(paused_at, 3)
@@ -437,10 +441,13 @@ def host(session: Path) -> int:
             _save_recording(session, pauses=pauses)
             if mouse_log:
                 mouse_log.resume()
+            if input_log:
+                input_log.resume()
             sessions.set_status(session, "recording", active_s=round(active_s, 3))
             backend.notify.sound("resume", sounds)
         time.sleep(0.25)
 
+    input_stats = input_log.stop() if input_log else None
     ended_unix = time.time()
     clean = failure is None
     if proc is not None:
@@ -490,6 +497,8 @@ def host(session: Path) -> int:
         meta["recording"]["timeline_error"] = str(exc)
     if mouse_stats is not None and meta["recording"].get("mouse"):
         _finish_mouse_meta(meta["recording"], mouse_stats)
+    if input_stats is not None:
+        meta["recording"]["input"].update(input_stats)
     sessions.write_json(session / "session.json", meta)
 
     _run_end_hooks(session, cfg, meta, t0, ended_unix)
