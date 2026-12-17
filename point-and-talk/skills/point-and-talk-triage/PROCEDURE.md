@@ -1,6 +1,6 @@
 # Triage a Point and Talk session into queue tasks
 
-Turn a recorded session into decisions, then into queue tasks. The owner records, then types one command. The agent finds the latest session of the project, reviews it (or reuses the review that already exists), walks the owner through the findings one decision at a time, and files the approved ones as queue tasks in the project's own repository, with screenshots. It is the interactive, issue-filing companion of the `point-and-talk-review` skill, and it reuses that skill's procedure for loading, evidence and investigation.
+Turn a recorded session into decisions, then into queue tasks. The owner records, then types one command. The agent finds the latest session of the project, reviews it (or reuses the review that already exists), discusses only the findings that need a decision, and files the rest after one approval as queue tasks in the project's own repository, with screenshots. It is the interactive, issue-filing companion of the `point-and-talk-review` skill, and it reuses that skill's procedure for loading, evidence and investigation.
 
 Every rule of the workflow is in this file. Project facts (the issue form, labels, where evidence goes, what is out of scope, design guardrails) come from the project's adapter file, the same one the review uses.
 
@@ -24,23 +24,27 @@ Do these exactly as `<review>` does under "Find the session, the project and its
 
 ## 2. Present the triage list
 
-Present every finding at once, as one compact table and then one short block per finding of about five lines:
+Sort the findings into two groups. A finding is in the first group only if a worker could do it without asking the owner anything.
 
-- **ID, kind and title**: `Q3 · polish · Settings button does nothing on first click`.
+**Will be queued as proposed**: bugs, polish, and tasks whose rule the owner already stated in the recording. Show them as one compact table: title, kind, size (`low`, `high` or `complex`, the queue's `difficulty` values), priority, `depends_on` and the images the task will carry. A finding with a duplicate or related issue says "comment on #N" or "no action" instead. Details stay in the summary file.
+
+**Needs a decision**: design changes (rules, behaviour the project documents, anything the adapter calls protected), items with several reasonable fixes, and reports you could not locate or confirm. Present each one self-contained, in about five lines:
+
+- **Title and kind**: `Locked levels show no unlock condition · design`.
 - **Said**: the owner's words, quoted short, with the `[mm:ss]` time. Mark `(?)` low-confidence speech as uncertain.
 - **Seen**: what the frames show, and what they do not show. Name the evidence files. For a remark about a spot, give where the narrator pointed (cursor position and time from `afkmode talk mouse`; see `<review>` sections 2 and 3).
-- **Proposal**: one or two sentences giving the fix, then its size (`low`, `high` or `complex`, the queue's `difficulty` values) and the kind of decision it needs: `task`, or `design` when it changes rules, behaviour the project documents, or anything the adapter calls protected.
-- **Existing**: a duplicate or related issue, if there is one. Then the proposal is "comment on #N" or "no action", not a new task.
+- **Options**: two or three, one line each, with your recommendation. For an unconfirmed report, what you would need to confirm it.
+- **Existing**: a duplicate or related issue, if there is one.
 
 The summary file must exist before you ask anything (step 1 guarantees it), so nothing is lost if the conversation ends.
 
-## 3. Confirm with the owner
+## 3. Settle the decisions, then approve the batch
 
-Never file anything without the owner's explicit yes. Ask for verdicts on the whole list in one go. When a structured question tool is available, use it with up to four findings per question and these options: **Queue as proposed**, **Queue, amended** (the owner's note carries the amendment), **Design first** and **Drop**. Otherwise accept a reply such as `1 ok, 2 drop, 3 like X, 5 design`. Silence, an unclear answer or a general "go ahead" on an unseen list is not a yes: ask again.
+Never file anything without the owner's explicit yes. Discuss only the "needs a decision" items; the rest is approved as one batch.
 
-- **Design first** applies to items that change what the project has decided (rules, documented behaviour, the adapter's guardrails). Resolve these before the rest of the list is finalised. Propose two or three options in one line each, with a recommendation, then ask again for that item only. Keep it short: the aim is a decision, not a document.
-- An amendment changes the task, not only its text. Re-read the code if it moves the scope.
-- When nothing is pending, show the final list with title, priority, size, `depends_on` and the images each task will carry, and ask for one approval to file the batch. Approval covers only this list and this session.
+- **Decisions.** Every question carries its item's context: what it is, the options and your recommendation. In a structured question tool the question text itself says this in words, never a bare ID, because the dialog hides the message above it. Keep it short: the aim is a decision, not a document. The owner's choice moves the item to the batch (with the chosen option; re-read the code if it moves the scope), leaves it as design (step 4.4) or drops it.
+- **Batch.** Ask for one approval to file the "will be queued" group, including the items just settled, listed by title. That single yes is the yes for every item in it. The owner can pull out, amend or drop any item by naming it; file the rest. You may ask for the batch in the same turn as the decisions.
+- Silence, an unclear answer or a "go ahead" before the list was shown is not a yes: ask again. Approval covers only this list and this session.
 
 ## 4. File the approved tasks
 
@@ -51,7 +55,7 @@ Never file anything without the owner's explicit yes. Ask for verdicts on the wh
    - The owner's quote with its timestamp and the session id, the commit and build, existing behaviour, investigation findings (hypotheses labelled as such), required changes, non-goals, any user-facing text in every language the project ships, and acceptance checks a worker can run.
    - `depends_on` lists the issue numbers of tasks in this batch that must land first. File those tasks first so their numbers are known. Never ask a worker to wait for the owner: split the work instead.
 3. **File each issue without the queue label.** Follow `<review>` section 6 with the queue repository and `afkmode talk file-issue`. The title is the queue's `TitlePrefix`, a space, then a short imperative title of the finding. Re-read its title, metadata block and acceptance checks. After the command verifies the saved attachment URLs, add `agent:ready` as a separate final step, preserving the other labels.
-4. **Items the owner did not settle** (still design-first, or deferred) are filed in the adapter's decision form if it has one, never as queue tasks, and never with `agent:ready`.
+4. **Items the owner did not settle** (a decision still open, or deferred) are filed in the adapter's decision form if it has one, never as queue tasks, and never with `agent:ready`.
 5. **Verify.** Re-read each issue's body and labels, and open the issue to confirm that its reference images display inline. Record the issue numbers in the summary file beside their finding IDs.
 6. Report one line per issue: number, title and link. List the findings that were dropped or deferred.
 
@@ -59,9 +63,9 @@ If publishing evidence fails or the owner declines it, follow the recovery instr
 
 ## Rules
 
-- Never file before the owner approves the final list. Never add `agent:ready` to an item the owner marked design first and has not settled. Never start the queue's watcher; the owner does.
+- Never file before the owner approves the batch. Never add `agent:ready` to an item whose decision is still open. Never start the queue's watcher; the owner does.
 - Never file into the afkmode repository. The target is the queue configuration's `Repository`.
-- Keep proposals short. The owner reads a list of 5 to 15 items in one sitting.
+- Keep proposals short. The owner discusses only the items that need a decision, never the whole list.
 - Quote the owner's words as spoken, and mark low-confidence speech as uncertain.
 - Respect the project's own rules for authoring tasks: titles, labels, who may write to the queue, and the target branch.
 - Agents read only the transcript and the frames they choose. Never pass a whole video to a model. A cloud agent has no access to local recordings.

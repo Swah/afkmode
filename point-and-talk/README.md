@@ -7,7 +7,7 @@
 - 🎥 **Screen and mic recording.** FFmpeg captures your screen (GPU-accelerated when available), your microphone and the cursor position. Nothing records until you start it.
 - 🧠 **Local transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs on your GPU or CPU, so transcription never leaves your machine.
 - 🖼️ **Only the frames you need.** Exact frames, ranges, contact sheets and short clips are extracted on demand, never a folder of hundreds of screenshots.
-- 🔍 **Agent review and triage.** An agent reads the transcript and frames against your code, walks you through the findings one by one, and files only the issues you approve. Note that the review step sends the transcript and frames to your agent's model provider.
+- 🔍 **Agent review and triage.** An agent reads the transcript and frames against your code, asks you only about the findings that need a decision, and files the rest after one approval. Note that the review step sends the transcript and frames to your agent's model provider.
 
 ## ⚡ Quick install (Windows)
 
@@ -98,7 +98,7 @@ Point and Talk: record your screen while you point at things and talk about what
 - **Transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper), run locally (CUDA when it works, CPU otherwise), with word timestamps, voice-activity detection and mixed-language speech. Transcription never leaves your machine. The optional review step (`afkmode talk review`, or `auto_review: true`) runs your agent CLI on the transcript and the frames it extracts, so that content goes to your agent's model provider.
 - **Evidence.** Exact frames, ranges, contact sheets, short clips, one-frame glitch scans and cursor lookups on demand. No screenshots are produced in bulk.
 - **Review.** The `point-and-talk-review` skill (in `skills/`) reads the transcript, pulls only the frames it needs, checks the code and your issues, and reports findings. It files issues only when you ask.
-- **Triage.** The `point-and-talk-triage` skill (in `skills/`) reuses the review's findings (or runs the review first), walks you through them one decision at a time, and files only the ones you approve as queue tasks, with screenshots, in the project's own repository. It never files without your explicit yes.
+- **Triage.** The `point-and-talk-triage` skill (in `skills/`) reuses the review's findings (or runs the review first), discusses only the findings that need a design decision, and files the rest after one approval as queue tasks, with screenshots, in the project's own repository. It never files without your explicit yes.
 
 Depends only on `afkmode-core`.
 
