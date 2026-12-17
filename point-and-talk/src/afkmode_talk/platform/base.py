@@ -35,6 +35,10 @@ class Capture:
         """Start logging the cursor next to the recording. Returns (metadata dict or None, logger or None)."""
         return None, None
 
+    def start_input_log(self, cfg: dict, session: Path, t0: float):
+        """Start logging keys and gamepads. Returns (metadata dict or None, logger or None)."""
+        return None, None
+
 
 class Hotkeys:
     """Global hotkeys: a resident listener."""

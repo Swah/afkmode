@@ -3,7 +3,8 @@
 A bundle is what the web recorder produces on a tester's machine: a zip (the local export) or a folder (the parts a
 game uploaded through its own storage) holding ``manifest.json``, the recorded media in chunks per segment
 (``media/sNNN-NNNNNN.webm`` or ``.mp4``), and the pointer and game-event tracks as JSON lines
-(``pointer/NNNNNN.jsonl``, ``events/NNNNNN.jsonl``). The format is documented in ``web/README.md``.
+(``pointer/NNNNNN.jsonl``, ``events/NNNNNN.jsonl``), plus optional ``input/NNNNNN.csv`` chunks.
+The format is documented in ``web/README.md``.
 
 The bundle comes from someone else's computer, so it is treated as untrusted input:
 
@@ -35,18 +36,18 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from . import __version__, extensions, media, mouse, segments, sessions
+from . import __version__, extensions, input_track, media, mouse, segments, sessions
 from . import config as cfgmod
 
 FORMAT = "afkmode-talk-bundle"
 VERSIONS = (1,)
 MANIFEST = "manifest.json"
 PART_RE = re.compile(r"^(?:media/s(?P<seg>\d{3})-(?P<seq>\d{6})\.(?P<ext>webm|mp4)"
-                     r"|(?P<track>pointer|events)/(?P<n>\d{6})\.jsonl)$")
+                     r"|(?P<track>pointer|events)/\d{6}\.jsonl|(?P<input>input)/\d{6}\.csv)$")
 DEMUXERS = {"webm": "matroska", "mp4": "mov"}     # forced input formats: never let FFmpeg guess (see above)
 MAX_MANIFEST_BYTES = 8 * 1024 * 1024
 MAX_PARTS = 100_000
-MAX_TRACK_BYTES = 512 * 1024 * 1024               # pointer and event lines together
+MAX_TRACK_BYTES = 512 * 1024 * 1024               # pointer, event and input lines together
 DEFAULT_MAX_GB = 8.0
 BLOCK = 1024 * 1024
 
@@ -178,14 +179,14 @@ def read_manifest(src: _Source, max_bytes: int) -> dict:
         if not isinstance(p.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", p["sha256"]):
             raise BundleError(f"{p['path']} has no valid sha256")
         total += size
-        if match.group("track"):
+        if match["track"] or match["input"]:
             track_bytes += size
         seen[p["path"]] = p
     if total > max_bytes:
         raise BundleError(f"the bundle holds {total / 1e6:.1f} MB, over the {max_bytes / 1e6:.1f} MB limit "
                           "(raise it with --max-gb)")
     if track_bytes > MAX_TRACK_BYTES:
-        raise BundleError(f"the pointer and event tracks hold {track_bytes} bytes, over {MAX_TRACK_BYTES}")
+        raise BundleError(f"the tracks hold {track_bytes} bytes, over {MAX_TRACK_BYTES}")
     segs = m.get("segments")
     if not isinstance(segs, list) or not segs:
         raise BundleError("the manifest lists no recorded segments")
@@ -200,10 +201,10 @@ def read_manifest(src: _Source, max_bytes: int) -> dict:
             if path not in seen or not match.group("seg") or int(match.group("seg")) != i:
                 raise BundleError(f"segment {i} lists {path!r}, which is not one of its media parts")
     tracks = m.get("tracks") or {}
-    for kind in ("pointer", "events"):
+    for kind in ("pointer", "events", "input"):
         for path in tracks.get(kind) or []:
             match = check_part_name(path)
-            if path not in seen or match.group("track") != kind:
+            if path not in seen or (match["track"] or match["input"]) != kind:
                 raise BundleError(f"{kind} track lists {path!r}, which is not one of its parts")
     mime = ((m.get("media") or {}).get("mime_type") or "")
     if not (mime.startswith("video/webm") or mime.startswith("video/mp4")):
@@ -232,27 +233,60 @@ def _copy_part(src: _Source, part: dict, out) -> None:
         raise BundleError(f"{name} is damaged or incomplete (size or SHA-256 does not match the manifest)")
 
 
-def _read_lines(src: _Source, m: dict, kind: str) -> tuple[list[dict], int]:
-    """The JSON objects of a track, in order, and the number of unreadable lines."""
-    rows, bad = [], 0
+def _track_lines(src: _Source, m: dict, kind: str):
     for path in (m.get("tracks") or {}).get(kind) or []:
         part = m["_parts"][path]
         data = _read_small(src, path, int(part["bytes"]))
         if len(data) != int(part["bytes"]) or hashlib.sha256(data).hexdigest() != part["sha256"]:
             raise BundleError(f"{path} is damaged or incomplete (size or SHA-256 does not match the manifest)")
-        for line in data.decode("utf-8", errors="replace").splitlines():
-            if not line.strip():
-                continue
-            try:
-                item = json.loads(line)
-            except ValueError:
-                bad += 1
-                continue
-            if isinstance(item, dict):
-                rows.append(item)
-            else:
-                bad += 1
+        yield from (line for line in data.decode("utf-8", errors="replace").splitlines() if line.strip())
+
+
+def _read_lines(src: _Source, m: dict, kind: str) -> tuple[list[dict], int]:
+    """The JSON objects of a track, in order, and the number of unreadable lines."""
+    rows, bad = [], 0
+    for line in _track_lines(src, m, kind):
+        try:
+            item = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if isinstance(item, dict):
+            rows.append(item)
+        else:
+            bad += 1
     return rows, bad
+
+
+def _import_input(src: _Source, manifest: dict, session: Path, t0: float) -> dict | None:
+    spec, consent = manifest.get("input"), manifest.get("consent")
+    has_parts = (manifest.get("tracks") or {}).get("input")
+    if not isinstance(spec, dict) or not isinstance(consent, dict) or not (
+        consent.get("accepted") is True and consent.get("input") is True
+    ):
+        if has_parts:
+            raise BundleError("the input track has no recorded opt-in")
+        return None
+    policy = spec.get("key_policy")
+    if policy not in input_track.POLICIES:
+        raise BundleError("the input track has an invalid key policy")
+    devices, rows, bad = set(), 0, 0
+    with (session / input_track.FILE).open("w", encoding="ascii", newline="\n") as out:
+        out.write(input_track.HEADER + "\n")
+        for line in _track_lines(src, manifest, "input"):
+            if line == input_track.HEADER:
+                continue
+            entry = input_track.parse_row(line, policy)
+            if entry is None:
+                bad += 1
+                continue
+            wall, device, control, state = entry
+            out.write(input_track.csv_line((wall - t0, device, control, state)))
+            devices.add(device)
+            rows += 1
+    return {"file": input_track.FILE, "columns": input_track.HEADER, "source": "web recorder",
+            "key_policy": policy, "devices": sorted(devices), "rows": rows, "unreadable_lines": bad,
+            "t": input_track.AFTER_FFMPEG_START}
 
 
 # --- media ------------------------------------------------------------------------------------------------
@@ -450,6 +484,9 @@ def import_bundle(bundle: Path, cfg: dict, project: str | None = None, commit: s
                           "segments": segs, "pauses": m.get("pauses") or [], "mouse": mouse_meta},
             "transcription": None, "tool_version": __version__,
         }
+        input_meta = _import_input(src, m, session, t0)
+        if input_meta:
+            meta["recording"]["input"] = input_meta
         sessions.write_json(session / "session.json", meta)
         echo(f"Joining {len(segs)} segment(s)...")
         rec = segments.finalize(session)

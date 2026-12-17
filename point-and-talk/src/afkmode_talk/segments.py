@@ -16,7 +16,7 @@ pieces are concatenated. Transcript, frames and clips then work on the joined fi
 ``recording.active_intervals`` in session.json maps wall-clock time onto that clock: one entry per segment,
 ``{"start_unix", "end_unix", "offset_s"}``, where ``offset_s`` is the recording-clock time at ``start_unix``.
 Without pauses it is a single interval with offset 0, which is what an unpaused recording always meant. mouse.csv
-rows and game events are remapped through it; anything outside every interval (paused time) is dropped.
+rows, input.csv transitions and game events are remapped through it; anything outside every interval is dropped.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import os
 import shutil
 from pathlib import Path
 
-from . import media, mouse, sessions
+from . import input_track, media, mouse, sessions
 
 DIR = "segments"
 JOIN_LIST = "concat.txt"
@@ -146,8 +146,38 @@ def remap_mouse(path: Path, t0_unix: float, active: list[dict]) -> int:
     return dropped
 
 
+def remap_input(session: Path, t0_unix: float, active: list[dict], segs: list[dict]) -> dict:
+    """Keep the original in segments/ until joined metadata is saved, so retries remap it only once."""
+    path = session / input_track.FILE
+    original = session / DIR / input_track.FILE
+    if not original.exists():
+        os.replace(path, original)
+    tmp = original.with_suffix(".csv.tmp")
+    rows = input_track.read_csv(original)
+    i, kept, start = 0, 0, 0.0
+    with tmp.open("w", encoding="ascii", newline="\n") as out:
+        out.write(input_track.HEADER + "\n")
+        for n, (iv, seg) in enumerate(zip(active, segs)):
+            end = start + seg["duration"]
+            while i < len(rows):
+                t, device, control, state = rows[i]
+                wall = round(t0_unix + t, 3)
+                if wall > iv["end_unix"]:
+                    break
+                i += 1
+                clock = clock_at([iv], wall)
+                if clock is not None:
+                    clock = min(end, max(start, clock)) if n else min(end, clock)
+                    out.write(input_track.csv_line((clock, device, control, state)))
+                    kept += 1
+            start = end
+    os.replace(tmp, path)
+    return {"t": "seconds on the joined recording clock; subtract timeline.file_start for the file timeline",
+            "dropped_rows": len(rows) - kept}
+
+
 def finalize(session: Path) -> dict | None:
-    """Join a paused session's segments into recording.mkv and move mouse.csv onto the joined clock.
+    """Join a paused session's segments and move the cursor and input logs onto the joined clock.
 
     Idempotent, and safe to call again after a failure or a crash (``afkmode talk process`` does): segments are
     deleted only after a joined file of the expected length is in place. Returns the updated ``recording`` metadata,
@@ -166,6 +196,9 @@ def finalize(session: Path) -> dict | None:
         rec["join"] = join(session, segs, out)
         rec["active_intervals"] = intervals(good)
         rec["joined"] = True
+        input_meta = rec.get("input") or {}
+        if input_meta.get("file"):
+            input_meta.update(remap_input(session, rec["started_at_unix"], rec["active_intervals"], good))
         mouse_meta = rec.get("mouse") or {}
         if mouse_meta.get("file"):
             dropped = remap_mouse(session / mouse_meta["file"], rec["started_at_unix"], rec["active_intervals"])

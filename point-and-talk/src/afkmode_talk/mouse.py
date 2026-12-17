@@ -376,7 +376,7 @@ class Track:
         return out
 
 
-def _file_start(session: Path, rec_meta: dict) -> tuple[float, str]:
+def file_start(session: Path, rec_meta: dict) -> tuple[float, str]:
     tl = rec_meta.get("timeline") or {}
     if tl.get("file_start") is not None:
         return float(tl["file_start"]), "session.json recording.timeline.file_start"
@@ -400,7 +400,7 @@ def load(session: Path, crop: str | None = None) -> tuple[Track, dict]:
         raise NoMouseLog(f"No mouse log in {session.name}: {FILE} is written only by Point and Talk's own recorder "
                          "on Windows with capture.log_mouse on (or imported from a web recorder bundle), so imported videos and sessions recorded before "
                          "the cursor log existed have none." + (f" ({why})" if why else ""))
-    offset, offset_source = _file_start(session, rec_meta)
+    offset, offset_source = file_start(session, rec_meta)
     video = ((rec_meta.get("timeline") or {}).get("video") or [{}])[0]
     size = (video["width"], video["height"]) if video.get("width") and video.get("height") else None
     track = Track(read_csv(path), offset=offset, frame_size=size, crop=crop)

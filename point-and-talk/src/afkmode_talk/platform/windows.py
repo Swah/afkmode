@@ -296,6 +296,25 @@ class WindowsCapture(Capture):
             meta["warning"] = f"The recorder was {dpi} DPI aware, not per-monitor: cursor coordinates may be scaled."
         return meta, logger
 
+    def start_input_log(self, cfg: dict, session: Path, t0: float):
+        from .. import input_track
+        from . import windows_input
+
+        capture = cfg["capture"]
+        policy = capture.get("log_keys", "game")
+        # Accept the YAML 1.1 boolean representation of unquoted "off". Unknown values fail closed.
+        policy = policy if policy in input_track.POLICIES else "off"
+        meta = {"key_policy": policy, "devices": []}
+        if not capture.get("log_input", True):
+            return {**meta, "enabled": False, "reason": "capture.log_input is off"}, None
+        try:
+            logger = windows_input.Logger(session / input_track.FILE, t0, policy, capture.get("window_title"))
+        except Exception as exc:
+            return {**meta, "enabled": False, "error": f"{type(exc).__name__}: {exc}"}, None
+        return {**meta, "file": input_track.FILE, "columns": input_track.HEADER,
+                "t": input_track.AFTER_FFMPEG_START, "rate_hz": windows_input.RATE_HZ,
+                "xinput_available": logger.xinput_available}, logger
+
 
 # --- overlay ---------------------------------------------------------------------------------------------
 
