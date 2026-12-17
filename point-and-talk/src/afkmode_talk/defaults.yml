@@ -11,6 +11,8 @@ talk:
     fps: 30
     draw_mouse: true
     log_mouse: true           # log cursor position and clicks to mouse.csv (Windows), on the video's timeline
+    log_input: true           # log keyboard and gamepad transitions to input.csv (Windows)
+    log_keys: game            # game masks letter names, all includes them, "off" disables the keyboard track
     encoder: auto             # auto = h264_nvenc when available, else libx264
     quality: 23               # nvenc -cq / x264 -crf; lower is better quality and bigger files
   audio:
