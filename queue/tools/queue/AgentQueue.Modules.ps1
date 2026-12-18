@@ -11,10 +11,10 @@ function Get-QueueModuleNames {
         [string]$Profile
     )
     switch ($Profile) {
-        'watcher'       { return @('Common', 'Schedule', 'Accounts', 'Git', 'LiveRefinement', 'Task', 'DecisionVerdicts', 'Judgment', 'Process', 'Slots', 'Review') }
+        'watcher'       { return @('Common', 'Schedule', 'Accounts', 'Git', 'LiveRefinement', 'Task', 'DecisionVerdicts', 'Judgment', 'Process', 'Slots', 'Runtime', 'Review') }
         'watcher-slots' { return @('Worktree', 'Checkin', 'Budget', 'Handover', 'Host') }
         'slot'          { return @('Common', 'Schedule', 'Accounts', 'Git', 'LiveRefinement', 'Task', 'Process', 'Worktree', 'Slots', 'Review', 'Judgment', 'Checkin', 'Budget', 'Handover') }
-        'supervise'     { return @('Common', 'Schedule', 'Accounts', 'Git', 'LiveRefinement', 'Task', 'Process', 'Worktree', 'Slots', 'Review', 'Judgment', 'Checkin', 'Budget', 'Handover') }
+        'supervise'     { return @('Common', 'Schedule', 'Accounts', 'Git', 'LiveRefinement', 'Task', 'Process', 'Worktree', 'Slots', 'Runtime', 'Review', 'Judgment', 'Checkin', 'Budget', 'Handover') }
         'batch'         { return @('Common', 'Git', 'NativeArguments', 'Worktree', 'Task', 'Review', 'AgyValidation') }
         'publication'   { return @('Common', 'Git', 'Process', 'Completion') }
         'process'       { return @('Process') }

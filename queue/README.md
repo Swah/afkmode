@@ -25,6 +25,7 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 | `START_AGENT_QUEUE.cmd /stats` | [Local cost history](#local-cost-history) by model, effort and difficulty |
 | `START_AGENT_QUEUE.cmd /usage` | Shows each account's 5-hour and weekly usage |
 | `START_AGENT_QUEUE.cmd /pause` and `/resume` | Keeps polling but claims nothing, and undoes that |
+| `START_AGENT_QUEUE.cmd /set:parallel:4` | Changes the running watcher without a restart; also `/set:profile:<account>`, `/set:agent:<agent>`, `/set:drain:on` (see [Live settings](#live-settings)) |
 | `START_AGENT_QUEUE.cmd /stop` | 🛑 Drains: running tasks finish, nothing new is claimed, then the watcher exits |
 | `START_AGENT_QUEUE.cmd /at:23:30 /until:08:00 /keep-awake` | Waits until 23:30, then stops taking new work at 08:00 |
 | `START_AGENT_QUEUE.cmd /stop-now` | 🚨 Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and the tasks are parked |
@@ -236,7 +237,7 @@ The map-proof messages name the file in `MapProof.Artifact`.
 `Launch-AgentQueue.ps1 -Project <root>` runs a copy of the engine, never the checkout being edited. Which commit:
 
 1. `-Pin <sha>`, when given.
-2. For a command about the running watcher (`/status`, `/pause`, `/resume`, `/stop`, `/stop-now`, `/stop-issue`), the engine that watcher runs, recorded in `<project>\.agent-run\engine\current`. A watcher is never handed a newer engine underneath it.
+2. For a command about the running watcher (`/status`, `/pause`, `/resume`, `/stop`, `/stop-now`, `/stop-issue`, `/set:...`), the engine that watcher runs, recorded in `<project>\.agent-run\engine\current`. A watcher is never handed a newer engine underneath it.
 3. `queue.Engine.Pin`, when it holds a full sha: a troubleshooting override (to hold a project on a known commit, or to try one). Remove it, or set it to `latest`, to go back to the default.
 4. Otherwise (the default) the **latest `origin/main`** of `queue.Engine.Checkout`: the launcher fetches `origin main` once, then reads `refs/remotes/origin/main`. When the fetch fails (offline, GitHub down) it uses the `origin/main` the checkout already knows and says so. A merged engine fix therefore reaches every project at its next start; nothing needs promoting.
 
@@ -259,13 +260,14 @@ From the project root, `START_AGENT_QUEUE.cmd` forwards to the launcher.
 | `/status` | Every slot: phase, account, budget, last change. |
 | `/stop` | Drain: running tasks finish, nothing new is claimed, the watcher exits. |
 | `/pause` and `/resume` | Keep polling but claim nothing, and undo. |
+| `/set:<setting>:<value>` | Changes the running watcher's parallel limit, account or agent pin, or drain mode. See "Live settings". |
 | `/stop-now` | Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and parked. |
 | `/stop-issue:N` and `/resume-issue:N` | Stops one task and keeps its work, and makes it ready again. |
 | `/usage` | Each account's 5-hour and weekly usage. |
 | `/test` | The engine's offline checks on the selected engine. |
 | `/tool:<Name> [arguments]` | Runs the engine script `tools/queue/<Name>.ps1` (or `.cmd`) for this project. See "Engine selection". |
 
-`tools\queue\Supervise-AgentQueue.ps1` (`status`, `ready`, `inspect -Issue N`, `events`, `nudge`, `pause`, `resume`, `stop`, `stop-issue`, `resume-issue`, `stop-now`, `park`, `cleanup`) supervises a running watcher and prints one JSON line per row.
+`tools\queue\Supervise-AgentQueue.ps1` (`status`, `ready`, `inspect -Issue N`, `events`, `nudge`, `pause`, `resume`, `stop`, `stop-issue`, `resume-issue`, `stop-now`, `park`, `cleanup`, `set`) supervises a running watcher and prints one JSON line per row.
 
 ### Scheduled runs
 
@@ -304,7 +306,32 @@ A task can name its own account with `account: provider:name`; see "Pinning a ta
 
 ### Parallel slots
 
-Tasks run at once, each in `.agent-scratch\worktrees\<issue>`; `Parallel` sets how many (default 5; `/parallel:<n>` overrides it), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
+Tasks run at once, each in `.agent-scratch\worktrees\<issue>`; `Parallel` sets how many (default 5; `/parallel:<n>` overrides it, `/set:parallel:<n>` changes a running watcher), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
+
+### Live settings
+
+A running watcher's parallel limit, account and agent pins and drain mode change without a restart. Running tasks are never interrupted, and nothing else changes: schedules, `/pause`, `/stop`, `/stop-now` and publication behave as before.
+
+```cmd
+START_AGENT_QUEUE.cmd /set:parallel:4
+START_AGENT_QUEUE.cmd /set:profile:claude:main /set:drain:on
+START_AGENT_QUEUE.cmd /set:profile:auto /set:agent:codex
+START_AGENT_QUEUE.cmd /set:reset
+```
+
+| Setting | Effect |
+|---|---|
+| `/set:parallel:<n>` | Parallel limit from 1 to 16. A higher limit claims more slots within seconds. A lower one starts no new slot until fewer run; running slots finish normally. A watcher started with `/parallel:1` scales up the same way. The legacy serial watcher (`Parallel` 1 with `RunBudget.Enabled: false`) moves to worktree slots after its current task. |
+| `/set:profile:<account>` | Pins the next claims to one account, as `/profile:` does at launch: `provider:name` or a configured name. `/set:profile:auto` removes the pin. `/set:account:` is the same. |
+| `/set:agent:<agent>` | Pins the next claims to one runtime: `claude`, `codex`, `qwen` or `antigravity` (the launcher's aliases work). `/set:agent:auto` removes the pin. |
+| `/set:drain:on`, `/set:drain:off` | Drain mode for the next claims and slot launches, as `/drain` at launch. |
+| `/set:reset` | Back to the values the watcher started with. |
+
+Combine several settings in one call. The command checks every value against the queue settings before anything changes. It refuses an unknown or disabled account, an agent with no enabled account, and an account pin of another provider than the agent pin, and fails when no watcher runs. Startup options (`/parallel:`, `/profile:`, `/drain`, an agent name) do not mix with `/set:`. A live pin works exactly like a launch pin: it intersects with each task's own `account:` pin (see "Pinning a task to an account"), and reserves, cooldowns, API-credit rules and dispatch authorization are unchanged.
+
+`/status` shows the settings in effect in its summary's `runtime` field: the current values, the launch values, `live_changes` (the settings `/set` changed), and `problem` when the watcher refused a request. The watcher also prints one `Live settings applied` line per change, and `watcher.json` records the agent, account and drain beside `parallel`. `Supervise-AgentQueue.ps1 set -Parallel 4 -Account claude:main -Agent auto -Drain on [-Reset]` does the same as `/set:` and prints one JSON line.
+
+The settings belong to one watcher. The command writes `.agent-run\runtime-overrides.json`, stamped with the running watcher's process identity from `.agent-run\runtime.json`. The watcher checks that stamp and every value again at each tick, and wakes as soon as the file changes. A watcher deletes both files when it starts and when it exits, so a request never reaches a later watcher. A watcher on an engine from before `/set` publishes no `runtime.json`; the command then says to restart it.
 
 ### Worktree lifecycle and review evidence
 

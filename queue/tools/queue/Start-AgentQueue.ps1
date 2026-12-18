@@ -35,7 +35,8 @@ param(
 #   An experiment (requires_human_test_after: true) instead stays open with its screenshots and
 #   agent:needs-human-validation (AgentQueue.Completion.ps1, README.md "Visual experiments").
 # Controls (files in .agent-run/): PAUSE = keep polling but claim nothing; STOP_AFTER_CURRENT = exit
-# after the current task. Docs: README.md.
+# after the current task; runtime-overrides.json = live settings from /set (AgentQueue.Runtime.ps1).
+# Docs: README.md.
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -78,11 +79,14 @@ Set-Location $repoRoot
 $config = Get-QueueConfig -RepoRoot $repoRoot
 $config['Drain'] = [bool]$Drain
 $runRoot = Get-QueueRunRoot -RepoRoot $repoRoot
+if ($Parallel -le 0) { $Parallel = [int](Get-QueueConfigValue -Config $config -Name 'Parallel' -Default 1) }
+$useSlots = $Parallel -gt 1 -or (Get-QueueRunBudgetPolicy -Config $config).Enabled
 foreach ($command in @('git', 'gh')) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "Required command is not on PATH: $command" }
 }
 $traceMonitor = $null
 $sleepRequest = $null
+$runtime = $null
 $lock = $null
 $lockPath = Join-Path $runRoot 'queue-host.lock'
 $schedulePath = $null
@@ -93,6 +97,10 @@ if (-not $DryRun) {
     catch { throw "Another queue watcher already owns this checkout ($lockPath)." }
 }
 try {
+if (-not $DryRun) {
+    # Live settings start from the launch values; /set changes them on this watcher only.
+    $runtime = New-QueueRuntimeSettings -StateRoot $runRoot -Parallel $Parallel -Agent $Agent -Account $Account -Drain ([bool]$Drain) -Mode $(if ($useSlots) { 'parallel' } else { 'serial' })
+}
 if ($null -ne $schedule -and -not $DryRun) {
     Set-QueueEngineMark -Name 'current' -Pending
     if ($KeepAwake) {
@@ -137,8 +145,6 @@ if (Test-QueueAnyTargetBranchEnabled -Config $config) {
 elseif ((Test-QueueRepoBound -Config $config) -and @((Get-QueueAllowedTargetBranchList -Config $config).Branches).Count) {
     Write-Host ("Target branches: {0} (DefaultBranch), plus AllowedTargetBranches: {1}." -f $startBranch, (@((Get-QueueAllowedTargetBranchList -Config $config).Branches) -join ', '))
 }
-if ($Parallel -le 0) { $Parallel = [int](Get-QueueConfigValue -Config $config -Name 'Parallel' -Default 1) }
-$useSlots = $Parallel -gt 1 -or (Get-QueueRunBudgetPolicy -Config $config).Enabled
 if ($useSlots) {
     foreach ($modulePath in @(Get-QueueModulePaths -Profile 'watcher-slots')) { . $modulePath }
 }
@@ -214,7 +220,7 @@ if ($DryRun) {
         Write-Host ("Agent queue watching {0}: {1} parallel slots from {2} (agent: {3}, account: {4}). PAUSE / STOP_AFTER_CURRENT live in {5}" -f
             $Repository, $Parallel, $startBranch, $Agent, $Account, $runRoot)
         Invoke-QueueParallelHost -RepoRoot $repoRoot -Repository $Repository -Config $config -Parallel $Parallel -Agent $Agent -Account $Account `
-            -Model $Model -Thinking $Thinking -StartBranch $startBranch -PollSeconds $PollSeconds -Once:$Once -NoPublish:$NoPublish -DeadlineUtc $deadlineUtc
+            -Model $Model -Thinking $Thinking -StartBranch $startBranch -PollSeconds $PollSeconds -Once:$Once -NoPublish:$NoPublish -DeadlineUtc $deadlineUtc -Runtime $runtime
         return
     }
     Resolve-QueueStaleClaim -RepoRoot $repoRoot -Repository $Repository
@@ -228,12 +234,24 @@ if ($DryRun) {
     $nextBranchCleanup = [DateTime]::MinValue
     $wasIdle = $false
     $pinWaits = @{}
+    $wakePath = Get-QueueRuntimeOverridesPath -StateRoot $runRoot
+    $switchToSlots = $false
     while ($true) {
         if (Test-Path -LiteralPath $stopFile) { Remove-Item -LiteralPath $stopFile -Force; Write-Host 'Stop requested; exiting.'; break }
         if (Test-QueueScheduleDeadline $deadlineUtc) { Write-Host 'Scheduled drain deadline reached; exiting.'; break }
+        # Live settings (/set), between tasks: the agent and account pins and drain apply to the next
+        # claim; a parallel limit above 1 moves this watcher to worktree slots (below).
+        try {
+            foreach ($line in @(Update-QueueRuntimeSettings -Runtime $runtime -Config $config)) { Write-Host $line }
+            $Agent = [string]$runtime.Effective.agent
+            $Account = [string]$runtime.Effective.account
+            $config['Drain'] = [bool]$runtime.Effective.drain
+            if ([int]$runtime.Effective.parallel -gt 1) { $switchToSlots = $true; break }
+        }
+        catch { Write-Warning "Reading the live settings failed (the watcher keeps its current ones): $($_.Exception.Message)" }
         if (Test-Path -LiteralPath $pauseFile) {
             Write-Host 'Paused (delete .agent-run\PAUSE to resume).'
-            Wait-QueueScheduleTick -Seconds $PollSeconds -DeadlineUtc $deadlineUtc
+            Wait-QueueScheduleTick -Seconds $PollSeconds -DeadlineUtc $deadlineUtc -WakePath $wakePath
             if ($Once) { break }
             continue
         }
@@ -292,7 +310,18 @@ if ($DryRun) {
             $sleep = [Math]::Max($PollSeconds, 120)
         }
         if ($Once) { break }
-        Wait-QueueScheduleTick -Seconds $sleep -DeadlineUtc $deadlineUtc
+        Wait-QueueScheduleTick -Seconds $sleep -DeadlineUtc $deadlineUtc -WakePath $wakePath
+    }
+    if ($switchToSlots) {
+        # /set:parallel:<n> on the serial watcher: no task is active (the loop runs between tasks), so it
+        # continues as the parallel host, as a start with /parallel:<n> would, without a restart.
+        foreach ($modulePath in @(Get-QueueModulePaths -Profile 'watcher-slots')) { . $modulePath }
+        $Parallel = [int]$runtime.Effective.parallel
+        $runtime.Mode = 'parallel'
+        Save-QueueRuntimeSettings -Runtime $runtime
+        Write-Host ("Live settings: switching to {0} parallel worktree slots (agent: {1}, account: {2})." -f $Parallel, $Agent, $Account)
+        Invoke-QueueParallelHost -RepoRoot $repoRoot -Repository $Repository -Config $config -Parallel $Parallel -Agent $Agent -Account $Account `
+            -Model $Model -Thinking $Thinking -StartBranch $startBranch -PollSeconds $PollSeconds -Once:$Once -NoPublish:$NoPublish -DeadlineUtc $deadlineUtc -Runtime $runtime
     }
 }
 finally { Restore-QueueGitHubAuth }
@@ -308,6 +337,8 @@ finally {
         # Stop requests for this scheduled watcher must expire before another watcher can start.
         Remove-Item -LiteralPath @($stopFile, (Join-Path $runRoot 'STOP_NOW'), $schedulePath) -Force -ErrorAction SilentlyContinue
     }
+    # Live settings end with this watcher; a later one starts from its own launch values.
+    if ($null -ne $runtime) { try { Remove-QueueRuntimeSettings -Runtime $runtime } catch { } }
     if ($null -ne $lock) {
         $lock.Dispose()
         Remove-Item -LiteralPath $lockPath -Force -ErrorAction SilentlyContinue
