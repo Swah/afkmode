@@ -1,0 +1,749 @@
+"""Triage Board: a local HTML page built from a session's ``findings.json``.
+
+The triage agent writes structured findings; this module validates them and renders ``triage.html`` in the session
+folder, deterministically, so no agent spends tokens on markup. The page is static (no server, nothing to wait on):
+the owner sets Queue / Discuss / Drop per finding, picks options, adds notes, and copies a compact JSON handoff back
+into the agent's chat. Images are paths inside the session folder only, so the page never loads anything remote.
+
+``thumbnail`` makes the images a finding shows: a zoomed crop around the logged cursor (or a given point) for the
+board's thumbnail, and the full frame for its lightbox.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import re
+from pathlib import Path
+from urllib.parse import quote
+
+from . import sessions
+
+SCHEMA = 1
+FILE = "findings.json"
+PAGE = "triage.html"
+IMAGE_DIR = "triage"
+SECTIONS = ("discuss", "queue", "no_action")
+SIZES = ("low", "high", "complex")
+DECISIONS = ("queue", "discuss", "drop")
+DEFAULT_DECISION = {"discuss": "discuss", "queue": "queue", "no_action": "drop"}
+ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
+FINDING_KEYS = {"id", "section", "title", "kind", "size", "priority", "timestamp", "quote", "issue_image", "full_image",
+                "fix_preview_image", "proposed_fix", "cause", "options", "existing_issue", "depends_on"}
+OPTION_KEYS = {"id", "label", "description", "recommended"}
+MAX_TITLE_WORDS = 4
+
+
+class FindingsError(ValueError):
+    """findings.json is missing or does not follow the schema. ``problems`` lists every issue found."""
+
+    def __init__(self, problems: list[str]):
+        self.problems = problems
+        super().__init__("findings.json is not valid:\n- " + "\n- ".join(problems))
+
+
+# --- loading and validation --------------------------------------------------------------------------------
+
+def _text(value, where: str, problems: list[str], required: bool = False) -> str:
+    if value is None or value == "":
+        if required:
+            problems.append(f"{where}: required")
+        return ""
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        problems.append(f"{where}: must be text")
+        return ""
+    return str(value).strip()
+
+
+def _image(session: Path, value, where: str, problems: list[str], warnings: list[str]) -> dict | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        problems.append(f"{where}: must be a path relative to the session folder")
+        return None
+    path = value.replace("\\", "/")
+    if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", path) or path.startswith("/"):
+        problems.append(f"{where}: {value!r} must be a path relative to the session folder, not absolute or a URL")
+        return None
+    root = session.resolve()
+    target = (root / path).resolve()
+    try:
+        rel = target.relative_to(root).as_posix()
+    except ValueError:
+        problems.append(f"{where}: {value!r} is outside the session folder")
+        return None
+    exists = target.is_file()
+    if not exists:
+        warnings.append(f"{where}: {rel} does not exist; the board shows a placeholder")
+    return {"path": rel, "src": quote(rel), "exists": exists}
+
+
+def _timestamp(value, where: str, problems: list[str]) -> str:
+    from .frames import parse_time
+    if value is None or value == "":
+        return ""
+    try:
+        t = parse_time(value if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value))
+    except ValueError:
+        problems.append(f"{where}: {value!r} is not a time (seconds or mm:ss)")
+        return ""
+    t = int(t)
+    return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60:02d}:{t % 60:02d}"
+
+
+def _options(value, where: str, problems: list[str], warnings: list[str]) -> list[dict]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        problems.append(f"{where}: must be a list of {{id, label, description, recommended}}")
+        return []
+    out, seen = [], set()
+    for n, opt in enumerate(value):
+        w = f"{where}[{n}]"
+        if not isinstance(opt, dict):
+            problems.append(f"{w}: must be an object")
+            continue
+        extra = sorted(set(opt) - OPTION_KEYS)
+        if extra:
+            warnings.append(f"{w}: unknown field(s) ignored: {', '.join(extra)}")
+        oid = _text(opt.get("id"), f"{w}.id", problems, required=True)
+        if oid and not ID_RE.match(oid):
+            problems.append(f"{w}.id: {oid!r} must be short letters, digits, '.', '_' or '-'")
+        elif oid in seen:
+            problems.append(f"{w}.id: {oid!r} is used twice")
+        seen.add(oid)
+        out.append({"id": oid, "label": _text(opt.get("label"), f"{w}.label", problems, required=True),
+                    "description": _text(opt.get("description"), f"{w}.description", problems),
+                    "recommended": opt.get("recommended") is True})
+    if sum(o["recommended"] for o in out) > 1:
+        problems.append(f"{where}: at most one option can be recommended")
+    return out
+
+
+def _refs(value, where: str, problems: list[str]) -> list[str]:
+    if value is None or value == "":
+        return []
+    items = value if isinstance(value, list) else [value]
+    out = []
+    for item in items:
+        text = _text(item, where, problems)
+        if text:
+            out.append(f"#{text}" if text.isdigit() else text)
+    return out
+
+
+def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
+    """Read and validate ``findings.json``. Returns the normalised document and a list of warnings (things the
+    board can still show, such as a missing image file). Raises FindingsError listing every problem."""
+    path = path or session / FILE
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        raise FindingsError([f"{path} does not exist; write it first (see the triage skill's PROCEDURE.md)"]) from None
+    except json.JSONDecodeError as exc:
+        raise FindingsError([f"{path} is not valid JSON: {exc}"]) from None
+    if isinstance(raw, list):
+        raw = {"findings": raw}
+    if not isinstance(raw, dict) or not isinstance(raw.get("findings"), list):
+        raise FindingsError(['the file must be an object with a "findings" list'])
+    problems: list[str] = []
+    warnings: list[str] = []
+    schema = raw.get("schema", SCHEMA)
+    if schema != SCHEMA:
+        problems.append(f"schema: {schema!r} is not supported (expected {SCHEMA})")
+    findings, ids = [], set()
+    for n, f in enumerate(raw["findings"]):
+        if not isinstance(f, dict):
+            problems.append(f"findings[{n}]: must be an object")
+            continue
+        fid = _text(f.get("id"), f"findings[{n}].id", problems, required=True)
+        w = f"finding {fid or n}"
+        if fid and not ID_RE.match(fid):
+            problems.append(f"{w}: id must be short letters, digits, '.', '_' or '-'")
+        elif fid in ids:
+            problems.append(f"{w}: id is used twice")
+        ids.add(fid)
+        extra = sorted(set(f) - FINDING_KEYS)
+        if extra:
+            warnings.append(f"{w}: unknown field(s) ignored: {', '.join(extra)}")
+        section = f.get("section")
+        if section not in SECTIONS:
+            problems.append(f"{w}.section: must be one of {', '.join(SECTIONS)}")
+            section = "discuss"
+        title = _text(f.get("title"), f"{w}.title", problems, required=True)
+        if len(title.split()) > MAX_TITLE_WORDS:
+            warnings.append(f"{w}.title: {title!r} has more than {MAX_TITLE_WORDS} words; shorten it")
+        actionable = section != "no_action"
+        size = _text(f.get("size"), f"{w}.size", problems, required=actionable)
+        if size and size not in SIZES:
+            problems.append(f"{w}.size: must be one of {', '.join(SIZES)}")
+        findings.append({
+            "id": fid, "section": section, "title": title,
+            "kind": _text(f.get("kind"), f"{w}.kind", problems, required=True),
+            "size": size,
+            "priority": _text(f.get("priority"), f"{w}.priority", problems),
+            "timestamp": _timestamp(f.get("timestamp"), f"{w}.timestamp", problems),
+            "quote": _text(f.get("quote"), f"{w}.quote", problems),
+            "issue_image": _image(session, f.get("issue_image"), f"{w}.issue_image", problems, warnings),
+            "full_image": _image(session, f.get("full_image"), f"{w}.full_image", problems, warnings),
+            "fix_preview_image": _image(session, f.get("fix_preview_image"), f"{w}.fix_preview_image", problems,
+                                        warnings),
+            "proposed_fix": _text(f.get("proposed_fix"), f"{w}.proposed_fix", problems, required=actionable),
+            "cause": _text(f.get("cause"), f"{w}.cause", problems),
+            "options": _options(f.get("options"), f"{w}.options", problems, warnings),
+            "existing_issue": (_refs(f.get("existing_issue"), f"{w}.existing_issue", problems) or [""])[0],
+            "depends_on": _refs(f.get("depends_on"), f"{w}.depends_on", problems),
+        })
+    session_id = _text(raw.get("session_id"), "session_id", problems)
+    if not findings and not problems:
+        problems.append("findings: the list is empty")
+    if problems:
+        raise FindingsError(problems + [f"(warning) {w}" for w in warnings])
+    meta = sessions.read_json(session / "session.json", {}) or {}
+    project = meta.get("project") or {}
+    doc = {"session_id": session_id or meta.get("session_id") or session.name,
+           "project": project.get("name") or "", "branch": project.get("branch") or "",
+           "commit": (project.get("commit") or "")[:10],
+           "duration_s": (meta.get("recording") or {}).get("duration_s"), "findings": findings}
+    return doc, warnings
+
+
+# --- rendering ---------------------------------------------------------------------------------------------
+
+def _e(text) -> str:
+    return html.escape(str(text), quote=True)
+
+
+def _before(f: dict) -> dict | None:
+    return f["full_image"] or f["issue_image"]
+
+
+def _thumb(f: dict, which: str, small: bool = False) -> str:
+    img = f["issue_image"] if which == "before" else f["fix_preview_image"]
+    label = "Issue" if which == "before" else "Fix preview"
+    cls = "thumb small" if small else "thumb"
+    if not img or not img["exists"]:
+        reason = "No image" if not img else "Image missing"
+        if which == "before" and _before(f) and _before(f)["exists"]:
+            img = _before(f)                                    # only the full frame exists: show it
+        else:
+            return f'<div class="{cls} empty" title="{_e(img["path"]) if img else ""}"><span>{reason}</span></div>'
+    view = "before" if which == "before" else "after"
+    caption = "" if small else f'<span class="cap">{label}</span>'
+    return (f'<button type="button" class="{cls}" data-lightbox="{view}" aria-label="{label}: open full size">'
+            f'<img src="{img["src"]}" alt="{label}: {_e(f["title"])}" loading="lazy">{caption}</button>')
+
+
+def _tags(f: dict) -> str:
+    parts = [f["kind"], f["size"], (f"P{f['priority']}" if f["priority"].isdigit() else f["priority"])]
+    return "".join(f'<span class="tag">{_e(p)}</span>' for p in parts if p)
+
+
+def _quote(f: dict) -> str:
+    if not f["quote"] and not f["timestamp"]:
+        return ""
+    when = f' <time>[{_e(f["timestamp"])}]</time>' if f["timestamp"] else ""
+    said = f"&ldquo;{_e(f['quote'])}&rdquo;" if f["quote"] else ""
+    return f'<blockquote class="quote">{said}{when}</blockquote>'
+
+
+def _options_html(f: dict) -> str:
+    if not f["options"]:
+        return ""
+    cards = []
+    for o in f["options"]:
+        rec = '<span class="rec">Recommended</span>' if o["recommended"] else ""
+        desc = f'<span class="odesc">{_e(o["description"])}</span>' if o["description"] else ""
+        cards.append(f'<button type="button" class="option" data-option="{_e(o["id"])}" aria-pressed="false">'
+                     f'<span class="ohead"><span class="oid">{_e(o["id"])}</span>'
+                     f'<span class="olabel">{_e(o["label"])}</span>{rec}</span>{desc}</button>')
+    return f'<div class="options" role="group" aria-label="Options">{"".join(cards)}</div>'
+
+
+def _facts(f: dict) -> str:
+    rows = []
+    if f["cause"]:
+        rows.append(f'<p class="fact"><b>Cause</b> {_e(f["cause"])}</p>')
+    if f["existing_issue"]:
+        rows.append(f'<p class="fact"><b>Existing</b> {_e(f["existing_issue"])}</p>')
+    if f["depends_on"]:
+        rows.append(f'<p class="fact"><b>Depends on</b> {_e(", ".join(f["depends_on"]))}</p>')
+    return "".join(rows)
+
+
+def _decide(f: dict) -> str:
+    buttons = "".join(f'<button type="button" class="seg {d}" data-decide="{d}" aria-pressed="false">'
+                      f'{d.capitalize()}</button>' for d in DECISIONS)
+    return f'<div class="decide" role="group" aria-label="Decision for {_e(f["id"])}">{buttons}</div>'
+
+
+def _note(f: dict, always: bool) -> str:
+    hidden = "" if always else " hidden"
+    return (f'<div class="note-wrap"{hidden}><textarea class="note" rows="2" maxlength="2000" '
+            f'aria-label="Note for {_e(f["id"])}" placeholder="Note for the agent (optional)"></textarea></div>')
+
+
+def _card(f: dict) -> str:
+    thumbs = _thumb(f, "before") + (_thumb(f, "after") if f["fix_preview_image"] else "")
+    fix = f'<p class="fix"><b>Proposed</b> {_e(f["proposed_fix"])}</p>' if f["proposed_fix"] else ""
+    return (f'<article class="item card" id="f-{_e(f["id"])}" data-id="{_e(f["id"])}" '
+            f'data-default="{DEFAULT_DECISION[f["section"]]}" data-note-always="1">'
+            f'<div class="thumbs">{thumbs}</div><div class="body">'
+            f'<header class="head"><span class="fid">{_e(f["id"])}</span><h3>{_e(f["title"])}</h3>'
+            f'<span class="tags">{_tags(f)}</span></header>'
+            f'{_quote(f)}{fix}{_options_html(f)}{_facts(f)}'
+            f'<div class="controls">{_decide(f)}</div>{_note(f, True)}</div></article>')
+
+
+def _row(f: dict) -> str:
+    badge = ('<button type="button" class="badge" data-lightbox="after">Fix preview</button>'
+             if f["fix_preview_image"] and f["fix_preview_image"]["exists"] else "")
+    full = _before(f)
+    big = (f'<button type="button" class="full" data-lightbox="before"><img src="{full["src"]}" '
+           f'alt="Screenshot: {_e(f["title"])}" loading="lazy"></button>' if full and full["exists"] else "")
+    detail = (f'<div class="detail" hidden><div class="detail-text">{_quote(f)}{_options_html(f)}{_facts(f)}'
+              f'</div>{big}</div>')
+    line = _e(f["proposed_fix"]) or "&nbsp;"
+    return (f'<article class="item row" id="f-{_e(f["id"])}" data-id="{_e(f["id"])}" '
+            f'data-default="{DEFAULT_DECISION[f["section"]]}">'
+            f'<div class="row-main">{_thumb(f, "before", small=True)}'
+            f'<button type="button" class="expand" aria-expanded="false">'
+            f'<span class="row-title"><span class="fid">{_e(f["id"])}</span><span class="title">{_e(f["title"])}</span>'
+            f'</span><span class="line">{line}</span></button>'
+            f'<span class="tags">{badge}{_tags(f)}</span>'
+            f'<div class="controls">{_decide(f)}<button type="button" class="note-btn" '
+            f'aria-label="Add a note" title="Add a note">Note</button></div></div>'
+            f'{detail}{_note(f, False)}</article>')
+
+
+def _script_json(data) -> str:
+    return (json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+            .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
+
+
+def render(doc: dict) -> str:
+    findings = doc["findings"]
+    by = {s: [f for f in findings if f["section"] == s] for s in SECTIONS}
+    data = {
+        "session": doc["session_id"],
+        "key": hashlib.sha256(json.dumps(findings, sort_keys=True).encode()).hexdigest()[:16],
+        "findings": [{
+            "id": f["id"], "title": f["title"], "def": DEFAULT_DECISION[f["section"]],
+            "options": [o["id"] for o in f["options"]],
+            "rec": next((o["id"] for o in f["options"] if o["recommended"]), None),
+            "before": _before(f)["src"] if _before(f) and _before(f)["exists"] else None,
+            "after": f["fix_preview_image"]["src"] if f["fix_preview_image"] and f["fix_preview_image"]["exists"]
+            else None,
+        } for f in findings],
+    }
+    head = [doc["project"], doc["session_id"]]
+    if doc["branch"] or doc["commit"]:
+        head.append(" ".join(x for x in (doc["branch"], doc["commit"] and f"@ {doc['commit']}") if x))
+    if doc["duration_s"]:
+        m, s = divmod(int(doc["duration_s"]), 60)
+        head.append(f"{m}:{s:02d} recorded")
+    sub = " &middot; ".join(_e(h) for h in head if h)
+
+    def section(key: str, title: str, hint: str, body: str, extra: str = "") -> str:
+        if not by[key]:
+            return ""
+        return (f'<section class="sec sec-{key}"><header class="sec-head"><h2>{title} '
+                f'<span class="count">{len(by[key])}</span></h2><p class="hint">{hint}</p>{extra}</header>'
+                f'{body}</section>')
+
+    parts = [
+        section("discuss", "Needs discussion", "Design decisions and uncertain fixes. Discuss stays in chat; pick "
+                "an option or set Queue to file it as is.", "".join(_card(f) for f in by["discuss"])),
+        section("queue", "Ready to queue", "Filed as proposed unless you change them. Click a row for details.",
+                '<div class="rows">' + "".join(_row(f) for f in by["queue"]) + "</div>",
+                '<button type="button" class="link" data-all="queue">Reset all to Queue</button>'),
+    ]
+    if by["no_action"]:
+        parts.append(f'<details class="sec sec-no_action"><summary><h2>Duplicates / no action '
+                     f'<span class="count">{len(by["no_action"])}</span></h2><span class="hint">Dropped unless you '
+                     f'change them.</span></summary><div class="rows">'
+                     f'{"".join(_row(f) for f in by["no_action"])}</div></details>')
+    return (TEMPLATE.replace("{{TITLE}}", _e(f"Triage · {doc['project'] or doc['session_id']}"))
+            .replace("{{SUB}}", sub).replace("{{SECTIONS}}", "".join(parts))
+            .replace("{{STYLE}}", STYLE).replace("{{SCRIPT}}", SCRIPT).replace("{{DATA}}", _script_json(data)))
+
+
+def build(session: Path, open_browser: bool = True) -> dict:
+    """Validate findings.json, write triage.html next to it and open it in the default browser."""
+    doc, warnings = load(session)
+    page = session / PAGE
+    page.write_text(render(doc), encoding="utf-8", newline="\n")
+    opened = False
+    if open_browser:
+        import webbrowser
+        opened = webbrowser.open(page.resolve().as_uri())
+    counts = {s: sum(f["section"] == s for f in doc["findings"]) for s in SECTIONS}
+    return {"page": str(page), "opened": opened, "findings": len(doc["findings"]), "sections": counts,
+            "warnings": warnings}
+
+
+# --- thumbnails --------------------------------------------------------------------------------------------
+
+def _point(text: str) -> tuple[float, float]:
+    m = re.match(r"^\s*(-?\d+(?:\.\d+)?)\s*[:,x]\s*(-?\d+(?:\.\d+)?)\s*$", text)
+    if not m:
+        raise ValueError(f"Not a point: {text!r} (use X:Y in image pixels)")
+    return float(m.group(1)), float(m.group(2))
+
+
+def thumbnail(session: Path, fid: str, t: float | None = None, image: str | None = None, center: str | None = None,
+              crop: str | None = None, zoom: float = 3.0, width: int = 480) -> dict:
+    """Make ``triage/<id>_issue.jpg`` (a zoomed crop centred on the cursor or ``center``) and, from a time,
+    ``triage/<id>_full.jpg`` (the whole frame, cursor ringed when the session logged it). Returns paths relative to
+    the session, ready to paste into findings.json as ``issue_image`` and ``full_image``."""
+    from PIL import Image
+
+    if not ID_RE.match(fid):
+        raise ValueError(f"{fid!r}: use the finding id (letters, digits, '.', '_' or '-')")
+    if (t is None) == (image is None):
+        raise ValueError("Give a time (-t) or an existing image (--image), not both.")
+    if zoom < 1:
+        raise ValueError("--zoom must be at least 1")
+    out_dir = session / IMAGE_DIR
+    out_dir.mkdir(exist_ok=True)
+    result: dict = {"id": fid}
+    focus = _point(center) if center else None
+    if t is not None:
+        from . import frames
+        try:
+            item = frames.extract(session, [t], fmt="jpg", crop=crop, mark_cursor=True, subdir=IMAGE_DIR)[0]
+        except FileNotFoundError as exc:          # no mouse.csv (mouse.NoMouseLog) or no recording
+            if not sessions.recording_file(session):
+                raise
+            item = frames.extract(session, [t], fmt="jpg", crop=crop, subdir=IMAGE_DIR)[0]
+            result["cursor_note"] = str(exc)
+        source = Path(item["path"])
+        result["actual"] = item["actual"]
+        cur = item.get("cursor") or {}
+        if focus is None and cur.get("x") is not None and cur.get("in_frame", True):
+            focus = (float(cur["x"]), float(cur["y"]))
+            result["focus_from"] = "cursor"
+        with Image.open(source) as im:
+            full = im.convert("RGB")
+        full_path = out_dir / f"{fid}_full.jpg"
+        full.save(full_path, quality=88)
+        result["full_image"] = full_path.relative_to(session).as_posix()
+    else:
+        source = Path(image)
+        if not source.is_absolute():
+            source = session / source
+        with Image.open(source) as im:
+            full = im.convert("RGB")
+        try:
+            result["full_image"] = source.resolve().relative_to(session.resolve()).as_posix()
+        except ValueError:                        # outside the session: keep a copy so the board can show it
+            full_path = out_dir / f"{fid}_full.jpg"
+            full.save(full_path, quality=88)
+            result["full_image"] = full_path.relative_to(session).as_posix()
+    if focus is None:
+        result["note"] = "no cursor or --center: the thumbnail is the whole frame, scaled down"
+        box = (0, 0, full.width, full.height)
+    else:
+        result.setdefault("focus_from", "center")
+        result["focus"] = [round(focus[0]), round(focus[1])]
+        bw, bh = max(1, round(full.width / zoom)), max(1, round(full.height / zoom))
+        x0 = min(max(0, round(focus[0] - bw / 2)), full.width - bw)
+        y0 = min(max(0, round(focus[1] - bh / 2)), full.height - bh)
+        box = (x0, y0, x0 + bw, y0 + bh)
+    thumb = full.crop(box)
+    if thumb.width > width:
+        thumb = thumb.resize((width, max(1, round(thumb.height * width / thumb.width))), Image.LANCZOS)
+    issue_path = out_dir / f"{fid}_issue.jpg"
+    thumb.save(issue_path, quality=88)
+    result["issue_image"] = issue_path.relative_to(session).as_posix()
+    result["box"] = list(box)
+    return result
+
+
+# --- page template -----------------------------------------------------------------------------------------
+
+TEMPLATE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>{{TITLE}}</title>
+<style>{{STYLE}}</style>
+</head>
+<body>
+<header class="top"><h1>Triage Board</h1><p class="sub">{{SUB}}</p></header>
+<main>{{SECTIONS}}</main>
+<footer class="bar">
+  <div class="counts" aria-live="polite"><b data-count="queue">0</b> Queue &middot; <b data-count="discuss">0</b> Discuss &middot; <b data-count="drop">0</b> Drop</div>
+  <span class="status" role="status"></span>
+  <button type="button" class="link" data-reset>Reset</button>
+  <button type="button" class="submit" data-copy>Copy triage decisions</button>
+  <textarea class="payload" readonly hidden aria-label="Triage decisions to paste into the agent chat"></textarea>
+</footer>
+<dialog id="lightbox" aria-label="Image viewer">
+  <div class="lb-head">
+    <strong class="lb-title"></strong>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="before">Screenshot (Before)</button>
+      <button type="button" role="tab" data-tab="after">Fix Preview (After)</button>
+      <button type="button" role="tab" data-tab="side">Side-by-Side</button>
+    </div>
+    <button type="button" class="lb-close" aria-label="Close">&times;</button>
+  </div>
+  <div class="lb-body">
+    <figure class="pane" data-pane="before"><img alt="Screenshot (before)"><figcaption>Screenshot (Before)</figcaption></figure>
+    <figure class="pane" data-pane="after"><img alt="Fix preview (after)"><figcaption>Fix Preview (After)</figcaption></figure>
+  </div>
+</dialog>
+<script id="triage-data" type="application/json">{{DATA}}</script>
+<script>{{SCRIPT}}</script>
+</body>
+</html>
+"""
+
+STYLE = """
+:root{--bg:#f5f6f8;--panel:#fff;--ink:#1d2129;--muted:#5d6675;--line:#dde1e7;--accent:#2f6fde;
+--q:#1f8a4c;--d:#c77700;--x:#8a8f98;--shadow:0 1px 2px rgba(0,0,0,.06),0 2px 8px rgba(0,0,0,.05);color-scheme:light dark}
+@media (prefers-color-scheme:dark){:root{--bg:#15171b;--panel:#1e2127;--ink:#e7e9ee;--muted:#9aa3b2;--line:#323844;
+--accent:#6b9cff;--q:#3fbf74;--d:#f0a030;--x:#8a8f98;--shadow:none}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:84px}
+.top{padding:18px 24px 6px;max-width:1180px;margin:0 auto}
+h1{margin:0;font-size:20px}.sub{margin:2px 0 0;color:var(--muted)}
+main{max-width:1180px;margin:0 auto;padding:0 24px}
+.sec{margin:18px 0}.sec-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+h2{margin:0;font-size:16px}.count{display:inline-block;min-width:22px;padding:0 6px;border-radius:10px;background:var(--line);
+font-size:12px;text-align:center;color:var(--ink)}.hint{margin:0;color:var(--muted);font-size:13px}
+.item{background:var(--panel);border:1px solid var(--line);border-radius:10px;box-shadow:var(--shadow);border-left:4px solid var(--line)}
+.item[data-decision=queue]{border-left-color:var(--q)}.item[data-decision=discuss]{border-left-color:var(--d)}
+.item[data-decision=drop]{border-left-color:var(--x)}.item[data-decision=drop] .title,.item[data-decision=drop] h3{text-decoration:line-through;color:var(--muted)}
+.card{display:flex;gap:16px;padding:14px;margin-bottom:12px}
+.thumbs{display:flex;gap:8px;flex:none;align-items:flex-start}
+.thumb{position:relative;display:block;width:200px;height:132px;padding:0;border:1px solid var(--line);border-radius:8px;
+overflow:hidden;background:#000;cursor:zoom-in}
+.thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.thumb .cap{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.7);color:#fff;font-size:11px;padding:1px 6px;border-radius:4px}
+.thumb.small{width:104px;height:66px;border-radius:6px}
+.thumb.empty{display:flex;align-items:center;justify-content:center;background:repeating-linear-gradient(45deg,var(--bg),var(--bg) 6px,var(--panel) 6px,var(--panel) 12px);
+color:var(--muted);font-size:12px;cursor:default}
+.body{flex:1;min-width:0}
+.head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.head h3{margin:0;font-size:16px}
+.fid{font:600 11px ui-monospace,Consolas,monospace;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px}
+.tags{display:flex;gap:4px;flex-wrap:wrap;align-items:center}.head .tags{margin-left:auto}
+.tag{font-size:11px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:0 5px}
+.badge{font-size:11px;color:var(--accent);background:transparent;border:1px solid var(--accent);border-radius:4px;padding:0 5px;cursor:zoom-in}
+.quote{margin:8px 0;padding:2px 0 2px 10px;border-left:3px solid var(--line);color:var(--muted);font-style:italic}
+.quote time{font-style:normal;font-family:ui-monospace,Consolas,monospace;font-size:12px}
+.fix{margin:6px 0}.fix b,.fact b{display:inline-block;min-width:74px;color:var(--muted);font-weight:600;font-size:12px}
+.fact{margin:4px 0;font-size:13px}
+.options{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin:10px 0}
+.option{text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit}
+.option:hover{border-color:var(--accent)}
+.option[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--panel)}
+.ohead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.oid{font:600 12px ui-monospace,Consolas,monospace;color:var(--accent)}
+.olabel{font-weight:600}.odesc{display:block;margin-top:2px;color:var(--muted);font-size:13px}
+.rec{font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--q);border:1px solid var(--q);border-radius:3px;padding:0 4px}
+.controls{display:flex;gap:8px;align-items:center;margin-top:8px}
+.decide{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden;flex:none}
+.seg{border:0;border-right:1px solid var(--line);background:var(--panel);color:var(--ink);padding:5px 12px;font:inherit;font-size:13px;cursor:pointer}
+.seg:last-child{border-right:0}.seg:hover{background:var(--bg)}
+.seg.queue[aria-pressed=true]{background:var(--q);color:#fff}.seg.discuss[aria-pressed=true]{background:var(--d);color:#fff}
+.seg.drop[aria-pressed=true]{background:var(--x);color:#fff}
+.note-wrap{margin-top:8px}.note{width:100%;min-height:38px;resize:vertical;border:1px solid var(--line);border-radius:7px;
+background:var(--bg);color:var(--ink);padding:6px 8px;font:inherit;font-size:13px}
+.rows{display:flex;flex-direction:column;gap:6px}
+.row{padding:6px 10px 6px 6px}
+.row-main{display:flex;align-items:center;gap:12px}
+.row .controls{margin-top:0;margin-left:auto}
+.expand{flex:1;min-width:0;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:2px 0;cursor:pointer}
+.row-title{display:flex;gap:8px;align-items:center}.row-title .title{font-weight:600}
+.line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:13px}
+.expand[aria-expanded=true] .line{white-space:normal}
+.row .tags{flex:none;max-width:260px;justify-content:flex-end}
+.note-btn{border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:6px;padding:4px 8px;font:inherit;font-size:12px;cursor:pointer}
+.detail{display:flex;gap:16px;padding:8px 4px 4px 116px}.detail-text{flex:1;min-width:0}
+.full{flex:none;padding:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#000;cursor:zoom-in;max-width:46%}
+.full img{display:block;max-width:100%;max-height:300px}
+.row .note-wrap{padding-left:116px}
+details.sec>summary{display:flex;align-items:baseline;gap:12px;cursor:pointer;list-style:none;padding:8px 0}
+details.sec>summary::before{content:"\\25B8";color:var(--muted)}details.sec[open]>summary::before{content:"\\25BE"}
+.link{background:none;border:0;color:var(--accent);cursor:pointer;font:inherit;font-size:13px;padding:0}
+.bar{position:fixed;left:0;right:0;bottom:0;display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px 24px;
+background:var(--panel);border-top:1px solid var(--line);box-shadow:0 -2px 10px rgba(0,0,0,.08)}
+.counts{font-size:15px}.counts b{font-size:17px}.status{color:var(--q);font-size:13px;margin-left:auto}
+.submit{background:var(--accent);color:#fff;border:0;border-radius:8px;padding:9px 18px;font:600 14px system-ui,sans-serif;cursor:pointer}
+.payload{flex-basis:100%;height:56px;font:12px ui-monospace,Consolas,monospace;border:1px solid var(--line);border-radius:6px;
+background:var(--bg);color:var(--ink);padding:6px}
+dialog{border:0;border-radius:12px;padding:0;width:min(96vw,1500px);max-height:94vh;background:var(--panel);color:var(--ink)}
+dialog::backdrop{background:rgba(0,0,0,.72)}
+.lb-head{display:flex;align-items:center;gap:16px;padding:10px 14px;border-bottom:1px solid var(--line)}
+.lb-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tabs{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.tabs button{border:0;border-right:1px solid var(--line);background:var(--panel);color:var(--ink);padding:5px 12px;font:inherit;cursor:pointer}
+.tabs button:last-child{border-right:0}.tabs button[aria-selected=true]{background:var(--accent);color:#fff}
+.tabs button[hidden]{display:none}
+.lb-close{border:0;background:none;color:var(--ink);font-size:26px;line-height:1;cursor:pointer}
+.lb-body{display:flex;gap:12px;padding:12px;justify-content:center;align-items:flex-start;overflow:auto;max-height:calc(94vh - 56px)}
+.pane{margin:0;flex:1;display:flex;flex-direction:column;align-items:center;min-width:0}
+.pane img{max-width:100%;max-height:calc(94vh - 110px);object-fit:contain;border-radius:6px;background:#000}
+.pane figcaption{margin-top:6px;color:var(--muted);font-size:12px}
+.lb-body:not(.side) figcaption{display:none}
+@media (max-width:760px){.card{flex-direction:column}.row-main{flex-wrap:wrap}.detail,.row .note-wrap{padding-left:0}.detail{flex-direction:column}.full{max-width:100%}}
+"""
+
+SCRIPT = r"""
+(() => {
+  'use strict';
+  const DECISIONS = ['queue', 'discuss', 'drop'];
+  const data = JSON.parse(document.getElementById('triage-data').textContent);
+  const byId = new Map(data.findings.map(f => [f.id, f]));
+  const storeKey = 'afkmode-triage:' + data.session + ':' + data.key;
+  const state = {};
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(storeKey) || '{}') || {}; } catch (e) { saved = {}; }
+  const fresh = f => ({d: f.def, o: f.rec || null, n: ''});
+  for (const f of data.findings) {
+    const s = saved[f.id] || {};
+    const base = fresh(f);
+    state[f.id] = {
+      d: DECISIONS.includes(s.d) ? s.d : base.d,
+      o: f.options.includes(s.o) ? s.o : base.o,
+      n: typeof s.n === 'string' ? s.n : base.n,
+    };
+  }
+  const items = new Map([...document.querySelectorAll('.item')].map(el => [el.dataset.id, el]));
+  const save = () => { try { localStorage.setItem(storeKey, JSON.stringify(state)); } catch (e) { /* private mode */ } };
+
+  function render(id) {
+    const el = items.get(id), s = state[id];
+    if (!el) return;
+    el.dataset.decision = s.d;
+    el.querySelectorAll('[data-decide]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.decide === s.d)));
+    el.querySelectorAll('[data-option]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.option === s.o)));
+    const note = el.querySelector('.note');
+    if (note && note.value !== s.n) note.value = s.n;
+    const wrap = el.querySelector('.note-wrap');
+    if (wrap && el.dataset.noteAlways !== '1') {
+      wrap.hidden = !(s.d !== el.dataset.default || s.n || el.dataset.noteOpen === '1');
+    }
+  }
+
+  function counts() {
+    const c = {queue: 0, discuss: 0, drop: 0};
+    for (const id in state) c[state[id].d]++;
+    document.querySelectorAll('[data-count]').forEach(b => { b.textContent = c[b.dataset.count]; });
+  }
+
+  function payload() {
+    const out = {triage: data.session, queue: [], discuss: [], drop: []};
+    const option = {}, note = {};
+    for (const f of data.findings) {
+      const s = state[f.id];
+      out[s.d].push(f.id);
+      if (s.d !== 'drop' && s.o) option[f.id] = s.o;
+      const n = s.n.trim();
+      if (n) note[f.id] = n;
+    }
+    if (Object.keys(option).length) out.option = option;
+    if (Object.keys(note).length) out.note = note;
+    return JSON.stringify(out);
+  }
+
+  const status = document.querySelector('.status');
+  const out = document.querySelector('.payload');
+  function flash(text) { status.textContent = text; }
+
+  async function copy() {
+    const text = payload();
+    out.hidden = false;
+    out.value = text;
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+      out.focus(); out.select();
+      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+    }
+    flash(ok ? 'Copied. Paste it into the agent chat.' : 'Select the text below and copy it into the agent chat.');
+    out.dispatchEvent(new CustomEvent('triage-copied', {detail: text, bubbles: true}));
+  }
+
+  // Lightbox
+  const lb = document.getElementById('lightbox');
+  const lbBody = lb.querySelector('.lb-body');
+  function show(view) {
+    lbBody.classList.toggle('side', view === 'side');
+    lb.querySelectorAll('.pane').forEach(p => { p.hidden = !(view === 'side' || p.dataset.pane === view); });
+    lb.querySelectorAll('[data-tab]').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === view)));
+  }
+  function openLightbox(id, view) {
+    const f = byId.get(id);
+    if (!f) return;
+    const imgs = {before: f.before, after: f.after};
+    if (!imgs[view]) view = imgs.before ? 'before' : 'after';
+    if (!imgs[view]) return;
+    lb.querySelector('.lb-title').textContent = id + ' \u00b7 ' + f.title;
+    lb.querySelectorAll('.pane').forEach(p => {
+      const src = imgs[p.dataset.pane];
+      const img = p.querySelector('img');
+      if (src) img.src = src; else img.removeAttribute('src');
+    });
+    lb.querySelector('[data-tab=before]').hidden = !f.before;
+    lb.querySelector('[data-tab=after]').hidden = !f.after;
+    lb.querySelector('[data-tab=side]').hidden = !(f.before && f.after);
+    show(view);
+    if (typeof lb.showModal === 'function') lb.showModal(); else lb.setAttribute('open', '');
+  }
+  lb.addEventListener('click', ev => {
+    const tab = ev.target.closest('[data-tab]');
+    if (tab) { show(tab.dataset.tab); return; }
+    if (ev.target === lb || ev.target.closest('.lb-close')) lb.close();
+  });
+
+  document.addEventListener('click', ev => {
+    const t = ev.target.closest('button');
+    if (!t || lb.contains(t)) return;
+    const el = t.closest('.item');
+    const id = el && el.dataset.id;
+    if (t.dataset.decide && id) {
+      state[id].d = t.dataset.decide;
+      render(id); counts(); save();
+    } else if (t.dataset.option && id) {
+      state[id].o = t.dataset.option;      // an option never changes the Queue / Discuss / Drop decision
+      render(id); save();
+    } else if (t.dataset.lightbox && id) {
+      openLightbox(id, t.dataset.lightbox);
+    } else if (t.classList.contains('expand') && el) {
+      const open = t.getAttribute('aria-expanded') !== 'true';
+      t.setAttribute('aria-expanded', String(open));
+      el.querySelector('.detail').hidden = !open;
+    } else if (t.classList.contains('note-btn') && el) {
+      el.dataset.noteOpen = '1';
+      render(id);
+      el.querySelector('.note').focus();
+    } else if (t.dataset.all) {
+      for (const f of data.findings) if (f.def === 'queue') state[f.id].d = 'queue';
+      data.findings.forEach(f => render(f.id)); counts(); save();
+    } else if ('reset' in t.dataset) {
+      if (!confirm('Reset every decision, option and note to the proposed defaults?')) return;
+      for (const f of data.findings) state[f.id] = fresh(f);
+      items.forEach(el2 => { delete el2.dataset.noteOpen; });
+      data.findings.forEach(f => render(f.id)); counts(); save();
+      out.hidden = true; flash('');
+    } else if ('copy' in t.dataset) {
+      copy();
+    }
+  });
+
+  document.addEventListener('input', ev => {
+    if (!ev.target.classList.contains('note')) return;
+    const id = ev.target.closest('.item').dataset.id;
+    state[id].n = ev.target.value;
+    save();
+  });
+
+  data.findings.forEach(f => render(f.id));
+  counts();
+  window.triageBoard = {payload, state};
+})();
+"""
