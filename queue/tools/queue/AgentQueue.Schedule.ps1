@@ -46,10 +46,20 @@ function Test-QueueScheduleDeadline {
 }
 
 function Wait-QueueScheduleTick {
-    param([int]$Seconds, [datetime]$DeadlineUtc)
-    if ($DeadlineUtc -eq [datetime]::MinValue) { Start-Sleep -Seconds $Seconds; return }
-    $remaining = ($DeadlineUtc - [datetime]::UtcNow).TotalMilliseconds
-    if ($remaining -gt 0) { Start-Sleep -Milliseconds ([int][Math]::Ceiling([Math]::Min($Seconds * 1000, $remaining))) }
+    <# Sleeps Seconds, never past DeadlineUtc. With -WakePath it returns early when that file appears,
+       changes or goes (a live /set request), so the watcher acts on it within a second or two. #>
+    param([int]$Seconds, [datetime]$DeadlineUtc, [string]$WakePath = '')
+    $ms = [double]$Seconds * 1000
+    if ($DeadlineUtc -ne [datetime]::MinValue) { $ms = [Math]::Min($ms, ($DeadlineUtc - [datetime]::UtcNow).TotalMilliseconds) }
+    if ($ms -le 0) { return }
+    if (-not $WakePath) { Start-Sleep -Milliseconds ([int][Math]::Ceiling($ms)); return }
+    $stamp = { if (Test-Path -LiteralPath $WakePath) { [IO.File]::GetLastWriteTimeUtc($WakePath).Ticks } else { 0 } }
+    $before = & $stamp
+    $end = [datetime]::UtcNow.AddMilliseconds($ms)
+    while ([datetime]::UtcNow -lt $end) {
+        Start-Sleep -Milliseconds ([int][Math]::Max(1, [Math]::Min(1000, ($end - [datetime]::UtcNow).TotalMilliseconds)))
+        if ((& $stamp) -ne $before) { return }
+    }
 }
 
 function Get-QueueScheduleStatus {

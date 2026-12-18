@@ -225,10 +225,11 @@ $currentPath = Join-Path $copies 'current'
 $good = Read-Sha $goodPath
 $allowStale = $AllowStaleSettings.IsPresent -or @($QueueArguments | Where-Object { $_ -ieq '/allow-stale-settings' }).Count -gt 0
 $QueueArguments = @($QueueArguments | Where-Object { $_ -ine '/allow-stale-settings' })   # the engine's own launcher does not know it
-$action = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|help|tool)\b|^[/-]\?$' }).Count -gt 0
+$action = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|help|tool|set)\b|^[/-]\?$' }).Count -gt 0
 $scheduled = @($QueueArguments | Where-Object { $_ -match '^/(at:|until:|for:|keep-awake$)' }).Count -gt 0
 # A command about the running watcher (or its slots): it keeps talking to the engine that watcher runs.
-$watcherCommand = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(stop|pause|resume|status)\b' }).Count -gt 0
+# /set:<key>:<value> (live settings) is one: it changes that watcher, never starts one.
+$watcherCommand = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(stop|pause|resume|status|set)\b' }).Count -gt 0
 # /tool:<Name> [arguments]: runs one script of the engine's tools\queue folder for this project, so a project
 # reaches every engine command through START_AGENT_QUEUE.cmd without a forwarding script of its own.
 $toolName = ''
