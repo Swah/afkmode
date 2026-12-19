@@ -54,7 +54,7 @@ if ($ScheduleFromLauncher) {
     }
     $KeepAwake = $env:AFK_QUEUE_SCHEDULE_AWAKE -eq '1'
 }
-foreach ($name in 'AT', 'UNTIL', 'FOR', 'AWAKE') { [Environment]::SetEnvironmentVariable("AFK_QUEUE_SCHEDULE_$name", $null) }
+foreach ($name in 'AT', 'UNTIL', 'FOR', 'AWAKE') { Remove-Item -LiteralPath "Env:\AFK_QUEUE_SCHEDULE_$name" -ErrorAction SilentlyContinue }
 $schedule = Resolve-QueueSchedule -At $At -Until $Until -Duration $For -KeepAwake:$KeepAwake
 $deadlineUtc = [datetime]::MinValue
 if ($null -ne $schedule) {

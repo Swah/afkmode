@@ -305,13 +305,21 @@ function Get-QueueProjectPrompt {
     return "`n`n" + (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path (Get-QueueRepoRoot) $file))
 }
 
+function Set-QueueEnvironmentValue {
+    <# Sets a process variable, or removes it when the value is null: .NET 9 and later keep a variable set to empty. #>
+    param([Parameter(Mandatory)][string]$Name, [AllowNull()]$Value)
+    # Untyped on purpose: a [string] parameter turns $null into ''.
+    if ($null -eq $Value) { Remove-Item -LiteralPath "Env:\$Name" -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable($Name, [string]$Value, 'Process') }
+}
+
 function Set-QueueEnvironment {
     <# Sets name/value pairs and returns the previous values, for Restore. #>
     param([Parameter(Mandatory)][hashtable]$Values)
     $previous = @{}
     foreach ($name in @($Values.Keys)) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $(if ($null -eq $Values[$name]) { $null } else { [string]$Values[$name] }))
+        Set-QueueEnvironmentValue -Name $name -Value $(if ($null -eq $Values[$name]) { $null } else { [string]$Values[$name] })
     }
     return $previous
 }
