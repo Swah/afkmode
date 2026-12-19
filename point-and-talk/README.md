@@ -87,6 +87,7 @@ afkmode talk import-bundle playtest.zip --project my-game --commit 0123abcd
 
 - 📋 **Project review rules:** point `talk.review.adapter` at a markdown file with your project's conventions.
 - 🎮 **Game events and plugins:** feed a JSON-lines event log (`talk.events.file`) or a Python plugin (`group: talk`) so in-game events line up with video frames. See "Extension points" in the reference below, and the "Plugins" section of [docs/architecture.md](../docs/architecture.md#plugins).
+- 🤝 **Companion applications:** an application that listens on a loopback port (`talk.companions.endpoints`) is told when a recording starts, pauses and stops, records its own state for exactly that span, and hands it over at the stop: its context lines join `events.jsonl`, its files land in `participants/` with their hashes checked. Any language works. See "Companion applications" below and [docs/companion-protocol.md](docs/companion-protocol.md).
 
 ---
 
@@ -227,6 +228,12 @@ talk:
     adapter: "{project_root}/docs/talk-review.md"   # project-specific review instructions
   events:
     file: "{project_root}/logs/events.jsonl"        # game event log, see below
+  companions:
+    endpoints: ["127.0.0.1:47631"]        # applications that record beside each recording; empty = off
+    finalize_timeout_s: 20                # how long a stop waits for them to hand over
+    intake: move                          # move | copy | reference
+    max_gb: 8
+    allow_requests: [mark]                # add stop, pause to let them stop or pause the recording
   sounds: true
   open_folder: true
   overlay: true
@@ -267,6 +274,10 @@ plugins:
 **Game events.** The recorder stores the recording's start and end wall-clock times. When it ends, the events from `talk.events.file` (a JSON-lines file; `{project_root}` is allowed) and from any plugin's `collect_events` are filtered to that window and written to `events.jsonl` in the session folder. Each event needs a timestamp in `t` (also accepted: `time`, `timestamp`, `ts`): unix seconds, or ISO 8601 (a time without a zone is local time). Each kept line gains `offset_s` (seconds since the recording started) and `video_s` (the same moment on the video's timeline, which is what transcript times and `frames` use), so an event lines up with a frame. Events from a pause are dropped, and both times leave out paused time.
 
 **Review adapter.** `talk.review.adapter` points at a file of project-specific instructions (where reports and evidence go, code areas and documents to read first, issue conventions). The review prompt tells the agent to read it first.
+
+### Companion applications
+
+An application can take part in a recording and keep its own record of it: [docs/companion-protocol.md](docs/companion-protocol.md) is the specification, and [examples/companion_participant.py](examples/companion_participant.py) a reference participant in Python. The application listens on a loopback port named in `talk.companions.endpoints`; the recording host connects to it at the start (and every second while the recording is live, so an application launched late is found), and tells it over JSON lines when the recording starts, pauses (for a pause or a microphone switch) and stops. At the stop the host waits up to `finalize_timeout_s` for each connected participant's manifest, then takes it in as untrusted input: the listed files must sit under the manifest's own folder with no link, match their size and SHA-256 and stay under `max_gb`. Their context lines join `events.jsonl` (tagged `afkmode_companion`), their files go to `participants/<folder>/` (`intake: move`, `copy` or `reference`), and `session.json` lists each participant with its states, clock difference and attachments by `kind`. A participant may ask for a `mark`, and for `stop` or `pause` when `allow_requests` lists them. A participant can never fail a recording: its errors are logged in `companions.log` and `session.json`. One that was late, or recorded elsewhere, is taken in afterwards with `afkmode talk attach <session> <manifest.json>`. To start a recording from the application's own button, run `afkmode talk toggle --project <name>`, as the hotkey does.
 
 ### Platform backends
 

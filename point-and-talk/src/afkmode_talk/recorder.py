@@ -330,10 +330,40 @@ def _save_recording(session: Path, **values) -> None:
     sessions.write_json(session / "session.json", meta)
 
 
+class _NoCompanions:
+    """What the host holds when no companion endpoint is configured: every call does nothing."""
+
+    def set_state(self, *a, **k): pass
+    def wait_finalized(self, *a, **k): pass
+    def close(self, *a, **k): pass
+
+
+def _companions(session: Path, cfg: dict, project: str | None):
+    """The participants' connections (companions.py), or a stand-in that does nothing when none is configured,
+    so a project without endpoints loads no module and runs no thread."""
+    raw = cfg.get("companions")
+    if not (isinstance(raw, dict) and raw.get("endpoints")):
+        return _NoCompanions()
+    try:
+        from . import companions
+        return companions.Manager(session, cfg, project).start()
+    except Exception:
+        (session / "companions-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+        return _NoCompanions()
+
+
 def host(session: Path) -> int:
     """Long-running background process for one recording."""
     project_name = ((sessions.read_json(session / "session.json", {}) or {}).get("project") or {}).get("name")
     cfg = cfgmod.load(project_name)
+    comp = _companions(session, cfg, project_name)
+    try:
+        return _record(session, cfg, comp)
+    finally:
+        comp.close("interrupted")            # a no-op once the session was closed properly
+
+
+def _record(session: Path, cfg: dict, comp) -> int:
     root = Path(cfg["sessions_dir"])
     sounds = cfg.get("sounds", True)
     backend = plat.get_backend()
@@ -352,6 +382,7 @@ def host(session: Path) -> int:
         log.close()
         (root / sessions.ACTIVE_FILE).unlink(missing_ok=True)
         sessions.set_status(session, "failed", error=str(exc))
+        comp.close("discarded", "capture did not start")
         backend.notify.sound("error", sounds)
         backend.notify.message("Point and Talk: recording failed", str(exc), error=True, wait=True)
         return 1
@@ -375,11 +406,14 @@ def host(session: Path) -> int:
         error = "ffmpeg did not start recording:\n" + _log_tail(log_path)
         sessions.set_status(session, "failed", error=error)
         (root / sessions.ACTIVE_FILE).unlink(missing_ok=True)
+        comp.close("discarded", "capture did not start")
         backend.notify.sound("error", sounds)
         backend.notify.message("Point and Talk: recording failed", error, error=True, wait=True)
         return 1
 
     sessions.set_status(session, "recording")
+    live = [{"start_unix": round(t0, 3), "end_unix": None}]   # the participants' intervals (companions.py)
+    comp.set_state("recording", t0=t0, intervals=live)
     backend.notify.sound("start", sounds)
     if settings.get("mic_warning"):
         backend.notify.message("Point and Talk: microphone", settings["mic_warning"])
@@ -435,6 +469,8 @@ def host(session: Path) -> int:
             if request == "switch":
                 pause.update(reason="mic_switch", from_mic=settings.get("mic_device"), to_mic=switch_to)
             pauses.append(pause)
+            live[-1]["end_unix"] = round(paused_at, 3)
+            comp.set_state("paused", "device" if request == "switch" else "user", intervals=live)
             _save_recording(session, segments=done, pauses=pauses)
             if request == "pause" and (not stopped or seg["ffmpeg_exit_code"] != 0):
                 failure = f"ffmpeg did not stop cleanly when pausing (exit code {seg['ffmpeg_exit_code']})"
@@ -467,6 +503,8 @@ def host(session: Path) -> int:
                 failure = "ffmpeg did not start again after the pause:\n" + _log_tail(log_path, offset)
                 break
             live_at = time.time()
+            live.append({"start_unix": round(t0_seg, 3), "end_unix": None})
+            comp.set_state("recording", intervals=live)
             pauses[-1]["resumed_at_unix"] = round(live_at, 3)
             _save_recording(session, pauses=pauses)
             if seg_settings.get("mic_device") != settings.get("mic_device"):
@@ -485,6 +523,9 @@ def host(session: Path) -> int:
 
     ended_unix = time.time()
     clean = failure is None
+    if live[-1]["end_unix"] is None:
+        live[-1]["end_unix"] = round(ended_unix, 3)
+    comp.set_state("stopping", intervals=live)
     if proc is not None:
         if proc.poll() is None:
             sessions.set_status(session, "stopping")
@@ -534,17 +575,21 @@ def host(session: Path) -> int:
         _finish_mouse_meta(meta["recording"], mouse_stats)
     sessions.write_json(session / "session.json", meta)
 
+    _take_in_participants(session, cfg, comp, ended_unix)
     _run_end_hooks(session, cfg, meta, t0, ended_unix)
+    _merge_participant_context(session, comp)
 
     if failure or not clean or returncode not in (0, None):
         error = failure or (f"ffmpeg ended unexpectedly (exit code {returncode}); the partial recording is kept. "
                             "See ffmpeg.log.")
         sessions.set_status(session, "interrupted", error=error)
+        comp.close("interrupted", "the recording ended on an error")
         backend.notify.sound("error", sounds)
         backend.notify.message("Point and Talk: recording interrupted",
                                f"{error}\n\nWhat was recorded is kept in\n{session}", error=True)
     else:
         sessions.set_status(session, "recorded")
+        comp.close("ended")
         backend.notify.sound("stop", sounds)
 
     if cfg.get("auto_process", True) and out.exists():
@@ -592,3 +637,29 @@ def _run_end_hooks(session: Path, cfg: dict, meta: dict, started_unix: float, en
         extensions.finish_session(session, cfg, ext, ctx, file_start, active_intervals)
     except Exception:
         (session / "hooks-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+
+
+def _take_in_participants(session: Path, cfg: dict, comp, ended_unix: float) -> None:
+    """Wait for the participants to hand over (counted from the stop), then take in their manifests and list them
+    in session.json. Never fails the recording: an error is written beside the session."""
+    if isinstance(comp, _NoCompanions):
+        return
+    try:
+        from . import companions, participants
+        s = companions.settings(cfg)
+        comp.wait_finalized(ended_unix + s["finalize_timeout_s"])
+        entries, summary = comp.report()
+        participants.store(session, participants.take_in_all(session, s, entries), summary)
+    except Exception:
+        (session / "companions-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+
+
+def _merge_participant_context(session: Path, comp) -> None:
+    """After the end hooks wrote events.jsonl: add the participants' context lines and the marks to it."""
+    if isinstance(comp, _NoCompanions):
+        return
+    try:
+        from . import participants
+        participants.merge_context(session)
+    except Exception:
+        (session / "companions-error.txt").write_text(traceback.format_exc(), encoding="utf-8")

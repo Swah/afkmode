@@ -31,6 +31,7 @@ The tests that meet this bar:
 - `queue/tools/queue/Test-AgentQueue.ps1`: a stranger's issue or comment never reaches the agent, the queue's GitHub token never reaches an agent, a gate or a background job, and a task cannot publish a change to the queue's authorization settings or security code unless the owner's issue authorizes it.
 - `point-and-talk/tests/test_evidence.py`: screenshots are filed only into a private repository.
 - `point-and-talk/tests/test_bundle_import.py`: a tester's web recorder bundle cannot name files outside its own layout, and FFmpeg never guesses its media format.
+- `point-and-talk/tests/test_companion_intake.py`: a companion application's manifest cannot make the recorder take files from outside its own folder (through `..`, an absolute path or a link), files that fail their hash, or more than the cap; a participant cannot stop or pause a recording unless the project allowed it; and the recorder never connects to a routable address.
 
 ## Privacy
 

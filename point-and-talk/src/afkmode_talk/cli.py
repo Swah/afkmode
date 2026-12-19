@@ -201,6 +201,20 @@ def cmd_import_bundle(cfg, a):
         return 2
 
 
+def cmd_attach(cfg, a):
+    from . import companions, participants
+    session = _session(cfg, a.session)
+    name = ((sessions.read_json(session / "session.json", {}) or {}).get("project") or {}).get("name")
+    settings = companions.settings(cfgmod.load(name) if name else cfg)
+    try:
+        entry = participants.attach(session, Path(a.manifest), settings, mode=a.intake)
+    except participants.ManifestError as exc:
+        print(f"error: the manifest was not taken in: {exc}", file=sys.stderr)
+        return 2
+    _print({k: entry.get(k) for k in ("participant", "folder", "result", "intake", "attachments", "refused",
+                                      "context_files")})
+
+
 def cmd_list(cfg, a):
     rows = []
     for s in sessions.all_sessions(_root(cfg))[::-1]:
@@ -499,6 +513,14 @@ def add_commands(sub) -> None:
     sp.add_argument("--max-gb", type=float, default=8.0, help="refuse bundles larger than this (default 8)")
     sp.add_argument("--no-process", action="store_true", help="import only; transcribe later with `process`")
     sp.set_defaults(fn=cmd_import_bundle)
+
+    sp = sub.add_parser("attach", help="take in a companion application's record after the session ended "
+                                       "(docs/companion-protocol.md)")
+    sp.add_argument("session", help="session id, folder, or latest")
+    sp.add_argument("manifest", help="the participant's manifest.json")
+    sp.add_argument("--intake", choices=["move", "copy", "reference"],
+                    help="what to do with the listed files (default: talk.companions.intake)")
+    sp.set_defaults(fn=cmd_attach)
 
     sp = sub.add_parser("list", help="list sessions, newest first")
     sp.add_argument("--project")
