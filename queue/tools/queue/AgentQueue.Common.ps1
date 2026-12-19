@@ -407,11 +407,14 @@ function Get-QueuePriority {
 }
 
 function Get-QueueDifficulty {
+    <# The model tier. Omitted means `low`; an unrecognized value (`medium`) means `high`, so a typo never
+       sends hard work to the low-tier model unnoticed. Get-QueueAuthoringWarnings reports it. #>
     param([AllowEmptyString()][string]$Body)
     $value = (Get-MetadataValue -Body $Body -Name 'difficulty').ToLowerInvariant()
     # `workload: modeling` (explicit 3D authoring) has a model tier of its own.
     if ((Get-MetadataValue -Body $Body -Name 'workload').ToLowerInvariant() -in @('modeling', '3d-modeling')) { return 'modeling' }
-    if ($value -in @('high', 'complex')) { return $value }
+    if ($value -in @('low', 'high', 'complex')) { return $value }
+    if ($value) { return 'high' }
     return 'low'
 }
 
@@ -498,10 +501,16 @@ function Format-QueueBudgetLine {
 }
 
 function Get-QueueAuthoringWarnings {
-    <# What a queued issue's metadata gets wrong about validation and budgets (README.md).
+    <# What a queued issue's metadata gets wrong about difficulty, validation and budgets (README.md).
        Warnings only: the queue still runs the task, with `light` when `validation` is missing. #>
     param([AllowEmptyString()][string]$Body)
     $warnings = @()
+    $declared = (Get-MetadataValue -Body $Body -Name 'difficulty').ToLowerInvariant()
+    $tier = Get-QueueDifficulty -Body $Body
+    if ($tier -ne 'modeling') {
+        if (-not $declared) { $warnings += 'difficulty is not declared, so it is low: declare low, high or complex' }
+        elseif ($declared -notin @('low', 'high', 'complex')) { $warnings += "difficulty '$declared' is not low, high or complex; it is treated as $tier" }
+    }
     $validation = (Get-MetadataValue -Body $Body -Name 'validation').ToLowerInvariant()
     # What the task changes, not how it is checked: the template's acceptance text itself mentions an
     # validation method as well as the proposed change.

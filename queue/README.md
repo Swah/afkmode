@@ -94,7 +94,7 @@ Create an issue titled `[agent-task] Short description`, re-read it, then add th
 ```yaml
 queue_schema: 1
 priority: 50          # lower runs first (default 50)
-difficulty: high      # low | high | complex (low if omitted)
+difficulty: high      # low | high | complex, nothing else (low if omitted)
 agent: any            # any | claude | codex | qwen | antigravity
 account: auto         # optional: auto, or one configured account provider:name (see "Pinning a task to an account")
 run_tests: true       # true: also run the build and test gates (false if omitted; check gates always run)
@@ -489,7 +489,7 @@ origin: owner-design
 | Field | Values and use |
 |---|---|
 | `priority` | Lower runs first among eligible tasks. |
-| `difficulty` | `low`, `high`, `complex`, by reasoning difficulty. Omitted or unknown means `low`. |
+| `difficulty` | `low`, `high` or `complex`; it picks the model tier. Use `low` only for small, fully specified changes, and `high` when unsure. Omitted means `low`. Any other value, such as `medium`, runs as `high`. `ready` warns about both. |
 | `agent` | `any` (the default), `codex`, `claude`, `qwen` or `antigravity`. Pin only when the task needs that runtime. |
 | `account` | Optional. `auto` (the default, same as omitting it) or one configured account key `provider:name`, such as `claude:example-personal`. A strict pin: see "Pinning a task to an account". |
 | `run_tests` | `true` runs the changed-path gates before the commit. If omitted it is `false`: see "Which gates run". |
