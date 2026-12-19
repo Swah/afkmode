@@ -158,6 +158,7 @@ class Manager:
         self.folders: set[str] = set()
         self.conns: dict[str, _Conn] = {}
         self.next_try: dict[str, float] = {}
+        self.declined: set[str] = set()          # endpoints whose participant declined: not tried again
         self.endpoints: list[tuple[str, tuple[str, int]]] = []
         for text in self.s["endpoints"]:
             try:
@@ -294,7 +295,7 @@ class Manager:
             live = self.state in LIVE
         if live:
             for text, addr in self.endpoints:
-                if text not in self.conns and now >= self.next_try.get(text, 0.0):
+                if text not in self.conns and text not in self.declined and now >= self.next_try.get(text, 0.0):
                     self.next_try[text] = now + RETRY_S
                     self._connect(text, addr)
         with self.lock:
@@ -490,6 +491,8 @@ class Manager:
         if ack is not None and (isinstance(ack, bool) or not isinstance(ack, int)):
             raise _Bad("status with a malformed ack_seq")
         rec["state"] = state
+        if state == "declined":
+            self.declined.add(conn.endpoint)
         if ack is not None:
             rec["ack_seq"] = ack
         if len(rec["statuses"]) < MAX_HISTORY:

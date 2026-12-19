@@ -53,7 +53,11 @@ address is refused, recorded as an error, and never connected to.
 - **Two sessions can overlap briefly.** A recorder that is waiting for its participants after a stop no longer
   holds the machine's recording slot, so a new recording may start and connect while the previous connection is
   still open. A participant either accepts a second connection and keeps the two sessions apart, or answers the
-  new one with `status` `declined` and closes it.
+  new one with `join`, then `status` `declined`, and closes it (a `status` before a `join` is an unusable
+  line). The recorder does not connect again in that session to an endpoint whose participant declined.
+- **A participant that reconnects after a drop joins under a new id.** The recorder keeps one record a
+  participant id, so a second hand-over under the same id would replace the first; with a new id, what the first
+  connection recorded stays, for `talk attach`.
 - **Messages are JSON objects, one a line**, UTF-8, ended by `\n`. Every message carries
   `"schema": "afkmode.talk.companion/1"` and a `type`.
 - **A line is at most 65 536 bytes**, newline included, in both directions. The recorder throws away a longer
@@ -103,7 +107,9 @@ every change, with a rising `seq`:
   ends when it was stopped. The intervals the session finally keeps (`session.json` →
   `recording.active_intervals`) are measured from the recorded files after the stop, and are what the recorder
   uses to place the participant's lines and attachments on the recording's timeline.
-- `marks` are every mark accepted so far in the session (section 5).
+- `marks` are every mark accepted so far in the session (section 5). An accepted mark raises `seq` and sends the
+  `state` again with the same `state` value: a participant acts on a change of `state` or `intervals`, never on
+  the message alone.
 
 **`ping`**, every two seconds:
 
