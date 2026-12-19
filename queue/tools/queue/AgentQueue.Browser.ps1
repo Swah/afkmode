@@ -250,7 +250,7 @@ function Stop-QueueBrowserBroker {
     <# Stops one task's broker: a stop file first (it closes the browser and removes its profile and the
        requests folder), then whatever still carries exactly its marker. Never another run's processes. #>
     param($Broker, [string]$Phase = 'task end')
-    foreach ($name in $script:QueueBrowserEnvNames) { Set-QueueEnvironmentValue -Name $name -Value $null }
+    foreach ($name in $script:QueueBrowserEnvNames) { [Environment]::SetEnvironmentVariable($name, $null) }
     if ($null -eq $Broker) { return }
     try {
         [IO.File]::WriteAllText((Join-Path $Broker.StateDir 'stop'), (Get-Date).ToString('o'))

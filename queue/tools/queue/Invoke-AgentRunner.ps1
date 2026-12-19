@@ -265,7 +265,7 @@ function Invoke-ClaudeRun {
     $permission = if ($ReadOnly) { 'default' } else { 'bypassPermissions' }
     # Subscription runs must never pick up an ambient key (claude -p prefers it over the login); the
     # API account's key comes only from the apiKeyHelper in the per-run settings.
-    foreach ($name in @('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')) { Set-QueueEnvironmentValue -Name $name -Value $null }
+    foreach ($name in @('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     $arguments = @('--print', '--output-format', 'stream-json', '--verbose', '--permission-mode', $permission,
         '--json-schema', (ConvertTo-SchemaArgument -Path $SchemaPath))
     if ($ApiKeyFile -and -not (Test-Path -LiteralPath $ApiKeyFile -PathType Leaf)) { throw 'The API key file is missing; refusing the run.' }
@@ -526,7 +526,7 @@ QWEN RESULT HANDOFF (overrides only the final-message instruction above):
     finally {
         Pop-Location
         $writer.Dispose()
-        foreach ($name in $names) { Set-QueueEnvironmentValue -Name $name -Value $previous[$name] }
+        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
     }
 
     if (-not (Test-ResultFile -Path $ResultPath) -and $null -ne $script:FinalResultEvent) {

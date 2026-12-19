@@ -67,7 +67,7 @@ function Initialize-QueueEngineLookup {
     $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
     # A worker's leftover overrides never reach the host tools.
     foreach ($name in 'AGENT_QUEUE_CONFIG', 'AGENT_QUEUE_CONFIG_JSON', 'AGENT_QUEUE_CONFIG_JSON_ROOT', 'AGENT_QUEUE_CONFIG_JSON_SHA256', 'AGENT_QUEUE_PROJECT_HOOKS', 'AGENT_QUEUE_FAKE_GITHUB') {
-        Remove-Item -LiteralPath "Env:\$name" -ErrorAction SilentlyContinue
+        [Environment]::SetEnvironmentVariable($name, $null)
     }
     $env:AGENT_QUEUE_PROJECT_ROOT = $projectRoot
     $section = Read-AfkmodeQueueSection -ProjectRoot $projectRoot
