@@ -151,7 +151,7 @@ new_evidence false.
     }
     catch { $outcome = "runner failed: $(Limit-QueueFindingText $_.Exception.Message 300)" }
     finally {
-        [Environment]::SetEnvironmentVariable('CLAUDE_CONFIG_DIR', $previousHome, 'Process')
+        Set-QueueEnvironmentValue -Name 'CLAUDE_CONFIG_DIR' -Value $previousHome
         Add-QueueUsageRecord -StateRoot $Context.StateRoot -IssueNumber $Report.parent -Role 'finding-match' -RunId $runId `
             -Runtime 'claude' -Account $pick.Account.Key -Model $model.Model -Minutes $minutes -Usage $usage -Outcome $outcome
     }
