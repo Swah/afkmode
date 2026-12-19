@@ -30,6 +30,7 @@ The tests that meet this bar:
 - `tools/test_privacy_scan.py`: the privacy scanner still flags a secret, a personal path, an email and a private word.
 - `queue/tools/queue/Test-AgentQueue.ps1`: a stranger's issue or comment never reaches the agent, the queue's GitHub token never reaches an agent, a gate or a background job, and a task cannot publish a change to the queue's authorization settings or security code unless the owner's issue authorizes it.
 - `point-and-talk/tests/test_evidence.py`: screenshots are filed only into a private repository.
+- `triage-desk/tests/test_desk_guards.py`: the Triage Desk serves no file outside the set's frames or the desk's folder, a set cannot point outside its folder, and another origin or host cannot read or write through it.
 - `point-and-talk/tests/test_bundle_import.py`: a tester's web recorder bundle cannot name files outside its own layout, and FFmpeg never guesses its media format.
 
 ## Privacy
