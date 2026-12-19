@@ -305,13 +305,21 @@ function Get-QueueProjectPrompt {
     return "`n`n" + (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path (Get-QueueRepoRoot) $file))
 }
 
+function Set-QueueEnvironmentValue {
+    <# Sets a process variable, or removes it when the value is null: .NET 9 and later keep a variable set to empty. #>
+    param([Parameter(Mandatory)][string]$Name, [AllowNull()]$Value)
+    # Untyped on purpose: a [string] parameter turns $null into ''.
+    if ($null -eq $Value) { Remove-Item -LiteralPath "Env:\$Name" -ErrorAction SilentlyContinue }
+    else { [Environment]::SetEnvironmentVariable($Name, [string]$Value, 'Process') }
+}
+
 function Set-QueueEnvironment {
     <# Sets name/value pairs and returns the previous values, for Restore. #>
     param([Parameter(Mandatory)][hashtable]$Values)
     $previous = @{}
     foreach ($name in @($Values.Keys)) {
         $previous[$name] = [Environment]::GetEnvironmentVariable($name)
-        [Environment]::SetEnvironmentVariable($name, $(if ($null -eq $Values[$name]) { $null } else { [string]$Values[$name] }))
+        Set-QueueEnvironmentValue -Name $name -Value $(if ($null -eq $Values[$name]) { $null } else { [string]$Values[$name] })
     }
     return $previous
 }
@@ -399,11 +407,14 @@ function Get-QueuePriority {
 }
 
 function Get-QueueDifficulty {
+    <# The model tier. Omitted means `low`; an unrecognized value (`medium`) means `high`, so a typo never
+       sends hard work to the low-tier model unnoticed. Get-QueueAuthoringWarnings reports it. #>
     param([AllowEmptyString()][string]$Body)
     $value = (Get-MetadataValue -Body $Body -Name 'difficulty').ToLowerInvariant()
     # `workload: modeling` (explicit 3D authoring) has a model tier of its own.
     if ((Get-MetadataValue -Body $Body -Name 'workload').ToLowerInvariant() -in @('modeling', '3d-modeling')) { return 'modeling' }
-    if ($value -in @('high', 'complex')) { return $value }
+    if ($value -in @('low', 'high', 'complex')) { return $value }
+    if ($value) { return 'high' }
     return 'low'
 }
 
@@ -490,10 +501,16 @@ function Format-QueueBudgetLine {
 }
 
 function Get-QueueAuthoringWarnings {
-    <# What a queued issue's metadata gets wrong about validation and budgets (README.md).
+    <# What a queued issue's metadata gets wrong about difficulty, validation and budgets (README.md).
        Warnings only: the queue still runs the task, with `light` when `validation` is missing. #>
     param([AllowEmptyString()][string]$Body)
     $warnings = @()
+    $declared = (Get-MetadataValue -Body $Body -Name 'difficulty').ToLowerInvariant()
+    $tier = Get-QueueDifficulty -Body $Body
+    if ($tier -ne 'modeling') {
+        if (-not $declared) { $warnings += 'difficulty is not declared, so it is low: declare low, high or complex' }
+        elseif ($declared -notin @('low', 'high', 'complex')) { $warnings += "difficulty '$declared' is not low, high or complex; it is treated as $tier" }
+    }
     $validation = (Get-MetadataValue -Body $Body -Name 'validation').ToLowerInvariant()
     # What the task changes, not how it is checked: the template's acceptance text itself mentions an
     # validation method as well as the proposed change.
@@ -897,8 +914,24 @@ function Get-QueueCommentKey {
     return ('{0}@{1}' -f [string]$Comment.author.login, [string]$Comment.createdAt)
 }
 
+# This public repository must not disclose the owner's local subscription aliases.
+# Keep the actual account identity in local logs, scheduling state and other repositories.
+function Protect-QueuePublicIssueText {
+    param([Parameter(Mandatory)][string]$Repository, [AllowEmptyString()][string]$Text)
+    if ($Repository -ine 'Swah/afkmode') { return $Text }
+    # Claim format: provider / account / model. Drop only the account field.
+    $Text = [regex]::Replace($Text, '(?i)(Claimed by the local agent queue: \x60[^\x60\r\n]+\x60) / \x60[^\x60\r\n]+\x60 / (\x60[^\x60\r\n]+\x60)', '$1 / $2')
+    # Fully qualified account keys appear in release reasons, recovery, diagnostics and reports.
+    $Text = [regex]::Replace($Text, '(?i)\b(claude|codex|qwen|antigravity|agy):[a-z0-9_.-]+', '$1:[redacted]')
+    # Explicit account fields in copied runtime diagnostics and report headers.
+    $Text = [regex]::Replace($Text, '(?im)(\b(?:requested[_ -]account|actual[_ -]account|account(?:[_ -](?:name|alias|key))?)\s*[:=]\s*)(?:\x60[^\x60\r\n]+\x60|"[^"\r\n]+"|''[^''\r\n]+''|[a-z0-9_.-]+(?::[a-z0-9_.-]+)?)(?=\s*(?:[|,;]|\r?$))', '$1[redacted]')
+    $Text = [regex]::Replace($Text, '(?i)(/ account )[^/\r\n]+(?= / model )', '$1[redacted]')
+    return $Text
+}
+
 function Add-QueueIssueComment {
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][int]$Number, [Parameter(Mandatory)][string]$Body, [int]$TimeoutSeconds = 0)
+    $Body = Protect-QueuePublicIssueText -Repository $Repository -Text $Body
     # Every host comment carries a queue marker, so it is never read back as an owner instruction
     # (the host usually posts with the owner's own gh login).
     if ($Body -notmatch ('<!-- ' + [regex]::Escape($script:QueueMarkerPrefix))) { $Body = "<!-- $script:QueueMarkerPrefix -->`n" + $Body }
@@ -925,6 +958,8 @@ function New-QueueFindingIssue {
        cannot admit it: the owner triages it. #>
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][string]$Title, [Parameter(Mandatory)][string]$Body,
         [string[]]$Labels = @(), [int]$TimeoutSeconds = 0)
+    $Title = Protect-QueuePublicIssueText -Repository $Repository -Text $Title
+    $Body = Protect-QueuePublicIssueText -Repository $Repository -Text $Body
     # A caller's `if (...) { @(...) } else { @() }` hands over $null, and under Windows PowerShell 5.1 StrictMode
     # @($Labels).Count of a null [string[]] throws: normalise once.
     $labelList = @($Labels | Where-Object { $_ })

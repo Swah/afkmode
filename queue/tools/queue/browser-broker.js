@@ -790,6 +790,15 @@ function runExport() {
     };
     let child;
     try {
+      // Exporters such as Godot refuse a missing target folder, and a fresh worktree has none. One level at a
+      // time, refusing a link before going through it, so a planted junction cannot place a folder outside.
+      let cursor = worktree;
+      for (const part of path.relative(worktree, exportRoot).split(path.sep).filter(Boolean)) {
+        cursor = path.join(cursor, part);
+        if (!fs.existsSync(cursor)) fs.mkdirSync(cursor);
+        if (fs.lstatSync(cursor).isSymbolicLink()) throw new Error('a link or junction is not allowed on the export path');
+      }
+      assertNoReparse(worktree, exportRoot);
       child = spawn(exportSpec.command, exportSpec.args, { cwd: worktree, env, stdio: ['ignore', out, out], windowsHide: true });
     } catch (e) { finish(null, e); return; }
     exportChild = child;

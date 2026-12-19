@@ -11,7 +11,8 @@ function Start-QueueSlotProcess {
     <# Reserves the issue in the slot registry, then starts its child with output to slots\<n>.log. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$StateRoot, [Parameter(Mandatory)][string]$Repository,
         [Parameter(Mandatory)]$Row, [string]$Agent = 'auto', [string]$Account = 'auto', [string]$Model = '', [string]$Thinking = '',
-        [string]$StartBranch = 'main', [switch]$NoPublish, [switch]$Drain, [ValidateSet('', 'complete', 'park')][string]$Handover = '')
+        [string]$StartBranch = 'main', [switch]$NoPublish, [switch]$Drain, [ValidateSet('', 'complete', 'park')][string]$Handover = '',
+        [datetime]$DeadlineUtc = [datetime]::MinValue)
     $runId = New-QueueRunId
     $log = Join-Path (Get-QueueSlotsRoot -StateRoot $StateRoot) "$($Row.n)-$runId.log"
     $rowNames = @($Row.PSObject.Properties.Name)
@@ -33,6 +34,7 @@ function Start-QueueSlotProcess {
     if ($NoPublish) { $arguments += '-NoPublish' }
     if ($Drain) { $arguments += '-Drain' }
     if ($Handover) { $arguments += @('-Handover', $Handover) }
+    if ($DeadlineUtc -ne [datetime]::MinValue) { $arguments += @('-DeadlineUtcTicks', [string]$DeadlineUtc.Ticks) }
     $arguments += @('-Unblocks', [string]$Row.unblocks, '-Priority', [string]$Row.priority)
     $command =(ConvertTo-NativeArgument $ps) + ' ' + ((@($arguments) | ForEach-Object { ConvertTo-NativeArgument ([string]$_) }) -join ' ') +
         ' > ' + (ConvertTo-NativeArgument $log) + ' 2>&1'
@@ -571,11 +573,14 @@ function Write-QueueAbortReport {
 }
 
 function Invoke-QueueParallelHost {
-    <# The watcher loop for -Parallel 2+. Returns when stopped (STOP_AFTER_CURRENT waits for the
+    <# The watcher loop for worktree slots (-Parallel 2+, or 1 with RunBudget). Returns when stopped (STOP_AFTER_CURRENT waits for the
        running slots), or with -Once after the first wave has finished. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)]$Config,
         [Parameter(Mandatory)][int]$Parallel, [string]$Agent = 'auto', [string]$Account = 'auto', [string]$Model = '', [string]$Thinking = '',
-        [string]$StartBranch = 'main', [int]$PollSeconds = 60, [switch]$Once, [switch]$NoPublish, [int]$TickSeconds = 60)
+        [string]$StartBranch = 'main', [int]$PollSeconds = 60, [switch]$Once, [switch]$NoPublish, [int]$TickSeconds = 60,
+        [datetime]$DeadlineUtc = [datetime]::MinValue,
+        # Live settings (AgentQueue.Runtime.ps1): read every tick; Parallel, Agent, Account and drain follow them.
+        $Runtime = $null)
     $stateRoot = Get-QueueRunRoot -RepoRoot $RepoRoot
     $drain = [bool](Get-QueueConfigValue -Config $Config -Name 'Drain' -Default $false)
     $checkins = @{}
@@ -592,6 +597,7 @@ function Invoke-QueueParallelHost {
     $stopFile = Join-Path $stateRoot 'STOP_AFTER_CURRENT'
     $pauseFile = Join-Path $stateRoot 'PAUSE'
     $stopping = $false
+    $deadlineReached = $false
     # Stop-now (AgentQueue.Handover.ps1). A request written while no watcher ran is not this one's.
     $stopNowPath = Get-QueueStopNowPath -StateRoot $stateRoot
     if (Test-Path -LiteralPath $stopNowPath) { Remove-Item -LiteralPath $stopNowPath -Force -ErrorAction SilentlyContinue; Write-Host 'Dropped a stop-now request written before this watcher started.' }
@@ -631,6 +637,7 @@ function Invoke-QueueParallelHost {
         $live = [ordered]@{}
         foreach ($k in @($deferred.Keys)) { if (Test-QueueDeferred -Deferred $deferred -IssueNumber ([int]$k)) { $live[$k] = $deferred[$k] } }
         $w = [ordered]@{ pid = $PID; started = $watcherStarted.ToString('o'); updated = (Get-Date).ToString('o'); state = $State; parallel = $Parallel
+            agent = $Agent; account = $Account; drain = $drain
             running = @($running); deferred = $live; idle = $idleReport }
         try { Write-QueueJson -Path $watcherState -Value $w } catch { }
     }
@@ -750,6 +757,12 @@ function Invoke-QueueParallelHost {
             }
 
             if (Test-Path -LiteralPath $stopFile) { if (-not $stopping) { Write-Host 'Stop requested: no new slots; waiting for the running ones.' }; $stopping = $true }
+            if (-not $deadlineReached -and $DeadlineUtc -ne [datetime]::MinValue -and (Test-QueueScheduleDeadline $DeadlineUtc)) {
+                $deadlineReached = $true
+                $stopping = $true
+                Write-Host 'Scheduled drain deadline reached: no new claims; waiting for the running slots.'
+            }
+            if ($deadlineReached) { $handoverQueue.Clear() }  # finished handovers stay ready for a later run
             if ($stopping -and $running.Count -eq 0 -and $handoverQueue.Count -eq 0 -and -not ($stopNowSeen -and @(Get-QueueSlotRecords -StateRoot $stateRoot | Where-Object { Test-QueueSlotRunning -Record $_ }).Count -gt 0)) {
                 Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue
                 Remove-Item -LiteralPath $stopNowPath -Force -ErrorAction SilentlyContinue
@@ -764,18 +777,41 @@ function Invoke-QueueParallelHost {
                 catch { Write-Warning ("Check-in pass failed: {0} ({1}:{2})" -f $_.Exception.Message, $_.InvocationInfo.ScriptName, $_.InvocationInfo.ScriptLineNumber) }
             }
 
+            # ---- Live settings (/set): the next launches use them; running slots are never stopped.
+            if ($null -ne $Runtime) {
+                try {
+                    foreach ($line in @(Update-QueueRuntimeSettings -Runtime $Runtime -Config $Config)) { Write-Host $line }
+                    $eff = $Runtime.Effective
+                    if ([int]$eff.parallel -ne $Parallel -or [string]$eff.agent -ne $Agent -or [string]$eff.account -ne $Account -or [bool]$eff.drain -ne $drain) {
+                        if ([int]$eff.parallel -lt $running.Count) {
+                            Write-Host ("{0:HH:mm:ss} {1} slot(s) are running, above the new limit of {2}: they finish normally; no slot starts until fewer run." -f (Get-Date), $running.Count, $eff.parallel)
+                        }
+                        $Parallel = [int]$eff.parallel
+                        $Agent = [string]$eff.agent
+                        $Account = [string]$eff.account
+                        $drain = [bool]$eff.drain
+                        $Config['Drain'] = $drain
+                        $nextPick = [datetime]::MinValue
+                        $idleReport = $null
+                        $frontierKey = $null
+                    }
+                }
+                catch { Write-Warning "Reading the live settings failed (the watcher keeps its current ones): $($_.Exception.Message)" }
+            }
+
             # ---- Stop-now with completion: each handed-over task goes to an agent of another runtime.
             $paused = Test-Path -LiteralPath $pauseFile
             if ($handoverQueue.Count -gt 0 -and -not $paused) {
                 try {
                     $rows = @(Get-QueueReadyRows -Repository $Repository -Config $Config -RunnerAgent 'auto')
                     foreach ($n in @($handoverQueue.Keys)) {
+                        if ($DeadlineUtc -ne [datetime]::MinValue -and (Test-QueueScheduleDeadline $DeadlineUtc)) { break }
                         $row = @($rows | Where-Object { [int]$_.n -eq [int]$n -and $_.state -eq 'ready' }) | Select-Object -First 1
                         if ($null -eq $row) { Write-Warning "#$n is no longer agent:ready; its hand-over waits for the owner."; $handoverQueue.Remove($n); continue }
                         $finisher = if ($Account -ne 'auto') { $Agent } else { Get-QueueHandoverRuntime -StoppedProvider ([string]$handoverQueue[$n]) -WatcherAgent $Agent -TaskAgent ([string]$row.agent) }
                         Write-Host ("{0:HH:mm:ss} Handing #{1} to {2} to finish (stopped worker: {3})." -f (Get-Date), $n, $finisher, $handoverQueue[$n])
                         $null = Start-QueueSlotProcess -RepoRoot $RepoRoot -StateRoot $stateRoot -Repository $Repository -Row $row -Agent $finisher -Account $Account `
-                            -Model $Model -Thinking $Thinking -StartBranch $StartBranch -NoPublish:$NoPublish -Drain:$drain
+                            -Model $Model -Thinking $Thinking -StartBranch $StartBranch -NoPublish:$NoPublish -Drain:$drain -DeadlineUtc $DeadlineUtc
                         $handoverQueue.Remove($n)
                         $running += [int]$n
                         Start-Sleep -Seconds 2
@@ -802,7 +838,7 @@ function Invoke-QueueParallelHost {
                     $holds = Get-QueueHolds -StateRoot $stateRoot
                     # A restart may change pins/configuration. Account state or slot exits may clear capacity sooner.
                     $stamp = [IO.File]::GetLastWriteTimeUtc((Join-Path (Get-QueueAccountStateRoot $stateRoot) 'account-state.json')).Ticks
-                    $stamp = "$stamp/$($running -join ',')"
+                    $stamp = "$stamp/$($running -join ',')/$Agent/$Account/$drain"
                     foreach ($row in $rows) {
                         $wait = $deferred[[string]$row.n]
                         # An edited agent, difficulty or account pin re-decides the wait at once.
@@ -814,8 +850,9 @@ function Invoke-QueueParallelHost {
                     $candidates = @(Select-QueueSlotPicks -Rows $rows -Count $rows.Count -Busy $running -Holds $holds -LocalOnly $localOnly -Deferred $deferred)
                     $picks = @(Select-QueueLaunchWave $candidates ($Parallel - $running.Count) $Repository $Config $stateRoot $Agent $Account $deferred -NoPublish:$NoPublish)
                     foreach ($p in $picks) {
+                        if ($DeadlineUtc -ne [datetime]::MinValue -and (Test-QueueScheduleDeadline $DeadlineUtc)) { break }
                         $null = Start-QueueSlotProcess -RepoRoot $RepoRoot -StateRoot $stateRoot -Repository $Repository -Row $p -Agent $Agent -Account $Account `
-                            -Model $Model -Thinking $Thinking -StartBranch $StartBranch -NoPublish:$NoPublish -Drain:$drain
+                            -Model $Model -Thinking $Thinking -StartBranch $StartBranch -NoPublish:$NoPublish -Drain:$drain -DeadlineUtc $DeadlineUtc
                         $launchedAny = $true
                         $running += $p.n
                         Start-Sleep -Seconds 2   # distinct claim comments; spreads account reads
@@ -853,13 +890,18 @@ function Invoke-QueueParallelHost {
                     Write-Warning "Queue pass failed: $($_.Exception.Message)"
                     $nextPick = (Get-Date).AddSeconds([Math]::Max($PollSeconds, 120))
                 }
-                if ($Once -and -not $launchedAny) { Write-Host 'Once: nothing to start; exiting.'; break }
+                if ($Once -and -not $launchedAny -and ($DeadlineUtc -eq [datetime]::MinValue -or -not (Test-QueueScheduleDeadline $DeadlineUtc))) {
+                    Write-Host 'Once: nothing to start; exiting.'
+                    break
+                }
             }
             $tickState = if ($stopNowSeen) { 'stop-now' } elseif ($stopping) { 'stopping (no new claims)' } elseif ($paused) { 'paused (no new claims)' } elseif ($running.Count -gt 0) { 'working' } else { 'idle' }
             # Paused or stopping: that is why nothing is claimed; an older diagnosis would be stale.
             if ($stopNowSeen -or $stopping -or $paused) { $idleReport = $null; $frontierKey = $null }
             & $writeWatcher $tickState
-            Start-Sleep -Seconds $TickSeconds
+            # A /set request wakes the loop at once instead of waiting for the end of the tick.
+            $tickDeadline = if ($DeadlineUtc -ne [datetime]::MinValue -and -not $deadlineReached) { $DeadlineUtc } else { [datetime]::MinValue }
+            Wait-QueueScheduleTick -Seconds $TickSeconds -DeadlineUtc $tickDeadline -WakePath $(if ($null -ne $Runtime) { Get-QueueRuntimeOverridesPath -StateRoot $stateRoot } else { '' })
         }
         $clean = $true
     }

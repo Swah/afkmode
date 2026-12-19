@@ -616,7 +616,7 @@ function Set-QueueAgentAccountEnvironment {
     param([Parameter(Mandatory)]$Account)
     # An ambient API key would bill a subscription run to API credits (claude -p prefers the key), and
     # the API account gets its key through a per-run apiKeyHelper, never the environment.
-    foreach ($name in @('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+    foreach ($name in @('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')) { Set-QueueEnvironmentValue -Name $name -Value $null }
     switch ($Account.Provider) {
         'claude' { if ($Account.Home) { $env:CLAUDE_CONFIG_DIR = $Account.Home } }
         'codex' {

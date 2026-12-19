@@ -30,7 +30,9 @@ Every command is `afkmode talk <command>`.
 | One-frame flicker, popping, jumping icons | `glitches <id> --from 07:00 --to 07:20 --crop <area>`: scans every frame and saves before/glitch/after strips of the strongest hits |
 | Short clip for a human | `clip <id> --from 01:10 --to 01:16` |
 | Where the cursor was, and clicks | `mouse <id> -t 06:45.5 [--window 3]`, or `--from 06:40 --to 06:55` for the path and every click in a range |
+| Keyboard and gamepad presses, releases and holds | `input <id> -t 06:45.5 [--window 3]`, or `--from 06:40 --to 06:55`. Optional `--device keyboard\|gamepad` |
 | Ring the logged cursor on images | add `--mark-cursor` to frames, sheet or range |
+| Caption the controls held in each image | add `--mark-input` to frames or sheet |
 | Keep unrelated desktop content out | add `--crop W:H:X:Y` to frames, sheet, range, glitches or mouse |
 | What the application reported about a moment | `context <id> -t 01:12.4` (states in force, events and notable moments from 10 s before to 3 s after, marks, refs, attachments covering it; `--before`/`--after` or `--window` to change the window, `--json` for JSON) |
 | The application's whole account of the session | `context <id> --timeline`, or `context.md` in the session folder |
@@ -38,6 +40,8 @@ Every command is `afkmode talk <command>`.
 Every command prints JSON with the path of each image and the `actual` timestamp of the decoded frame. Open the images with your file or image reading tool. Times in `transcript.md` (`[mm:ss.s]`) and `transcript.json` (seconds) share the recording's timeline, so they paste straight into these commands.
 
 **Cursor log.** Sessions recorded with the cursor log have a `mouse.csv`, and `session.json` → `recording.mouse` describes it (origin, monitors, any `warning`). `afkmode talk mouse` already converts the log to the recording's timeline, and to video pixels or, with `--crop`, crop pixels. Older and imported sessions have no log. The pointer is still drawn in their video (`draw_mouse`), so read its position from the frames instead. If `recording.mouse.warning` says the origin may be wrong, check one logged position against the pointer drawn in a frame before relying on the rest.
+
+**Input log.** `session.json` → `recording.input` describes the controls observed and the keyboard policy. Use `input` on transcript times to look up edges and holds. A keyboard entry named `key` is a masked letter. An empty window can reflect capture settings, loss of focus, unsupported hardware or a tap between polls. Check the input policy and the available devices before drawing conclusions from missing events.
 
 **Paused recordings.** If `session.json` → `recording.pauses` is not empty, the narrator paused the recording: the paused time is not in the file, so the video, audio and cursor jump at each join (`recording.active_intervals`, `offset_s`). A jump there is not a glitch in the application.
 
@@ -64,6 +68,7 @@ Work from the whole transcript:
   - **Reactions** ("what just happened", "why", "wait", a swear word) are paired with the nearest notable moment in the window, usually 1 to 5 seconds before the remark, as for the picture. When that moment has a `ref` (and `ref_file`), or an attachment covers it, follow the adapter's instructions for its `ref_kind` or `kind`, and put what that analysis found in the finding as **the application's evidence**, kept apart from what the frames show. When the adapter says nothing about a kind, name the attachment or ref in the finding and do not open it.
   - **Notable moments nobody spoke about** get one line each in the summary's method notes, never a finding by themselves.
 - **Pointing remarks.** The narrator may point ("right here", "where the cursor is", "this one", or the equivalent in another language), or say a click did nothing. Look up the cursor with `mouse` from the start of the remark and through it. A cursor that rests in one place while they speak marks the spot. Clicks in the window show what was clicked and whether anything answered. Do the same for any remark about one specific thing on screen, even without a pointing word.
+- **Input remarks.** For “j’appuie sur…”, “ça fait rien”, “the stick doesn’t…”, or feedback during gamepad play, use `input` over the seconds leading up to the remark and through it. Match the recorded presses, directions and holds to the application's response in nearby frames. A logged edge shows what the recorder observed. Use frames to establish whether the game reacted.
 
 ## 3. Gather visual evidence, only where it helps
 

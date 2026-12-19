@@ -79,6 +79,8 @@ Show this before the start button, in your own words, and make agreeing an expli
 
 The example's consent section (`example/index.html`) is a starting point.
 
+**Optional input capture.** If you enable `logInput: true`, explain that button names, stick directions and key timings will travel with the recording, including in live uploads. Set `consent.input: true` in `start()` only after the tester opts in. Make the game canvas focusable (for example, `tabindex="0"`) and let the tester focus it to play. Input is collected during recording while the canvas has focus in the visible, focused game page. The recorder reads physical key codes and supports controllers exposed by the browser with standard Gamepad API mapping. Which buttons are available depends on the browser and controller. Keep captured input private.
+
 ## API
 
 `createRecorder(options)` returns a `Recorder`. Nothing is captured until `start()`.
@@ -88,6 +90,8 @@ The example's consent section (`example/index.html`) is a starting point.
 | `canvas` | required | The game's `<canvas>` (WebGL, WebGL2 or 2D). |
 | `build` | `{}` | Build metadata stored in the bundle: `version`, `commit`, `branch`, anything else. The importer uses `version`, `commit` and `branch`. |
 | `metadata` | `{}` | Free-form JSON stored in the bundle and in `session.json` → `source.metadata`. Never put secrets or tokens here. |
+| `logInput` | `false` | Capture keyboard and standard-mapped gamepads when `consent.input` is also `true`. |
+| `logKeys` | `"game"` | Captures common game keys and masks WASD as `key`. `"all"` includes letter names and other common keys. `"off"` records gamepads only. |
 | `video.maxWidth`, `video.maxHeight` | `1280`, `720` | The recording is scaled down to fit (never up). The game's own rendering resolution is not touched. |
 | `video.fps` | `15` | Frames per second recorded. |
 | `video.bitsPerSecond` | `1500000` | Video bitrate target (1 to 2 Mbps suits 720p). |
@@ -143,7 +147,7 @@ Errors are `RecorderError` with a `code` from `ERRORS`:
 
 ## Uploading to your storage
 
-`putFile({ sessionId, path, blob, bytes, sha256, final })` is called once per file of the bundle: each media chunk and each pointer and event chunk while recording, then `manifest.json` last (`final: true`). Resolve when the file is stored; throw (or reject) to have it retried. Store it under `<sessionId>/<path>`. When `manifest.json` has arrived, every file it lists has too, so the folder is a complete bundle for `afkmode talk import-bundle`.
+`putFile({ sessionId, path, blob, bytes, sha256, final })` receives media chunks and any pointer, event and input chunks while recording, then `manifest.json` last (`final: true`). Resolve when the file is stored. Throw or reject to have it retried. Store it under `<sessionId>/<path>`. When `manifest.json` has arrived, every file it lists has too, so the folder is a complete bundle for `afkmode talk import-bundle`.
 
 - Authenticate it your way: your login session, a signed URL your server issues per file, a pre-signed object-store PUT. Nothing in the recorder knows about credentials.
 - Make it idempotent (a retry can send the same `path` twice) and accept only the paths of the bundle layout below, up to a size limit.
@@ -174,6 +178,7 @@ afkmode talk import-bundle BUNDLE [--project NAME] [--commit SHA] [--branch NAME
 - `--project` maps the recording onto a project of your afkmode registry (default `talk.default_project`). `--commit`, `--branch` and `--build` override the build metadata the game put in the bundle. When the commit exists in the project's checkout, its full hash and subject are recorded. The identity is never read from your current checkout.
 - `source` in `session.json` records the attribution: bundle id, recorder version and browser, the consent object, your `metadata`, `--tester`, where it was imported from and whether the recording was interrupted.
 - The result is a normal session: `recording.mkv` (video plus the microphone as FLAC on track 0), `mouse.csv`, `events.jsonl`, `transcript.md`/`.json` after local transcription. `afkmode talk frames|sheet|mouse|clip|glitches`, `--mark-cursor`, review and triage need nothing special. Frames hold only the game, so `--crop` is not needed.
+- Opted-in sessions also have `input.csv`. Use `afkmode talk input` on transcript times or `--mark-input` on frames and sheets.
 - `--no-process` imports only; `afkmode talk process` transcribes later (`process --pending` picks up every imported session).
 
 The importer treats a bundle as untrusted input: only files the manifest lists are read, each name must match the fixed layout, every file is size-checked and SHA-256-verified, the whole bundle is capped (`--max-gb`), output names are chosen by afkmode, and FFmpeg reads the media only as WebM/Matroska or MP4 (never letting it guess a format that could pull in other files). A bundle that fails any check leaves no session behind.
@@ -188,9 +193,10 @@ media/s001-000001.webm      media of segment 1 (one segment per stretch between 
 media/s002-000001.webm      segment 2 after the first resume ...   (.mp4 when the browser records MP4)
 pointer/000001.jsonl        pointer samples, one JSON object per line
 events/000001.jsonl         game events, one JSON object per line
+input/000001.csv            optional keyboard and gamepad transitions
 ```
 
-The chunks of one segment, concatenated in order, form one WebM (or fragmented MP4) file. Every name matches `media/sNNN-NNNNNN.(webm|mp4)`, `pointer/NNNNNN.jsonl` or `events/NNNNNN.jsonl`.
+The chunks of one segment, concatenated in order, form one WebM (or fragmented MP4) file. Track chunks follow the numbered paths shown above.
 
 `manifest.json`:
 
@@ -207,7 +213,8 @@ The chunks of one segment, concatenated in order, form one WebM (or fragmented M
 | `canvas` | The game canvas's pixel size at start, and `blank_at_start` (it read back empty at start, see Troubleshooting). |
 | `segments` | `[{ index, t0_unix, end_unix, last_data_unix, has_audio, parts: [paths] }]`. `t0_unix` is the browser's `MediaRecorder` start event, `end_unix` its stop, `last_data_unix` when its last chunk arrived. |
 | `pauses` | `[{ paused_at_unix, resumed_at_unix, stopped_while_paused? }]`. |
-| `tracks` | `{ pointer: [paths], events: [paths] }` in order. |
+| `tracks` | `{ pointer: [paths], events: [paths], input: [paths] }` in order. Older bundles omit `input`. |
+| `input` | Optional `{ key_policy: "game" \| "all" \| "off" }` for an opted-in input track. |
 | `parts` | Every file except the manifest: `{ path, kind, bytes, sha256 }`. |
 | `errors` | Notes from the recorder (microphone lost, canvas not drawable...). |
 
@@ -215,12 +222,14 @@ Pointer lines: `{ "t": unix seconds, "x", "y": position in the recorded frame's 
 
 Event lines: `{ "t": unix seconds, "event": name, ...your data }`.
 
+Input chunks have a `t,device,control,state` header. `t` is tester Unix time. The importer converts it to the joined recording clock in `input.csv`. A gamepad stick uses `dir=up`, `dir=up-right` and the other coarse directions, or `dir=center`. Buttons and keys use `down` and `up`. Use an importer that supports input parts for opted-in bundles.
+
 Compatibility: readers refuse a `version` they do not know. New optional fields may be added within version 1; a change that old importers would misread gets a new version.
 
 ### Timing and coordinates
 
 - The recorder copies the game canvas into a recording canvas of fixed size (fit inside `maxWidth`×`maxHeight`, never upscaled). If the game canvas later changes shape, it is letterboxed, and pointer positions are mapped through the same fit, so `x`, `y` always land on the recorded frame. CSS scaling and `devicePixelRatio` are accounted for, since positions are taken relative to the canvas element. Canvas `padding` is not supported (it shifts positions).
-- Each pause ends a `MediaRecorder` segment. On import every segment is remuxed and the segments are joined end to end, exactly like a paused desktop recording; pointer samples and events are mapped from wall-clock time onto that joined timeline, and anything from a pause is dropped.
+- Each pause ends a `MediaRecorder` segment. On import every segment is remuxed and the segments are joined end to end. Pointer samples, input and events are mapped from wall-clock time onto the joined timeline. Rows from pauses are dropped.
 - With a microphone, browsers start a segment's media with a short pre-roll before the `start` event: measured 0.04 to 0.24 s, and about 2 s on the first microphone use of a browser session. The segment's end, however, matches the `stop` time within a frame. So when a segment's media is longer than its wall-clock span, the importer anchors it at its end (`session.json` → `recording.segments[].anchor`, `preroll_s`). An interrupted segment uses `last_data_unix` as its end.
 - Measured accuracy after import (frames that paint the wall clock into the picture; a WebGL game drawing a marker under the pointer): frame times within 0.05 s of their true moment (under one frame at 15 FPS); the game's own pointer marker sits on the logged cursor (median 0.7 px) once the log is shifted by 0.02 to 0.04 s in Chrome and Edge, a constant lag of under half a frame at 15 FPS (about 12 to 18 px with the pointer moving at 400 px/s); clicks land on the game's click marks.
 

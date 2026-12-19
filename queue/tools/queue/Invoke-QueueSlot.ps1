@@ -16,7 +16,8 @@ param(
     [ValidateSet('', 'complete', 'park')][string]$Handover = '',
     # What the watcher knew when it picked the issue, for this run's slot-start ledger row.
     [string]$Unblocks = '',
-    [string]$Priority = ''
+    [string]$Priority = '',
+    [long]$DeadlineUtcTicks = 0
 )
 
 # One parallel slot: a child process of the watcher (AgentQueue.Host.ps1) that runs one task in its
@@ -60,7 +61,8 @@ try {
     else {
         $outcome = Invoke-QueueTask -RepoRoot $RepoRoot -Repository $Repository -Config $config -IssueNumber $IssueNumber -RunnerAgent $Agent `
             -AccountPin $Account -ModelOverride $Model -ThinkingOverride $Thinking -StartBranch $StartBranch -NoPublish:$NoPublish `
-            -StateRoot $stateRoot -Worktree -Review:$review -MaxFixRounds $fixRounds -Judgment:$judgment -RunId $RunId -OnPhase $onPhase
+            -StateRoot $stateRoot -Worktree -Review:$review -MaxFixRounds $fixRounds -Judgment:$judgment -RunId $RunId -OnPhase $onPhase `
+            -DeadlineUtc ([datetime]::new($DeadlineUtcTicks, [DateTimeKind]::Utc))
     }
 }
 catch {
@@ -99,13 +101,15 @@ try {
         }
         catch { Write-Warning "Could not retain the worktree of #${IssueNumber}; it is cleaned up as usual: $($_.Exception.Message)" }
     }
-    # A worktree with a keep record stays: this run kept it (released for an account reason, or
-    # retained above), or an earlier run did and this one never adopted it (it waited, or its claim was withdrawn).
-    $end = Complete-QueueSlotWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $target
-    $keep = [bool]$end.Kept
-    $cleanup = $end.Cleanup
-    if ($keep -and -not $retainedUntil) { Write-Host "Worktree of #$IssueNumber kept for the next claim (its keep record is in .agent-run\kept.json; its work is also on its recovery ref)." }
-    elseif ($null -ne $cleanup -and -not $cleanup.removed) { Write-Warning "Worktree of #$IssueNumber kept: $($cleanup.detail)" }
+    # A slot that reached its deadline before checkout preparation leaves any earlier worktree alone.
+    if (-not $outcome.PSObject.Properties['SkipWorktreeCleanup'] -or -not $outcome.SkipWorktreeCleanup) {
+        # A worktree with a keep record stays, whether this run kept it or an earlier run did.
+        $end = Complete-QueueSlotWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $target
+        $keep = [bool]$end.Kept
+        $cleanup = $end.Cleanup
+        if ($keep -and -not $retainedUntil) { Write-Host "Worktree of #$IssueNumber kept for the next claim (its keep record is in .agent-run\kept.json; its work is also on its recovery ref)." }
+        elseif ($null -ne $cleanup -and -not $cleanup.removed) { Write-Warning "Worktree of #$IssueNumber kept: $($cleanup.detail)" }
+    }
 }
 catch { Write-Warning "Worktree cleanup of #$IssueNumber failed: $($_.Exception.Message)" }
 # The evidence the issue comments named must have outlived the cleanup.

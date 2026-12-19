@@ -7,7 +7,7 @@
 - 🎥 **Screen and mic recording.** FFmpeg captures your screen (GPU-accelerated when available), your microphone and the cursor position. Nothing records until you start it.
 - 🧠 **Local transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper) runs on your GPU or CPU, so transcription never leaves your machine.
 - 🖼️ **Only the frames you need.** Exact frames, ranges, contact sheets and short clips are extracted on demand, never a folder of hundreds of screenshots.
-- 🔍 **Agent review and triage.** An agent reads the transcript and frames against your code, walks you through the findings one by one, and files only the issues you approve. Note that the review step sends the transcript and frames to your agent's model provider.
+- 🔍 **Agent review and triage.** An agent reads the transcript and frames against your code and lays the findings out on a local Triage Board in your browser: a zoomed thumbnail, a short title and the proposed fix for each, with optional before/after previews. You queue, discuss or drop each one, paste your decisions back, and the agent files the approved batch and talks through only what you marked Discuss. Note that the review step sends the transcript and frames to your agent's model provider.
 
 ## ⚡ Quick install (Windows)
 
@@ -43,7 +43,7 @@ afkmode talk list                      # sessions, newest first
 afkmode talk review [SESSION]          # open the agent review
 ```
 
-Each session is a folder holding `recording.mkv`, `transcript.md`, `transcript.json`, `session.json` and `mouse.csv`.
+Each session is a folder holding `recording.mkv`, `transcript.md`, `transcript.json`, `session.json` and, when captured, `mouse.csv` and `input.csv`.
 
 ## ⚙️ Basic config
 
@@ -99,7 +99,7 @@ Point and Talk: record your screen while you point at things and talk about what
 - **Transcription.** [faster-whisper](https://github.com/SYSTRAN/faster-whisper), run locally (CUDA when it works, CPU otherwise), with word timestamps, voice-activity detection and mixed-language speech. Transcription never leaves your machine. The optional review step (`afkmode talk review`, or `auto_review: true`) runs your agent CLI on the transcript and the frames it extracts, so that content goes to your agent's model provider.
 - **Evidence.** Exact frames, ranges, contact sheets, short clips, one-frame glitch scans and cursor lookups on demand. No screenshots are produced in bulk.
 - **Review.** The `point-and-talk-review` skill (in `skills/`) reads the transcript, pulls only the frames it needs, checks the code and your issues, and reports findings. It files issues only when you ask.
-- **Triage.** The `point-and-talk-triage` skill (in `skills/`) reuses the review's findings (or runs the review first), walks you through them one decision at a time, and files only the ones you approve as queue tasks, with screenshots, in the project's own repository. It never files without your explicit yes.
+- **Triage.** The `point-and-talk-triage` skill (in `skills/`) reuses the review's findings (or runs the review first), writes them to `findings.json` and opens the Triage Board (see below). It files what you queue there as tasks, with screenshots, in the project's own repository, and discusses in chat only what you marked Discuss. It never files without your explicit decisions.
 
 Depends only on `afkmode-core`.
 
@@ -150,13 +150,47 @@ afkmode talk context SESSION -t 01:12  # what the application reported about a m
 
 `talk.pause_hotkey` (default **Ctrl+Shift+Alt+S**) or `afkmode talk pause` pauses the running recording, whatever its project, and the same key resumes it. A press when nothing is recording does nothing. Holding the key toggles once. A press while a recording is starting, stopping, or still pausing or resuming gets the short "busy" blip and is ignored. The recording hotkey, `afkmode talk stop` or the Start-menu toggle stop a paused recording normally. It is joined, transcribed and reviewed once, like any other.
 
-Pausing is a real pause, not a mute. FFmpeg finishes its file and the cursor logger stops polling, so nothing from the pause is captured or written, not even to a temporary file. Resuming records a new segment with the same monitor, microphones and encoder (with `mic_device: default`, the microphone Windows records from now). When the recording stops, the segments are joined into one `recording.mkv` without the paused time, and the usual files follow: `transcript.md`, frames and clips, `mouse.csv` and `events.jsonl`, all on that joined timeline. Game events from a pause are dropped. A fraction of a second after each pause press (FFmpeg's last frames) may still be in the recording. The badge shows `PAUSED` with the time recorded so far, in its own colour, and says on its second line that nothing is recording. Two tones sound on pause (falling) and on resume (rising).
+Pausing is a real pause, not a mute. FFmpeg finishes its file and the cursor and input loggers stop polling, so nothing from the pause is captured or written, not even to a temporary file. Resuming records a new segment with the same monitor, microphones and encoder (with `mic_device: default`, the microphone Windows records from now). When the recording stops, the segments are joined into one `recording.mkv` without the paused time, and the usual files follow: `transcript.md`, frames and clips, `mouse.csv`, `input.csv` and `events.jsonl`, all on that joined timeline. Game events from a pause are dropped. A fraction of a second after each pause press (FFmpeg's last frames) may still be in the recording. The badge shows `PAUSED` with the time recorded so far, in its own colour, and says on its second line that nothing is recording. Two tones sound on pause (falling) and on resume (rising).
 
 Switching headsets needs no setting with `mic_device: default`: each recording starts on the device Windows records from, and when that default changes while recording (you turn another headset on, or unplug the one in use) the recording moves to the new device by itself, silently. It is a pause and an immediate resume: one to two seconds around the switch (FFmpeg starting again) are not recorded, and `session.json` lists it under `pauses` with `reason: mic_switch`. A named `mic_device` that is not connected no longer stops the recording: the Windows default is recorded instead and a message says so.
 
 `session.json` → `recording.pauses` lists when each pause started and ended. `recording.active_intervals` maps each recorded wall-clock span to the recording's clock: `{start_unix, end_unix, offset_s}`, where `offset_s` is the clock at `start_unix` (subtract `timeline.file_start` for the file timeline). If the join fails, or the recorder dies mid-session, the segments stay in the session's `segments/` folder and `afkmode talk process` joins them first.
 
 The pause hotkey never takes a recording hotkey's key: if they are the same, the listener reports the conflict and leaves pause unbound. `afkmode talk hotkeys --list` shows it. Rerun `afkmode talk setup` after changing it, so the listener restarts with the new key.
+
+### Review keyboard and gamepad input
+
+```text
+afkmode talk input SESSION -t 46:20 --window 3
+afkmode talk input SESSION --from 46:15 --to 46:30 --device gamepad
+afkmode talk frames SESSION -t 46:20 --mark-input
+afkmode talk sheet SESSION --around 46:20 --mark-input
+```
+
+`input` reports transitions, when each hold started and ended, and controls held at the requested time. The optional device filter also accepts `keyboard`. Frame captions use the decoded frame's timestamp. Windows polls at up to 120 Hz, so very short taps can be missed. XInput slots are named `gamepad0` through `gamepad3`. The log stores button, D-pad and trigger edges and changes between eight stick directions and center. A pause, keyboard focus loss or controller disconnect can end an observed hold. A control still held when observation resumes can register a new down edge. Overlapping masked letters retain their edges, but their individual hold lengths are unknown.
+
+### Privacy
+
+On Windows, `talk.capture.log_input` defaults to `true` and writes `input.csv` locally while the recording is active. `log_keys: game` allows arrows, WASD (each displayed as `key`), Space, Enter, Escape, Tab, Shift, Ctrl, Alt, function keys and number keys. `log_keys: all` also records the names of letter keys and other common keys. The logger reads key states and stores key names and timing. It never reads typed text or the clipboard. When `capture.window_title` is set, keyboard capture requires the named window to be in the foreground. Without a window title, the keyboard policy applies across the desktop during the recording.
+
+Set `log_keys: "off"` to keep gamepad logging and disable keyboard logging, or `log_input: false` to disable both. Key names and timing can still reveal what someone did. Keep the input log private and check any captions or review excerpts before sharing them.
+
+### Triage Board
+
+```text
+afkmode talk thumb SESSION --id F1 -t 01:12.4 [--crop W:H:X:Y] [--center X:Y] [--zoom 3]
+afkmode talk triage-page [SESSION] [--no-open]
+```
+
+The triage agent writes its findings to `findings.json` in the session folder: an ID, a two-to-four-word title, the section (`discuss`, `queue` or `no_action`), kind, size, priority, the quote and its time, the proposed fix in plain words, optional options, cause, existing issue and dependencies, and images. The triage skill's `PROCEDURE.md` documents every field. `thumb` makes a finding's images in the session's `triage/` folder: a zoomed crop centred on the logged cursor (or `--center`) for the thumbnail, and the full frame with the cursor ringed. Without a cursor log or a centre the thumbnail is the whole frame.
+
+`triage-page` checks `findings.json`, lists every problem it finds, and writes `triage.html` next to it, then opens it in your default browser (`--no-open` skips that). The page is generated by Python's standard library, needs no server or network, and loads only images inside the session folder. It shows:
+
+- **Needs discussion**: a card per item with its thumbnails, quote, proposed fix, clickable options and a note box. Items start as Discuss.
+- **Ready to queue**: one row per item with its thumbnail, title, proposed fix and tags. Items start as Queue. Click a row for the quote and full frame. Moving an item to Discuss or Drop, or clicking Note, opens a note box.
+- **Duplicates / no action**: collapsed. Items start as Drop.
+
+Click a thumbnail or a **Fix preview** badge to open it full size, with **Screenshot (Before)**, **Fix Preview (After)** and **Side-by-Side** tabs. Picking an option never changes an item's Queue, Discuss or Drop setting. The browser keeps your choices if you reload the page. The footer counts the decisions. **Copy triage decisions** copies one line of JSON (IDs per decision, chosen options and your notes) to paste into the agent's chat. It also shows the line in case the clipboard is unavailable.
 
 ### File an issue with evidence
 
@@ -182,9 +216,9 @@ Review the inventory. Create an empty issue titled `Point and Talk evidence migr
 
 Use a new dry run to verify the result. Open representative issues and comments as an authorized viewer to verify inline media. Resolve directory links and other manual references, including tracked reports, draft packets, wikis, discussions, cross-repository links and commit-pinned URLs. Approve cleanup separately only after the inventory is clear and access is verified. Branch deletion can leave historical objects in GitHub storage. The migration command leaves the branch and history intact.
 
-Other commands mirror what the review needs: `status`, `pause`, `process`, `import` (a video from any screen recorder), `import-bundle` (a [web recorder](web/README.md) bundle), `web-recorder`, `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `glitches`, `clip`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
+Other commands mirror what the review needs: `status`, `pause`, `process`, `import` (a video from any screen recorder), `import-bundle` (a [web recorder](web/README.md) bundle), `web-recorder`, `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `input`, `glitches`, `clip`, `thumb`, `triage-page`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
 
-A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata), `mouse.csv` and, when configured, `events.jsonl` and `artifacts/`. Times everywhere are seconds on the recording file's timeline, which leaves out paused time.
+A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata) and any captured `mouse.csv`, `input.csv`, `events.jsonl` and `artifacts/`, and after a triage `findings.json`, `triage.html` and `triage/`. Lookups use seconds on the recording file's timeline, which leaves out paused time.
 
 ### Configuration
 
@@ -210,6 +244,8 @@ talk:
     monitor: 0                            # or "cursor" (the screen the pointer is on); window_title: "My Game" (GDI capture), region: [x, y, w, h]
     fps: 30
     log_mouse: true                       # cursor position and clicks to mouse.csv
+    log_input: true                       # keyboard and gamepad transitions to input.csv
+    log_keys: game                        # game masks WASD, all includes letter names, "off" disables keys
     encoder: auto                         # auto = h264_nvenc when available, else libx264
     quality: 23
   transcription:

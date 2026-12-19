@@ -54,7 +54,8 @@ try {
 $fetchContext = @{
     Config = $section; User = ''; Auth = $null; Failure = ''
     Repository = [string]$section['Repository']
-    EngineRepository = if ($section['Repair']) { [string]$section['Repair']['EngineRepository'] } else { '' }
+    # Where the engine is fetched from. Not Repair.EngineRepository, which only says where engine faults are filed.
+    EngineRepository = if ($section['Engine']) { [string]$section['Engine']['Repository'] } else { '' }
 }
 foreach ($arg in $QueueArguments) {
     if ($arg -match '^/github-user:(.*)$') { $fetchContext.User = $Matches[1] }
@@ -225,9 +226,11 @@ $currentPath = Join-Path $copies 'current'
 $good = Read-Sha $goodPath
 $allowStale = $AllowStaleSettings.IsPresent -or @($QueueArguments | Where-Object { $_ -ieq '/allow-stale-settings' }).Count -gt 0
 $QueueArguments = @($QueueArguments | Where-Object { $_ -ine '/allow-stale-settings' })   # the engine's own launcher does not know it
-$action = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|help|tool)\b|^[/-]\?$' }).Count -gt 0
+$action = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(test|smoke|usage|init|stop|pause|resume|raw|dry-run|status|ready|help|tool|set)\b|^[/-]\?$' }).Count -gt 0
+$scheduled = @($QueueArguments | Where-Object { $_ -match '^/(at:|until:|for:|keep-awake$)' }).Count -gt 0
 # A command about the running watcher (or its slots): it keeps talking to the engine that watcher runs.
-$watcherCommand = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(stop|pause|resume|status)\b' }).Count -gt 0
+# /set:<key>:<value> (live settings) is one: it changes that watcher, never starts one.
+$watcherCommand = @($QueueArguments | Where-Object { $_ -match '^(/|-|--)?(stop|pause|resume|status|set)\b' }).Count -gt 0
 # /tool:<Name> [arguments]: runs one script of the engine's tools\queue folder for this project, so a project
 # reaches every engine command through START_AGENT_QUEUE.cmd without a forwarding script of its own.
 $toolName = ''
@@ -324,16 +327,22 @@ while ($true) {
     & (Join-Path $copy 'tools\queue\START_AGENT_QUEUE.cmd') @QueueArguments
     $code = $LASTEXITCODE
     $reached = Test-Path -LiteralPath $started
+    $activeSeconds = $clock.Elapsed.TotalSeconds
+    if ($scheduled -and $reached) {
+        # Waiting for a scheduled start does not count as healthy watcher time.
+        $activeSeconds = ([datetime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($started)).TotalSeconds
+    }
     if ($reached) { Remove-Item -LiteralPath $started }
     # "Good" needs a watcher that got going and did not die in its first minute (one stopped with Ctrl+C
     # takes this launcher with it, so the watcher records itself after that minute too).
     # A helper command (/status, /stop, /dry-run...) never makes an engine good: only a watcher run does.
-    $healthy = $reached -and -not $action -and ($code -eq 0 -or $clock.Elapsed.TotalSeconds -ge 60)
+    $healthy = $reached -and -not $action -and ($code -eq 0 -or $activeSeconds -ge 60)
     if ($healthy) {
         [IO.File]::WriteAllText($goodPath, $wanted)
         $good = $wanted
     }
-    if ($action -or $code -eq 0 -or $healthy -or $usedRollback -or -not $good -or $good -eq $wanted -or $clock.Elapsed.TotalSeconds -ge 60) {
+    # A runtime retry would re-resolve the window (possibly for tomorrow). Report the error instead.
+    if ($scheduled -or $action -or $code -eq 0 -or $healthy -or $usedRollback -or -not $good -or $good -eq $wanted -or $clock.Elapsed.TotalSeconds -ge 60) {
         if (-not $action -and $code -eq 0) { Remove-OldEngineCopies -Keep @($wanted, $good, (Read-Sha $currentPath), $pinSetting) -Failed $failedShas }
         exit $code
     }

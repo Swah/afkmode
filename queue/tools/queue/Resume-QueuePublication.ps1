@@ -34,8 +34,7 @@ $lockPath = Join-Path (Get-QueueRunRoot $RepoRoot) 'queue-host.lock'
 $lock = [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
 try {
     if (-not (Test-QueueWorkingTreeClean $RepoRoot)) { throw 'Recovery publication requires a clean dedicated checkout.' }
-    $null = Invoke-QueueGitChecked $RepoRoot @('fetch', 'origin', "refs/heads/$RecoveryBranch")
-    $expected = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'FETCH_HEAD')
+    $expected = Invoke-QueueIsolatedFetch $RepoRoot "refs/heads/$RecoveryBranch"
     if ((Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD')) -ne $expected) { throw 'HEAD must already equal the specified remote recovery commit. Review it in a dedicated checkout first.' }
     $null = Assert-QueueGitLfsReady $RepoRoot
     $config = Get-QueueConfig $RepoRoot

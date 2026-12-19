@@ -47,6 +47,10 @@ rem   /profile:<account>  pin one account: provider:name (claude:main, codex:alp
 rem                       bare name from the queue settings. Default auto. A pinned account
 rem                       waits out its own limit instead of moving to another.
 rem   /once               process at most one task, then exit
+rem   /at:HH:mm           wait until the next occurrence of a local time
+rem   /until:HH:mm        stop claiming at the next local time after start
+rem   /for:6h             claim for a duration from the scheduled start (or now)
+rem   /keep-awake         inhibit Windows idle sleep while waiting, working and draining
 rem   /dry-run            show the next task and which account/model would run it; claims
 rem                       nothing
 rem   /no-publish         commit locally, push nothing
@@ -86,6 +90,21 @@ rem   /stop-issue:<n>:discard  the same, but the run's work is deleted, not kept
 rem   /resume-issue:<n>   put a stopped issue back to agent:ready; the kept work is restored
 rem   /pause, /resume     keep polling but claim nothing / undo
 rem
+rem Live settings of the running watcher (no restart; running tasks are never interrupted).
+rem Several may be combined in one call; each is checked first and nothing changes if one is
+rem invalid or no watcher runs. /status shows what is in effect ("runtime").
+rem   /set:parallel:<n>   parallel limit 1-16: a higher limit claims more slots within seconds;
+rem                       a lower one starts no new slot until fewer run (running ones finish).
+rem                       A serial watcher (Parallel 1, RunBudget off) moves to worktree slots
+rem                       after its current task
+rem   /set:profile:<account>  pin the next claims to one account (provider:name or a configured
+rem                       name, as /profile:); /set:profile:auto removes the pin. Task account
+rem                       pins still intersect with it; reserves and billing rules are unchanged
+rem   /set:agent:<agent>  pin the next claims to one runtime (codex, claude, qwen, antigravity);
+rem                       /set:agent:auto removes the pin
+rem   /set:drain:on       drain mode for the next claims (as /drain); /set:drain:off ends it
+rem   /set:reset          back to the values the watcher was started with
+rem
 rem Stop the watcher with "START_AGENT_QUEUE.cmd /stop": the current task finishes,
 rem nothing new is claimed, and it exits (drain). Ctrl+C aborts active work now: every
 rem worker is stopped at once (a commit or push in progress gets up to 30 s), its work is kept
@@ -114,6 +133,11 @@ set "QUEUE_NO_PUBLISH="
 set "QUEUE_DRAIN="
 set "QUEUE_ACTION=run"
 set "QUEUE_RAW="
+set "QUEUE_SET_ARGS="
+set "AFK_QUEUE_SCHEDULE_AT="
+set "AFK_QUEUE_SCHEDULE_UNTIL="
+set "AFK_QUEUE_SCHEDULE_FOR="
+set "AFK_QUEUE_SCHEDULE_AWAKE="
 
 :parse
 if "%~1"=="" goto :parsed
@@ -123,6 +147,10 @@ if /i "%ARG%"=="-?" goto :usage
 if /i "%ARG%"=="/help" goto :usage
 if /i "%ARG%"=="--help" goto :usage
 if /i "%ARG%"=="/once" (set "QUEUE_ONCE=1" & shift & goto :parse)
+if /i "%ARG:~0,4%"=="/at:" goto :schedule_at
+if /i "%ARG:~0,7%"=="/until:" goto :schedule_until
+if /i "%ARG:~0,5%"=="/for:" goto :schedule_for
+if /i "%ARG%"=="/keep-awake" goto :schedule_awake
 if /i "%ARG%"=="/dry-run" (set "QUEUE_DRYRUN=1" & shift & goto :parse)
 if /i "%ARG%"=="/no-publish" (set "QUEUE_NO_PUBLISH=1" & shift & goto :parse)
 rem /allow-stale-settings is acted on by Launch-AgentQueue.ps1 (it removes it); accepted here as a no-op if this file is run directly
@@ -147,6 +175,7 @@ if /i "%ARG:~0,13%"=="/github-user:" (set "QUEUE_GITHUB_USER=%ARG:~13%" & shift 
 if /i "%ARG:~0,6%"=="/poll:" (set "QUEUE_POLL=%ARG:~6%" & shift & goto :parse)
 if /i "%ARG:~0,10%"=="/parallel:" (set "QUEUE_PARALLEL=%ARG:~10%" & shift & goto :parse)
 if /i "%ARG:~0,6%"=="/repo:" (set "QUEUE_REPO=%ARG:~6%" & shift & goto :parse)
+if /i "%ARG:~0,5%"=="/set:" goto :parse_set
 if "%ARG:~0,1%"=="/" (
     echo ERROR: Unknown option: %ARG%
     echo.
@@ -174,7 +203,64 @@ echo ERROR: Unexpected argument: %ARG%
 echo.
 goto :usage
 
+:parse_set
+rem /set:<key>:<value> -> Supervise-AgentQueue.ps1 set -<Key> <value>; the value keeps its own colons (claude:main).
+set "QUEUE_ACTION=set"
+set "SET_KEY="
+set "SET_VALUE="
+for /f "tokens=1,* delims=:" %%a in ("%ARG:~5%") do (set "SET_KEY=%%a" & set "SET_VALUE=%%b")
+if /i "%SET_KEY%"=="reset" if not defined SET_VALUE (set "QUEUE_SET_ARGS=%QUEUE_SET_ARGS% -Reset" & shift & goto :parse)
+if /i "%SET_KEY%"=="drain" if not defined SET_VALUE set "SET_VALUE=on"
+if not defined SET_VALUE goto :set_usage
+if /i "%SET_KEY%"=="parallel" (set "QUEUE_SET_ARGS=%QUEUE_SET_ARGS% -Parallel %SET_VALUE%" & shift & goto :parse)
+if /i "%SET_KEY%"=="profile" (set "QUEUE_SET_ARGS=%QUEUE_SET_ARGS% -Account %SET_VALUE%" & shift & goto :parse)
+if /i "%SET_KEY%"=="account" (set "QUEUE_SET_ARGS=%QUEUE_SET_ARGS% -Account %SET_VALUE%" & shift & goto :parse)
+if /i "%SET_KEY%"=="agent" (set "QUEUE_SET_ARGS=%QUEUE_SET_ARGS% -Agent %SET_VALUE%" & shift & goto :parse)
+if /i "%SET_KEY%"=="drain" (set "QUEUE_SET_ARGS=%QUEUE_SET_ARGS% -Drain %SET_VALUE%" & shift & goto :parse)
+:set_usage
+echo ERROR: Unknown live setting: %ARG%
+echo   use /set:parallel:^<1-16^>, /set:profile:^<account^|auto^>, /set:agent:^<agent^|auto^>,
+echo   /set:drain:on^|off or /set:reset (several may be combined)
+exit /b 1
+
+:schedule_at
+if defined AFK_QUEUE_SCHEDULE_AT goto :schedule_duplicate
+set "AFK_QUEUE_SCHEDULE_AT=%ARG%"
+shift
+goto :parse
+
+:schedule_until
+if defined AFK_QUEUE_SCHEDULE_UNTIL goto :schedule_duplicate
+set "AFK_QUEUE_SCHEDULE_UNTIL=%ARG%"
+shift
+goto :parse
+
+:schedule_for
+if defined AFK_QUEUE_SCHEDULE_FOR goto :schedule_duplicate
+set "AFK_QUEUE_SCHEDULE_FOR=%ARG%"
+shift
+goto :parse
+
+:schedule_awake
+if defined AFK_QUEUE_SCHEDULE_AWAKE goto :schedule_duplicate
+set "AFK_QUEUE_SCHEDULE_AWAKE=1"
+shift
+goto :parse
+
+:schedule_duplicate
+echo ERROR: Supply each scheduling option once.
+exit /b 1
+
 :parsed
+set "QUEUE_SCHEDULE="
+if defined AFK_QUEUE_SCHEDULE_AT set "QUEUE_SCHEDULE=-ScheduleFromLauncher"
+if defined AFK_QUEUE_SCHEDULE_UNTIL set "QUEUE_SCHEDULE=-ScheduleFromLauncher"
+if defined AFK_QUEUE_SCHEDULE_FOR set "QUEUE_SCHEDULE=-ScheduleFromLauncher"
+if defined AFK_QUEUE_SCHEDULE_AWAKE set "QUEUE_SCHEDULE=-ScheduleFromLauncher"
+if defined QUEUE_SCHEDULE if not "%QUEUE_ACTION%"=="run" (
+    echo ERROR: Scheduling options apply to queue starts and /dry-run.
+    exit /b 1
+)
 set "PS=powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File"
 rem Started from a PowerShell 7 terminal, cmd passes PowerShell 7's module path on to Windows
 rem PowerShell, which then cannot load its own modules (Import-PowerShellDataFile is missing).
@@ -196,6 +282,7 @@ if /i "%QUEUE_ACTION%"=="pause" goto :act_pause
 if /i "%QUEUE_ACTION%"=="status" goto :act_status
 if /i "%QUEUE_ACTION%"=="ready" goto :act_ready
 if /i "%QUEUE_ACTION%"=="resume" goto :act_resume
+if /i "%QUEUE_ACTION%"=="set" goto :act_set
 goto :watcher
 
 :act_test
@@ -268,6 +355,24 @@ exit /b %ERRORLEVEL%
 %PS% "%LAUNCHER_DIR%Stop-AgentQueue.ps1" -Resume
 exit /b %ERRORLEVEL%
 
+:act_set
+rem Startup options would be silently ignored here: say so instead.
+set "SET_CONFLICT="
+if defined QUEUE_AGENT_SET set "SET_CONFLICT=1"
+if defined QUEUE_PARALLEL set "SET_CONFLICT=1"
+if defined QUEUE_PROFILE set "SET_CONFLICT=1"
+if defined QUEUE_DRAIN set "SET_CONFLICT=1"
+if defined QUEUE_ONCE set "SET_CONFLICT=1"
+if defined QUEUE_DRYRUN set "SET_CONFLICT=1"
+if defined QUEUE_POLL set "SET_CONFLICT=1"
+if defined SET_CONFLICT goto :set_conflict
+%PS% "%LAUNCHER_DIR%Supervise-AgentQueue.ps1" set %QUEUE_SET_ARGS%
+exit /b %ERRORLEVEL%
+:set_conflict
+echo ERROR: /set changes the running watcher and takes only /set:... options. Use /set:agent:^<agent^>,
+echo   /set:parallel:^<n^>, /set:profile:^<account^> and /set:drain:on^|off instead of the startup options.
+exit /b 1
+
 :watcher
 
 rem ---- the watcher ------------------------------------------------------------
@@ -292,7 +397,7 @@ if defined QUEUE_NO_PUBLISH set "QUEUE_ARGS=%QUEUE_ARGS% -NoPublish"
 if defined QUEUE_DRAIN set "QUEUE_ARGS=%QUEUE_ARGS% -Drain"
 
 echo Starting the agent queue: %QUEUE_ARGS%
-%PS% "%LAUNCHER_DIR%Start-AgentQueue.ps1" %QUEUE_ARGS%
+%PS% "%LAUNCHER_DIR%Start-AgentQueue.ps1" %QUEUE_ARGS% %QUEUE_SCHEDULE%
 exit /b %ERRORLEVEL%
 
 :usage
@@ -305,6 +410,10 @@ echo   thinking   none, low, medium, high, xhigh, max
 echo.
 echo   /profile:^<account^>   pin one account, e.g. claude:main or codex:alpha
 echo   /once                one task, then exit
+echo   /at:HH:mm            wait until the next local time
+echo   /until:HH:mm         stop claiming at a local time and finish active tasks
+echo   /for:6h              set a claim window from start, e.g. 6h, 90m or 30s
+echo   /keep-awake          inhibit Windows idle sleep for a scheduled run
 echo   /dry-run             show what would run next; claim nothing
 echo   /no-publish          commit locally, push nothing
 echo   /drain               spend what is left of every account (no floor, 1%% reserve)
@@ -328,6 +437,14 @@ echo   /stop-issue:^<n^>      stop only issue n's worker now, keep its work, par
 echo                        agent:blocked (append :discard to delete its work instead)
 echo   /resume-issue:^<n^>    put a stopped issue back to agent:ready (work restored)
 echo   /pause  /resume      keep polling but claim nothing / undo
+echo.
+echo   Live settings of the running watcher (no restart; running tasks continue):
+echo   /set:parallel:^<n^>    parallel limit 1-16 (lower: running slots finish, none start)
+echo   /set:profile:^<account^>  pin the next claims to an account; /set:profile:auto unpins
+echo   /set:agent:^<agent^>   pin the next claims to codex, claude, qwen or antigravity; auto unpins
+echo   /set:drain:on^|off     drain mode for the next claims
+echo   /set:reset           back to the values the watcher started with
+echo   e.g. START_AGENT_QUEUE.cmd /set:parallel:4 /set:profile:claude:main
 echo.
 echo See docs\queue.md. Open the header of this file for details.
 exit /b 1

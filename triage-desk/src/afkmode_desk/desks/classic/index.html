@@ -1,0 +1,881 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Triage Desk</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #10141c; --panel: #171c26; --raised: #202735; --hover: #293448;
+  --ink: #f0f3fa; --soft: #afbbce; --line: #323d50; --hi: #94bbff; --mint: #6de2c2;
+  --accept: #71e4b2; --reject: #ff938c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px/1.5 system-ui, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); height: 100dvh; display: flex; flex-direction: column; }
+button, input, select, textarea { color: inherit; font: inherit; border: 1px solid var(--line); border-radius: 7px; background: var(--raised); padding: 7px 10px; min-width: 0; }
+button, select, input[type=checkbox] { cursor: pointer; }
+button { font-weight: 550; }
+button:hover:enabled { background: var(--hover); border-color: var(--hi); }
+button:disabled { opacity: .48; cursor: default; }
+:focus-visible { outline: 2px solid var(--hi); outline-offset: 2px; }
+input[type=checkbox] { accent-color: var(--mint); }
+a { color: var(--hi); }
+header, .between, .nav, .top, .chips, .actions { display: flex; gap: 8px; align-items: center; }
+.between, .nav { justify-content: space-between; }
+header { padding: 12px 18px; background: var(--panel); border-bottom: 1px solid var(--line); gap: 14px; font-size: 13px; }
+header h1 { font-size: 16px; margin: 0; color: var(--mint); white-space: nowrap; }
+header .objective { color: var(--soft); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+header .progress { font-variant-numeric: tabular-nums; white-space: nowrap; margin-left: auto; }
+#btnDone { color: var(--mint); }
+header button.done { border-color: var(--mint); }
+.bar { height: 5px; background: var(--line); border-radius: 3px; overflow: hidden; margin-top: 5px; min-width: 130px; }
+.bar > div { height: 100%; background: var(--mint); }
+#savedNote { font-size: 12px; color: var(--soft); white-space: nowrap; }
+#savedNote button { color: var(--reject); }
+main { flex: 1; display: grid; grid-template-columns: clamp(295px, 23vw, 380px) minmax(0, 1fr); min-height: 0; }
+#work { display: grid; grid-template-columns: minmax(0, 1fr) clamp(324px, 25vw, 405px); min-height: 0; }
+#panel, #detail, #items { overflow: auto; min-height: 0; scrollbar-color: #425068 transparent; scrollbar-width: thin; }
+#list, #panel { background: var(--panel); }
+#list { display: flex; flex-direction: column; border-right: 1px solid var(--line); min-height: 0; }
+#listToggle, #listClose { display: none; }
+.filters { padding: 14px; border-bottom: 1px solid var(--line); display: grid; grid-template-columns: 1fr 1fr; gap: 8px; font-size: 13px; }
+.filters input, .filters .between { grid-column: 1 / -1; }
+.filters select { padding: 6px; }
+#matchCount { color: var(--soft); font-size: 12px; }
+.item { position: relative; padding: 12px 14px; border-bottom: 1px solid var(--line); border-left: 3px solid transparent; }
+.item:hover { background: var(--raised); }
+.item.current { background: #20324a; border-left-color: var(--hi); }
+.item .top { gap: 7px; font-size: 12px; color: var(--soft); flex-wrap: wrap; }
+.item .title { background: none; border: 0; padding: 0; text-align: left; font-size: 14px; line-height: 1.4; margin-top: 5px; width: 100%; overflow-wrap: anywhere; }
+.item .title:hover { background: none; color: var(--hi); }
+.item .title::before { content: ""; position: absolute; inset: 0; }
+.item .badge { margin-left: auto; }
+.item .agentMark { color: var(--mint); font-weight: 600; }
+.badge { font-size: 12px; font-weight: 650; padding: 2px 8px; border-radius: 6px; color: var(--tone, var(--soft)); background: color-mix(in srgb, currentColor 12%, transparent); }
+.badge.hint { position: relative; background: transparent; border: 1px dashed #73839a; z-index: 1; }
+.badge.hint:hover { background: var(--tone); color: var(--bg); border-color: var(--tone); }
+.strong { color: #ff9c8c; font-weight: 650; }
+#detail { padding: 0 clamp(18px, 2.3vw, 46px) 48px; overflow-wrap: anywhere; }
+#detail > * { max-width: 820px; margin-inline: auto; }
+.nav { padding: 16px 0; font-size: 13px; color: var(--soft); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.nav button { padding: 5px 9px; color: var(--ink); }
+.nav #undecided { color: var(--hi); }
+kbd { font: 12px ui-monospace, monospace; border: 1px solid #576377; color: var(--soft); border-radius: 4px; padding: 1px 4px; }
+#detail h2 { margin-block: 12px 16px; font-size: clamp(22px, 1.8vw, 30px); line-height: 1.22; letter-spacing: -.02em; }
+.chips { flex-wrap: wrap; margin-block: 22px 12px; }
+.chip { font-size: 13px; background: var(--raised); border-radius: 5px; padding: 3px 8px; color: var(--soft); }
+.chip b { font-weight: 600; }
+.id { font-weight: 650; color: var(--hi); margin-right: 4px; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+h3 { margin: 0 0 10px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .09em; color: var(--soft); }
+.suggest { position: relative; background: #192941; border-color: #395b84; }
+.suggest h3 { margin: 0; color: var(--hi); }
+.suggest .between { gap: 10px; flex-wrap: wrap; }
+.suggest p { margin: 8px 0 0; color: #d7e3f5; }
+.suggest button { background: var(--tone); color: var(--bg); padding: 6px 12px; border: 0; font-weight: 700; }
+.suggest button:enabled::before { content: ""; position: absolute; inset: 0; }
+.suggest button:hover:enabled { background: color-mix(in srgb, var(--tone) 80%, white); }
+.suggest:has(button:enabled:hover) { border-color: var(--tone); }
+.suggest button:disabled { opacity: 1; background: transparent; color: var(--tone); padding-inline: 0; }
+.suggest a { position: relative; z-index: 1; }
+.body { font-size: 16px; line-height: 1.65; }
+.body p { margin: 0 0 12px; }
+.body p:last-child { margin: 0; }
+.body code { background: var(--raised); color: #f0c987; padding: 1px 4px; border-radius: 4px; font-size: .88em; }
+.body a { text-underline-offset: 3px; }
+.words { border-left: 3px solid var(--mint); background: #16262c; font-size: 17px; }
+.words h3 { color: var(--mint); }
+#panel { border-left: 1px solid var(--line); padding: 0 18px 22px; }
+.group { padding: 18px 0; border-bottom: 1px solid var(--line); }
+.group > .between { margin-bottom: 12px; }
+.group > .between h3 { margin: 0; }
+.group h3 { color: #d4dcec; }
+.verdicts { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.verdicts button { padding: 8px 10px; color: var(--tone, var(--soft)); text-align: left; }
+.verdicts button:hover::after, .verdicts:not(:has(button:hover)) button:focus-visible::after {
+  content: attr(aria-description); position: absolute; z-index: 2; top: calc(100% + 5px); left: 0;
+  width: max-content; max-width: min(245px, 80vw); padding: 6px 10px; border-radius: 6px;
+  background: var(--ink); color: var(--bg); box-shadow: 0 3px 12px #0006; pointer-events: none;
+  font-size: 13px; font-weight: 500;
+}
+.verdicts button:nth-child(even)::after { left: auto; right: 0; }
+.verdicts button kbd { float: right; margin-top: 2px; }
+.verdicts button.on { color: var(--bg); background: var(--tone); border-color: var(--tone); }
+.verdicts button.on:hover { background: color-mix(in srgb, var(--tone) 85%, white); }
+.verdicts button.on kbd { color: inherit; border-color: currentColor; }
+.verdicts .clear { font-weight: 400; background: transparent; }
+.field { margin-top: 10px; }
+.field label { display: block; font-size: 13px; color: var(--soft); margin-bottom: 4px; }
+.field select, .field input, .field textarea { width: 100%; padding: 7px; }
+.field textarea { min-height: 68px; resize: vertical; display: block; }
+::placeholder { color: #95a4bc; }
+.row3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 6px; }
+.row3 .field { min-width: 0; }
+.row3 select { font-size: 13px; padding-inline: 4px; }
+.flags { display: flex; gap: 7px; flex-wrap: wrap; }
+.flags label { display: flex; align-items: center; gap: 6px; font-size: 13px; border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; cursor: pointer; user-select: none; }
+.flags label:hover { border-color: var(--hi); }
+.flags input { margin: 0; width: 14px; height: 14px; }
+.flags label:has(:checked) { color: var(--mint); border-color: #459a89; background: #15312f; }
+.flags .agentFlag { width: 100%; padding: 9px 10px; gap: 10px; font-size: 14px; background: var(--raised); }
+.agentFlag small { display: block; color: var(--soft); font-size: 12px; }
+.related .rel { display: block; width: 100%; background: transparent; text-align: left; padding: 8px 0; border: none; }
+.related .rel b { color: var(--hi); }
+.related .why, .help, .empty { font-size: 12px; color: var(--soft); font-weight: 400; }
+.help, .empty { padding: 14px 0; }
+.fatal { margin: 40px auto; max-width: 720px; color: var(--reject); white-space: pre-wrap; }
+@media (max-width: 1100px) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  #list { display: none; }
+  #list.open { display: flex; position: fixed; inset: 0 auto 0 0; width: min(360px, 100vw); z-index: 5; }
+  #list.open + #listShade { display: block; position: fixed; inset: 0; background: #060a1299; z-index: 4; border: 0; }
+  #listToggle, #listClose { display: block; }
+  header { gap: 8px; padding: 10px; }
+  header .objective { display: none; }
+}
+@media (max-width: 760px) {
+  header { flex-wrap: wrap; }
+  header h1 { font-size: 14px; }
+  header .progress { min-width: 0; }
+  .bar { min-width: 90px; }
+  #work { display: block; overflow: auto; }
+  #detail, #panel { overflow: visible; padding: 0 14px; }
+  #panel { border-top: 1px solid var(--line); }
+  .nav kbd { display: none; }
+  #savedNote { margin-right: auto; }
+}
+.frames { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 12px; }
+.frame { border: 2px solid var(--line); border-radius: 6px; overflow: hidden; background: var(--raised); }
+.frame.picked { border-color: var(--accept); }
+.frame.extra { opacity: .8; }
+.frame img { width: 100%; display: block; cursor: zoom-in; background: #000; max-height: 260px; object-fit: contain; }
+.frame .meta { padding: 6px 8px; font-size: 12px; }
+.frame .meta .name { color: var(--soft); word-break: break-all; }
+.frame label { display: flex; gap: 6px; align-items: center; margin-top: 4px; cursor: pointer; }
+.frame input[type=text] { width: 100%; margin-top: 4px; font: inherit; font-size: 12px; padding: 3px 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--ink); }
+.clip video { width: 100%; display: block; background: #000; border-radius: 6px; aspect-ratio: 16 / 9; }
+.clipbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.clipbar button { padding: 4px 9px; font-size: 13px; }
+.clipbar .moment { color: var(--mint); font-variant-numeric: tabular-nums; }
+.clipbar .speed.on { border-color: var(--hi); color: var(--hi); }
+.clipbar #clipTime { font: 13px ui-monospace, monospace; color: var(--ink); margin-left: auto; }
+.clipbar #grab { color: var(--bg); background: var(--accept); border-color: var(--accept); }
+.clipbar #grab:hover:enabled { background: color-mix(in srgb, var(--accept) 80%, white); }
+.clip .status { color: var(--soft); font-size: 13px; padding: 8px 0; }
+.clip .status.bad { color: var(--reject); }
+a[data-t] { font-variant-numeric: tabular-nums; }
+#lightbox, #drawer, #reportbox { position: fixed; inset: 0; background: rgba(0,0,0,.78); display: none; z-index: 10; }
+#lightbox { align-items: center; justify-content: center; cursor: zoom-out; }
+#lightbox img { max-width: 96vw; max-height: 92vh; }
+#lightbox .cap { position: absolute; bottom: 10px; left: 0; right: 0; text-align: center; color: #fff; font-size: 13px; }
+#drawer .inner, #reportbox .inner { position: absolute; right: 0; top: 0; bottom: 0; width: min(720px, 92vw); background: var(--bg); overflow: auto; padding: 18px 22px; }
+#reportbox .inner { left: 50%; transform: translateX(-50%); right: auto; width: min(900px, 94vw); }
+#reportbox pre { white-space: pre-wrap; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 12px; font-size: 12.5px; }
+.close { float: right; font: inherit; border: 1px solid var(--line); background: var(--raised); color: var(--ink); border-radius: 5px; padding: 3px 9px; cursor: pointer; }
+</style>
+<style id="tones"></style>
+</head>
+<body>
+<header>
+  <button id="listToggle" aria-controls="list" aria-expanded="false">Items</button>
+  <h1 id="setTitle">Triage</h1>
+  <div class="objective" id="setSubtitle"></div>
+  <div class="progress"><span id="progressText"></span><div class="bar"><div id="progressBar" style="width:0"></div></div></div>
+  <span id="savedNote" role="status"></span>
+  <button id="btnSummary">Set</button>
+  <button id="btnReport" title="The choices as the agent will read them">Report</button>
+  <button id="btnDone" title="Mark the triage finished, so the agent knows it can act on it">Mark done</button>
+</header>
+<main>
+  <aside id="list">
+    <div class="filters">
+      <div class="between"><strong id="listHeading">Items</strong><span id="matchCount"></span><button id="listClose">Close</button></div>
+      <input id="fText" type="search" aria-label="Search" placeholder="Search…" title="Filter by id, title or text">
+      <select id="fVerdict" title="Filter by your verdict"><option value="">All verdicts</option><option value="none">Not decided</option></select>
+      <select id="fFlag" title="Filter by flag"><option value="">All flags</option></select>
+    </div>
+    <div id="items"></div>
+  </aside>
+  <button hidden id="listShade" aria-label="Dismiss the list"></button>
+  <div id="work"><section id="detail"></section>
+  <aside id="panel"></aside></div>
+</main>
+<div id="lightbox"><img alt=""><div class="cap"></div></div>
+<div id="drawer"><div class="inner"></div></div>
+<div id="reportbox"><div class="inner"></div></div>
+<script>
+"use strict";
+// The classic desk: talks only to the Triage Desk API (docs/contract.md). Everything project-shaped comes from the set.
+let D = null, S = null, current = 0;
+let V = {}, FIELDS = [], EDIT = [], FLAGS = [], PRIMARY = [], LINKS = [], NOUN = {};
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const cap = s => s ? s[0].toUpperCase() + s.slice(1) : s;
+const CLEAR_HELP = "Undo the verdict. Keep notes and flags.";
+const FRAME_RE = /[\w.-]+\.(?:jpg|jpeg|png|webp)/gi;
+
+// --- text: paragraphs, `code`, **bold**, [links](https://…), the set's link rules, frame names and times ---
+function fillUrl(url, m) { return url.replace(/\$(\d)/g, (_, n) => encodeURIComponent(m[+n] ?? "")); }
+
+function inline(text, item) {
+  const frames = new Set((item?.frames || []).map(f => f.file));
+  const rules = [
+    { re: /`([^`]+)`/g, out: m => `<code>${inline(m[1], item)}</code>` },
+    { re: /\*\*([^*]+)\*\*/g, out: m => `<b>${inline(m[1], item)}</b>` },
+    { re: /\[([^\]]+)\]\((https?:[^)\s]+)\)/g, out: m => `<a href="${esc(m[2])}" target="_blank" rel="noreferrer">${esc(m[1])}</a>` },
+    ...LINKS.map(l => ({ re: l.re, out: m => l.item
+      ? `<a href="#" data-rel="${esc(m[0])}">${esc(m[0])}</a>`
+      : `<a href="${esc(fillUrl(l.url, m))}" target="_blank" rel="noreferrer">${esc(m[0])}</a>` })),
+    { re: FRAME_RE, out: m => frames.has(m[0]) ? `<a href="#" data-frame="${esc(m[0])}">${esc(m[0])}</a>` : esc(m[0]) },
+  ];
+  if (hasRecording()) rules.push({ re: TIME_RE, out: m => `<a href="#" data-t="${+m[1] * 60 + +m[2]}" title="Go to just before ${esc(m[0])} in the recording, paused">${esc(m[0])}</a>` });
+  let out = "", pos = 0;
+  while (pos < text.length) {
+    let best = null;
+    for (const r of rules) {
+      r.re.lastIndex = pos;
+      const m = r.re.exec(text);
+      if (m && m[0].length && (!best || m.index < best.m.index)) best = { r, m };
+    }
+    if (!best) break;
+    out += esc(text.slice(pos, best.m.index)) + best.r.out(best.m);
+    pos = best.m.index + best.m[0].length;
+  }
+  return out + esc(text.slice(pos));
+}
+
+function md(text, item) {
+  return String(text || "").split(/\n\s*\n/).map(par => `<p>${inline(par, item).replace(/\n/g, "<br>")}</p>`).join("");
+}
+
+// --- the recording: a player to find the moment and grab the exact frames for the item ---
+// Times in the text are on the video's clock (mm:ss.s, as a transcript writes them).
+const TIME_RE = /(?<![\d:.\w])(\d{1,2}):(\d{2}(?:\.\d+)?)(?![\d:])/g;
+const FPS = 30, LEAD = 3;          // a remark follows what was seen: start a few seconds before it
+let REC = { state: "none" }, PLAYER = null, recPoll = null;
+
+function hasRecording() { return REC.state === "ready" || REC.state === "building"; }
+function clock(t) { const m = Math.floor(t / 60); return `${String(m).padStart(2, "0")}:${(t - m * 60).toFixed(2).padStart(5, "0")}`; }
+
+function moments(i) {
+  const seen = new Set(), out = [];
+  const quoted = i.sections.filter(s => s.quote).map(s => s.text).join("\n");
+  const all = i.sections.map(s => s.text).join("\n");
+  for (const text of [quoted, all]) for (const m of text.matchAll(TIME_RE)) {
+    const t = +m[1] * 60 + +m[2];
+    if (!seen.has(t)) { seen.add(t); out.push(t); }
+    if (text === all && out.length >= 12) break;
+  }
+  return out;
+}
+
+function makePlayer() {
+  const v = document.createElement("video");
+  v.controls = true; v.preload = "auto"; v.src = REC.url;
+  v.addEventListener("timeupdate", showClock);
+  v.addEventListener("seeked", showClock);
+  return v;
+}
+
+function showClock() { const el = $("#clipTime"); if (el && PLAYER) el.textContent = clock(PLAYER.currentTime); }
+
+function seek(t, play = false) {
+  if (!PLAYER) return;
+  PLAYER.currentTime = Math.max(0, Math.min(t, (REC.duration || t + 1) - 0.05));
+  if (play) PLAYER.play().catch(() => {}); else PLAYER.pause();
+}
+
+function step(frames) { if (PLAYER) { PLAYER.pause(); seek(PLAYER.currentTime + frames / FPS); } }
+
+function renderRecording(i) {
+  if (REC.state === "none") return "";
+  const head = `<h3>Recording${REC.session ? " · session " + esc(REC.session) : ""}</h3>`;
+  if (REC.state === "failed") return `<div class="card clip">${head}<div class="status bad">No player: ${esc(REC.error)}</div></div>`;
+  if (REC.state === "building") return `<div class="card clip">${head}<div class="status" id="recStatus">Preparing the preview… ${Math.round(100 * REC.progress)}%</div></div>`;
+  const times = moments(i);
+  return `<div class="card clip">${head}
+    ${REC.note ? `<div class="status">${esc(REC.note)}</div>` : ""}
+    <div id="playerSlot"></div>
+    ${times.length ? `<div class="clipbar"><span class="help" style="padding:0">Moments:</span>${times.map(t =>
+      `<button class="moment" data-t="${t}" title="Go to ${LEAD} s before ${clock(t)}, paused">${clock(t)}</button>`).join("")}</div>` : ""}
+    <div class="clipbar">
+      <button data-jump="-1" title="Back one second ( [ )">−1 s</button>
+      <button data-step="-1" title="Back one frame ( , )">◀ frame</button>
+      <button data-step="1" title="Forward one frame ( . )">frame ▶</button>
+      <button data-jump="1" title="Forward one second ( ] )">+1 s</button>
+      ${[0.25, 0.5, 1].map(r => `<button class="speed" data-rate="${r}" title="Play at ${r}×">${r}×</button>`).join("")}
+      <span id="clipTime">--:--.--</span>
+      <button id="grab" title="Save the frame shown, full size from the original recording, to this ${esc(NOUN.item)}'s frames and tick it ( g )">Grab this frame <kbd>g</kbd></button>
+    </div>
+    <div class="help" id="grabNote">Find the moment, step to the exact frame, then grab it. Grabbed frames are added below, ticked, with the time as the start of the caption.</div>
+  </div>`;
+}
+
+function wireRecording(i) {
+  const slot = $("#playerSlot");
+  if (!slot) return;
+  PLAYER ||= makePlayer();
+  slot.append(PLAYER);
+  showClock();
+  const card = slot.closest(".clip");
+  card.querySelectorAll("[data-t]").forEach(b => b.onclick = () => seek(+b.dataset.t - LEAD));
+  card.querySelectorAll("[data-step]").forEach(b => b.onclick = () => step(+b.dataset.step));
+  card.querySelectorAll("[data-jump]").forEach(b => b.onclick = () => { PLAYER.pause(); seek(PLAYER.currentTime + +b.dataset.jump); });
+  const speeds = card.querySelectorAll(".speed");
+  const mark = () => speeds.forEach(b => b.classList.toggle("on", +b.dataset.rate === PLAYER.playbackRate));
+  speeds.forEach(b => b.onclick = () => { PLAYER.playbackRate = +b.dataset.rate; mark(); });
+  mark();
+  $("#grab").onclick = () => grab(i);
+}
+
+async function grab(i) {
+  if (!PLAYER || REC.state !== "ready") return;
+  PLAYER.pause();
+  const t = PLAYER.currentTime, button = $("#grab"), note = $("#grabNote");
+  button.disabled = true; note.textContent = `Grabbing ${clock(t)} from the original…`;
+  try {
+    const r = await (await fetch("/api/grab", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: i.id, t }) })).json();
+    if (!r.ok) throw Error(r.error);
+    if (!i.frames.some(f => f.file === r.file)) {
+      const at = i.frames.findIndex(f => f.aside);
+      i.frames.splice(at < 0 ? i.frames.length : at, 0, { file: r.file, aside: "" });
+    }
+    const list = (decision(i.id).frames || []).filter(x => x.file !== r.file);
+    list.push({ file: r.file, caption: clock(t) + " " });
+    setDecision(i.id, { ...decision(i.id), frames: list });
+    renderDetail();
+    const el = $(`#detail .frame[data-file="${CSS.escape(r.file)}"]`);
+    el?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    $(".caption", el)?.focus();
+  } catch (e) {
+    note.textContent = "Grab failed: " + e.message;
+    button.disabled = false;
+  }
+}
+
+async function pollRecording() {
+  REC = await (await fetch("/api/recording")).json();
+  if (REC.state === "building") {
+    const el = $("#recStatus");
+    if (el) el.textContent = `Preparing the preview… ${Math.round(100 * REC.progress)}%`;
+    recPoll = setTimeout(pollRecording, 1500);
+  } else if (S && S.items[current]) {
+    renderDetail(); renderPanel();
+    const first = moments(S.items[current])[0];
+    if (PLAYER && first != null) seek(first - LEAD);
+  }
+}
+
+// --- decisions: {verdict, target, fields, notes, flags, frames}, saved on every change ---
+function decision(id) { return D.decisions.decisions[id] || {}; }
+// Keep the latest edit for each item. Only one request may write at a time.
+const pending = new Map();
+let saving = null;
+function queueSave(url, body) {
+  pending.set(body.id || url, { url, body: JSON.stringify(body) });
+  flushSaves();
+}
+function flushSaves() {
+  if (!saving && pending.size) saving = writePending().finally(() => { saving = null; });
+  return saving || Promise.resolve(true);
+}
+async function writePending() {
+  const status = $("#savedNote");
+  status.textContent = "Saving…";
+  try {
+    while (pending.size) {
+      const [key, edit] = pending.entries().next().value;
+      const r = await fetch(edit.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: edit.body });
+      if (!r.ok || !(await r.json()).ok) throw Error("Save failed");
+      if (pending.get(key) === edit) pending.delete(key);
+    }
+    status.textContent = "✓ Saved";
+    return true;
+  } catch {
+    status.innerHTML = "<button>Unsaved · Retry</button>";
+    $("button", status).onclick = flushSaves;
+    return false;
+  }
+}
+window.addEventListener("beforeunload", e => {
+  if (pending.size) { e.preventDefault(); e.returnValue = true; }
+});
+
+function tidy(d) {
+  const out = {};
+  for (const [k, v] of Object.entries(d)) {
+    if (k === "by" || k === "at" || v === "" || v == null) continue;
+    if (Array.isArray(v)) { if (v.length) out[k] = v; continue; }
+    if (typeof v === "object") {
+      const inner = Object.fromEntries(Object.entries(v).filter(([, x]) => x !== "" && x != null));
+      if (Object.keys(inner).length) out[k] = inner;
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
+}
+
+function setDecision(id, d) {
+  const prev = decision(id);
+  const clean = tidy(d);
+  if (Object.keys(clean).length) D.decisions.decisions[id] = clean; else delete D.decisions.decisions[id];
+  queueSave("/api/decision", { id, decision: clean });
+  if (prev.verdict !== clean.verdict) renderProgress();
+  const key = x => JSON.stringify([x.verdict, x.flags, x.fields]);
+  if (key(prev) !== key(clean)) renderList();
+}
+
+function fields(i) {
+  const d = decision(i.id), f = { ...i.fields };
+  for (const def of EDIT) if (d.fields?.[def.id]) f[def.id] = d.fields[def.id];
+  return f;
+}
+
+function strong(def, value) { return def.strong.includes(value) ? "strong" : ""; }
+
+function visible() {
+  const t = $("#fText").value.trim().toLowerCase(), v = $("#fVerdict").value, flag = $("#fFlag").value;
+  const chosen = FIELDS.filter(f => f.filter).map(f => [f.id, $("#f_" + f.id).value]);
+  return S.items.map((i, n) => [i, n]).filter(([i]) => {
+    const d = decision(i.id), f = fields(i), flags = d.flags || [];
+    if (v && (d.verdict || "none") !== v) return false;
+    if (flag.startsWith("!") ? flags.includes(flag.slice(1)) : flag && !flags.includes(flag)) return false;
+    if (chosen.some(([key, value]) => value && f[key] !== value)) return false;
+    return !t || (i.id + " " + i.title + " " + i.sections.map(s => s.text).join(" ")).toLowerCase().includes(t);
+  });
+}
+
+function badgeFor(i) {
+  const d = decision(i.id), s = suggestion(i);
+  if (d.verdict && V[d.verdict]) return `<span class="badge v-${esc(d.verdict)}" title="${esc(d.target || V[d.verdict].help)}">✓ ${esc(V[d.verdict].label)}</span>`;
+  if (s) return `<button class="badge hint v-${esc(s.verdict)}" title="${esc(s.target ? actionLabel(s) : V[s.verdict].help)}" aria-label="Apply ${esc(actionLabel(s))} to ${esc(i.id)}">${esc(V[s.verdict].label)}?</button>`;
+  return "";
+}
+
+function renderList() {
+  const rows = visible();
+  const list = $("#items"), top = list.scrollTop;
+  const shown = FIELDS.filter(f => f.list).sort((a, b) => a.list - b.list);
+  $("#matchCount").textContent = `${rows.length} of ${S.items.length}`;
+  list.innerHTML = rows.map(([i, n]) => {
+    const d = decision(i.id), f = fields(i);
+    const marks = PRIMARY.filter(p => d.flags?.includes(p.id));
+    return `<div class="item ${n === current ? "current" : ""}" data-n="${n}">
+      <div class="top"><b>${esc(i.id)}</b>${shown.map(def => `<span class="${strong(def, f[def.id])}">${esc(f[def.id])}</span>`).join("")}${badgeFor(i)}</div>
+      <button class="title" ${n === current ? 'aria-current="true"' : ""}>${esc(i.title)}</button>
+      ${marks.map(p => `<div class="top agentMark">◆ ${esc(p.label)}</div>`).join("")}</div>`;
+  }).join("") || `<div class="item empty">No matching ${esc(NOUN.items)}.</div>`;
+  list.scrollTop = top;
+  updateNav(rows);
+}
+
+function filterItems() {
+  if (!S) return;
+  const rows = visible();
+  renderList();
+  if (rows.length) {
+    if (!rows.some(([, n]) => n === current)) go(rows[0][1]);
+  } else {
+    current = -1;
+    $("#detail").innerHTML = `<p class="empty">No matching ${esc(NOUN.items)}. Try another search or clear a filter.</p>`;
+    $("#panel").replaceChildren();
+  }
+}
+
+function updateNav(rows) {
+  const indices = rows.map(([, n]) => n);
+  const undecided = indices.filter(n => n !== current && !decision(S.items[n].id).verdict);
+  const targets = {
+    prev: indices.findLast(n => n < current),
+    next: indices.find(n => n > current),
+    undecided: undecided.find(n => n > current) ?? undecided[0]
+  };
+  for (const [id, n] of Object.entries(targets)) {
+    const button = $("#" + id);
+    if (!button) continue;
+    button.disabled = n == null;
+    button.onclick = () => go(n);
+  }
+}
+
+function suggestion(i) {
+  const s = i.suggestion;
+  return s && V[s.verdict] ? s : null;
+}
+
+function actionLabel(s) {
+  const spec = V[s.verdict].target;
+  return spec && s.target ? `${spec.label} ${s.target}` : V[s.verdict].label;
+}
+
+function renderSuggestion(i) {
+  const s = suggestion(i), d = decision(i.id);
+  if (!s) return "";
+  const f = fields(i), spec = V[s.verdict].target;
+  const applied = d.verdict === s.verdict && (!s.target || d.target === s.target)
+    && Object.entries(s.fields || {}).every(([k, v]) => !v || f[k] === v);
+  const suggestedFields = Object.entries(s.fields || {}).filter(([k, v]) => v && EDIT.some(e => e.id === k));
+  return `<div class="card suggest v-${esc(s.verdict)}">
+    <div class="between"><h3>Agent’s suggestion</h3>
+    <button id="applySuggestion" ${applied ? "disabled" : ""} title="${esc(V[s.verdict].help)}">${applied ? "✓ Applied · " : "Apply · "}${esc(V[s.verdict].label)}</button></div>
+    ${spec && s.target ? `<p>${esc(spec.label)} ${relLink(s.target)}</p>` : ""}
+    ${suggestedFields.map(([k, v]) => `<p>Suggested ${esc(EDIT.find(e => e.id === k).label.toLowerCase())} · ${esc(v)}</p>`).join("")}
+    <p>${esc(s.why)}</p></div>`;
+}
+
+function itemBody(i) {
+  return i.sections.filter(s => s.text.trim()).map(s => `<div class="card body ${s.quote ? "words" : ""}">
+    ${s.label ? "<h3>" + esc(s.label) + "</h3>" : ""}${md(s.text.trim(), i)}</div>`).join("");
+}
+
+function chipsFor(i, f, drawer) {
+  return FIELDS.filter(def => def.chip && def.chip !== "card").map(def => {
+    const value = f[def.id];
+    if (drawer) return value ? `<span class="chip">${esc(def.label)} <b>${def.links ? inline(value, i) : esc(value)}</b></span>` : "";
+    if (def.chip === "bare") return `<span class="chip" title="${esc(def.label)}"><b class="${strong(def, value)}">${esc(value)}</b></span>`;
+    return value ? `<span class="chip">${esc(def.label)} · ${def.links ? inline(value, i) : esc(value)}</span>` : "";
+  }).join("");
+}
+
+function cardsFor(f) {
+  return FIELDS.filter(def => def.chip === "card" && f[def.id]).map(def => `<div class="card"><h3>${esc(def.label)}</h3>${esc(f[def.id])}</div>`).join("");
+}
+
+function renderProgress() {
+  const n = S.items.filter(i => decision(i.id).verdict).length;
+  $("#progressText").textContent = `${n} / ${S.items.length} decided`;
+  $("#progressBar").style.width = (100 * n / Math.max(1, S.items.length)) + "%";
+  const b = $("#btnDone");
+  b.textContent = D.decisions.done ? "Done ✓" : "Mark done";
+  b.classList.toggle("done", !!D.decisions.done);
+}
+
+function renderDetail() {
+  const i = S.items[current], d = decision(i.id);
+  const picked = new Map((d.frames || []).map(f => [f.file, f.caption || ""]));
+  const fr = S.frames;
+  const frames = i.frames.length ? `<div class="frames">${i.frames.map(f => `
+    <div class="frame ${picked.has(f.file) ? "picked" : ""} ${f.aside ? "extra" : ""}" data-file="${esc(f.file)}">
+      <img src="/frames/${encodeURIComponent(f.file)}" loading="lazy" alt="${esc(f.file)}">
+      <div class="meta"><div class="name">${esc(f.file)}${f.aside ? " · " + esc(f.aside) : ""}</div>
+      <label title="${esc(fr.pick_help)}"><input type="checkbox" class="pick" ${picked.has(f.file) ? "checked" : ""}> ${esc(fr.pick)}</label>
+      <input type="text" class="caption" placeholder="${esc(fr.caption_placeholder)}" value="${esc(picked.get(f.file) || "")}" ${picked.has(f.file) ? "" : "style=display:none"}></div>
+    </div>`).join("")}</div>` : "";
+  const f = fields(i);
+  $("#detail").innerHTML = `
+    <div class="nav">
+      <div class="actions"><button id="prev" aria-label="Previous" title="Previous (k)">←</button>
+      <span>${current + 1} / ${S.items.length}</span><button id="next" aria-label="Next" title="Next (j)">→</button></div>
+      <button id="undecided">Next undecided <kbd>n</kbd></button>
+    </div>
+    <div class="chips"><span class="id">${esc(i.id)}</span>${chipsFor(i, f, false)}</div>
+    <h2>${esc(i.title)}</h2>
+    ${renderSuggestion(i)}
+    ${cardsFor(f)}
+    ${itemBody(i)}
+    ${renderRecording(i)}
+    ${frames ? `<div class="card"><h3>Frames (${i.frames.length})</h3>${frames}</div>` : ""}`;
+  wireRecording(i);
+  $("#applySuggestion")?.addEventListener("click", applySuggestion);
+  updateNav(visible());
+  $("#detail").querySelectorAll(".frame").forEach(el => {
+    const file = el.dataset.file;
+    $("img", el).onclick = () => openLightbox(file, file);
+    $(".pick", el).onchange = e => {
+      const list = (decision(i.id).frames || []).filter(x => x.file !== file);
+      if (e.target.checked) list.push({ file, caption: $(".caption", el).value });
+      $(".caption", el).style.display = e.target.checked ? "" : "none";
+      el.classList.toggle("picked", e.target.checked);
+      setDecision(i.id, { ...decision(i.id), frames: list });
+    };
+    $(".caption", el).oninput = e => {
+      const list = (decision(i.id).frames || []).map(x => x.file === file ? { file, caption: e.target.value } : x);
+      setDecision(i.id, { ...decision(i.id), frames: list });
+    };
+  });
+  wireLinks($("#detail"), i);
+}
+
+function relLink(id) { return `<a href="#" data-rel="${esc(id)}">${esc(id)}</a>`; }
+
+function wireLinks(root, item) {
+  root.querySelectorAll("[data-rel]").forEach(a => a.onclick = e => { e.preventDefault(); showRelated(a.dataset.rel); });
+  root.querySelectorAll("[data-frame]").forEach(a => a.onclick = e => { e.preventDefault(); openLightbox(a.dataset.frame, a.dataset.frame); });
+  root.querySelectorAll("a[data-t]").forEach(a => a.onclick = e => {
+    e.preventDefault();
+    if (!PLAYER || !PLAYER.isConnected) return;
+    closeAll();
+    PLAYER.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    seek(+a.dataset.t - LEAD);
+  });
+}
+
+function renderPanel() {
+  const i = S.items[current], d = decision(i.id), s = i.suggestion || {};
+  const spec = V[d.verdict]?.target;
+  const opts = def => def.values.map(x =>
+    `<option value="${esc(x)}" ${x === (d.fields?.[def.id] || i.fields[def.id]) ? "selected" : ""}>${esc(x)}</option>`).join("");
+  const relIds = i.related.map(r => r.id);
+  if (s.target && !relIds.includes(s.target)) relIds.unshift(s.target);
+  const others = FLAGS.filter(f => !f.primary);
+  $("#panel").innerHTML = `
+    <div class="group">
+      <div class="between"><h3>Your decision</h3><span class="badge v-${esc(d.verdict || "")}">${esc(V[d.verdict]?.label || "Undecided")}</span></div>
+      <div class="verdicts">${S.verdicts.map(v => `<button data-v="${esc(v.id)}" class="v-${esc(v.id)} ${d.verdict === v.id ? "on" : ""}" aria-pressed="${d.verdict === v.id}" aria-description="${esc(v.help)}">${esc(v.label)}${v.key ? `<kbd>${esc(v.key)}</kbd>` : ""}</button>`).join("")}
+        <button class="clear" ${d.verdict ? "" : "disabled"} aria-description="${CLEAR_HELP}">Clear <kbd>0</kbd></button></div>
+      <div class="field" id="targetField" ${spec ? "" : "hidden"}><label for="target">${esc(spec?.label || "")}</label>
+        <input id="target" list="targetList" value="${esc(d.target || "")}" placeholder="${esc(spec?.placeholder || "")}">
+        <datalist id="targetList">${relIds.map(r => `<option value="${esc(r)}">${esc((S.pool[r] || S.items.find(x => x.id === r))?.title)}</option>`).join("")}</datalist></div>
+    </div>
+    ${FLAGS.length ? `<div class="group">
+      <h3>Flags</h3>
+      <div class="flags">
+        ${PRIMARY.map(p => `<label class="agentFlag"><input type="checkbox" value="${esc(p.id)}" ${d.flags?.includes(p.id) ? "checked" : ""}>
+          <span><b>${esc(p.label)}</b>${p.help ? `<small>${esc(p.help)}</small>` : ""}</span></label>`).join("")}
+        ${others.map(fl => `<label title="${esc(fl.help)}"><input type="checkbox" value="${esc(fl.id)}" ${d.flags?.includes(fl.id) ? "checked" : ""}>${esc(fl.label)}</label>`).join("")}
+      </div>
+    </div>` : ""}
+    <div class="group">
+      <h3>Notes</h3>
+      ${S.notes.map(n => `<div class="field"><label for="note_${esc(n.id)}">${esc(n.label)}</label><textarea id="note_${esc(n.id)}" data-note="${esc(n.id)}" placeholder="${esc(n.placeholder)}">${esc(d.notes?.[n.id])}</textarea></div>`).join("")}
+      ${S.notes_help ? `<div class="help">${esc(S.notes_help)}</div>` : ""}
+    </div>
+    ${EDIT.length ? `<div class="group">
+      <h3>Classification</h3>
+      <div class="row3">
+        ${EDIT.map(def => `
+        <div class="field"><label for="field_${esc(def.id)}">${esc(def.label)}</label>
+        <select id="field_${esc(def.id)}" data-field="${esc(def.id)}" title="Draft value · ${esc(i.fields[def.id])}">${opts(def)}</select></div>`).join("")}
+      </div>
+    </div>` : ""}
+    <div class="group related"><h3>Related ${esc(NOUN.items)}</h3>${i.related.length ? i.related.map(r => {
+      const o = S.pool[r.id] || S.items.find(x => x.id === r.id) || {};
+      const extra = FIELDS.filter(def => def.chip === "labelled").map(def => o.fields?.[def.id]).filter(Boolean).join(" ");
+      return `<button class="rel" data-rel="${esc(r.id)}"><b>${esc(r.id)}</b> ${esc(o.title || "(unknown)")}
+        <div class="why">${esc(r.why)}${extra ? " · " + esc(extra) : ""}</div></button>`;
+    }).join("") : `<div class="empty">None found.</div>`}</div>
+    <div class="help">J / K · next / previous &nbsp; N · next undecided<br>S · apply suggestion &nbsp; Esc · close
+    ${hasRecording() ? "<br>, / . · one frame &nbsp; [ / ] · one second &nbsp; G · grab the frame" : ""}</div>`;
+  const update = patch => setDecision(i.id, { ...decision(i.id), ...patch });
+  $("#panel").querySelectorAll(".verdicts button[data-v]").forEach(b => b.onclick = () => setVerdict(b.dataset.v));
+  $(".verdicts .clear").onclick = () => setVerdict("");
+  $("#target").oninput = e => {
+    let target = e.target.value.trim();
+    if (V[decision(i.id).verdict]?.target?.upper) target = target.toUpperCase();
+    update({ target });
+    const badge = $("#items .current .badge");
+    if (badge) badge.title = target || V[decision(i.id).verdict]?.help || "";
+    renderDetail();
+  };
+  $("#panel").querySelectorAll("select[data-field]").forEach(sel => sel.onchange = e => {
+    const key = sel.dataset.field;
+    update({ fields: { ...(decision(i.id).fields || {}), [key]: e.target.value === i.fields[key] ? "" : e.target.value } });
+    renderDetail();
+  });
+  $("#panel").querySelectorAll("textarea[data-note]").forEach(t => t.oninput = e =>
+    update({ notes: { ...(decision(i.id).notes || {}), [t.dataset.note]: e.target.value } }));
+  $("#panel").querySelectorAll(".flags input").forEach(c => c.onchange = () => {
+    const flags = new Set(decision(i.id).flags || []);
+    if (c.checked) flags.add(c.value); else flags.delete(c.value);
+    update({ flags: [...flags] });
+  });
+  wireLinks($("#panel"), i);
+}
+
+function applySuggestion() {
+  const s = suggestion(S.items[current]);
+  if (s) setVerdict(s.verdict, s);
+}
+
+function setVerdict(v, proposal = null) {
+  const i = S.items[current], d = { ...decision(i.id), verdict: v };
+  if (V[v]?.target) d.target = proposal?.target || d.target || suggestion(i)?.target || "";
+  else delete d.target;
+  for (const [k, value] of Object.entries(proposal?.fields || {})) {
+    const def = EDIT.find(e => e.id === k);
+    if (def && def.values.includes(value)) d.fields = { ...(d.fields || {}), [k]: value };
+  }
+  setDecision(i.id, d);
+  renderDetail();
+  renderPanel();
+  if (V[v]?.target && !d.target) $("#target").focus();
+}
+
+function showRelated(id) {
+  const n = S.items.findIndex(i => i.id === id);
+  const o = S.pool[id] || (n >= 0 ? S.items[n] : null);
+  const inner = $("#drawer .inner");
+  if (!o) { inner.innerHTML = `<button class="close">Close</button><h2>${esc(id)}</h2><p class="empty">Not found.</p>`; }
+  else {
+    const f = o.fields || {};
+    inner.innerHTML = `<button class="close">Close (Esc)</button>
+      <h2>${esc(o.id)} · ${esc(o.title)}</h2>
+      <div class="chips">${o.group ? `<span class="chip">${esc(o.group)}</span>` : ""}${chipsFor(o, f, true)}</div>
+      ${n >= 0 ? `<p><button class="close" id="goRel">Open it in this triage</button></p>` : (o.where ? `<p class="chip">In ${esc(o.where)}</p>` : "")}
+      ${cardsFor(f)}
+      ${itemBody(o)}`;
+    const go_ = $("#goRel", inner);
+    go_ && (go_.onclick = () => { closeAll(); go(n); });
+  }
+  inner.querySelectorAll(".close:not(#goRel)").forEach(b => b.onclick = closeAll);
+  wireLinks(inner, o);
+  $("#drawer").style.display = "block";
+}
+
+function openLightbox(file, caption) {
+  const lb = $("#lightbox");
+  $("img", lb).src = "/frames/" + encodeURIComponent(file);
+  $(".cap", lb).textContent = caption;
+  lb.style.display = "flex";
+}
+function closeAll() { ["#lightbox", "#drawer", "#reportbox"].forEach(s => $(s).style.display = "none"); }
+
+function go(n, { reveal = true } = {}) {
+  if (n < 0 || n >= S.items.length) return;
+  // Keep the same rows under the pointer. Only navigation from outside the list
+  // needs to bring the selected row into view.
+  const previous = $("#items .current");
+  previous?.classList.remove("current");
+  previous?.querySelector(".title").removeAttribute("aria-current");
+  current = n;
+  location.hash = S.items[n].id;
+  const row = $(`#items [data-n="${n}"]`);
+  row?.classList.add("current");
+  row?.querySelector(".title").setAttribute("aria-current", "true");
+  if (reveal) row?.scrollIntoView({ block: "nearest" });
+  renderDetail(); renderPanel();
+  const first = moments(S.items[n])[0];
+  if (PLAYER && first != null) seek(first - LEAD);
+  $("#panel").scrollTop = 0;
+  $("#detail").scrollTop = 0; $("#work").scrollTop = 0;
+}
+
+async function showReport() {
+  if (!await flushSaves()) return;
+  const text = await (await fetch("/api/report")).text();
+  $("#reportbox .inner").innerHTML = `<button class="close">Close (Esc)</button><h2>Report for the agent</h2>
+    <div class="field"><label>General notes for the agent (the whole ${esc(NOUN.set)})</label><textarea id="general" style="min-height:80px">${esc(D.decisions.general || "")}</textarea></div>
+    <p>Give the agent: <code>${esc(S.report_command || "afkmode desk report <set>")}</code> (it reads the same file).</p>
+    <button class="close" id="copyRep">Copy report</button><pre>${esc(text)}</pre>`;
+  $("#reportbox .close").onclick = closeAll;
+  $("#copyRep").onclick = () => navigator.clipboard.writeText(text);
+  $("#general").oninput = e => { D.decisions.general = e.target.value; queueSave("/api/general", { general: D.decisions.general }); };
+  $("#reportbox").style.display = "block";
+}
+
+function showSummary() {
+  $("#reportbox .inner").innerHTML = `<button class="close">Close (Esc)</button><h2>${esc(S.id)}</h2>
+    ${S.header.length ? `<div class="card">${S.header.map(([k, v]) => `<div><b>${esc(k)}</b>: ${esc(v)}</div>`).join("")}</div>` : ""}
+    <div class="card body"><h3>Summary</h3>${md(S.summary || "")}</div>
+    <div class="card"><h3>Agent's general view</h3>${esc(S.suggestion?.why || "None.")}</div>`;
+  $("#reportbox .close").onclick = closeAll;
+  $("#reportbox").style.display = "block";
+}
+
+function toggleList(open) {
+  $("#list").classList.toggle("open", open);
+  $("#listToggle").setAttribute("aria-expanded", String(open));
+  $("#work").inert = open;
+  if (open) $("#items .current")?.scrollIntoView({ block: "nearest" });
+}
+$("#listToggle").onclick = () => toggleList(true);
+$("#listClose").onclick = $("#listShade").onclick = () => toggleList(false);
+matchMedia("(max-width: 1100px)").addEventListener("change", () => toggleList(false));
+// Full screen: space plays and pauses, left and right step one frame. Taken in the capture phase,
+// before the video's own keys (which seek five seconds on the arrows).
+window.addEventListener("keydown", e => {
+  if (!PLAYER || document.fullscreenElement !== PLAYER || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === " ") { if (PLAYER.paused) PLAYER.play().catch(() => {}); else PLAYER.pause(); }
+  else if (e.key === "ArrowLeft") step(-1);
+  else if (e.key === "ArrowRight") step(1);
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}, true);
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { closeAll(); toggleList(false); return; }
+  if (!S || e.ctrlKey || e.metaKey || e.altKey || !S.items[current]) return;
+  if (["TEXTAREA", "SELECT"].includes(e.target.tagName) || (e.target.tagName === "INPUT" && e.target.type !== "checkbox")) return;
+  if (["#lightbox", "#drawer", "#reportbox"].some(s => $(s).offsetWidth) || $("#list.open")) return;
+  const clipKeys = { ",": () => step(-1), ".": () => step(1), "[": () => step(-FPS), "]": () => step(FPS), g: () => grab(S.items[current]) };
+  if (PLAYER?.isConnected && clipKeys[e.key]) { clipKeys[e.key](); e.preventDefault(); return; }
+  if (e.target.tagName === "VIDEO") return;      // its own keys: space, arrows
+  const v = S.verdicts.find(x => x.key && x.key === e.key);
+  if (v) setVerdict(v.id);
+  else if (e.key === "0") setVerdict("");
+  else if (e.key === "s") applySuggestion();
+  else if (e.key === "j" || e.key === "ArrowDown") $("#next").click();
+  else if (e.key === "k" || e.key === "ArrowUp") $("#prev").click();
+  else if (e.key === "n") $("#undecided").click();
+  else return;
+  e.preventDefault();
+});
+window.addEventListener("hashchange", () => { const n = S.items.findIndex(i => "#" + i.id === location.hash); if (n >= 0 && n !== current) go(n); });
+$("#lightbox").onclick = closeAll;
+$("#drawer").onclick = e => { if (e.target.id === "drawer") closeAll(); };
+$("#reportbox").onclick = e => { if (e.target.id === "reportbox") closeAll(); };
+$("#items").onclick = e => {
+  const it = e.target.closest(".item[data-n]");
+  if (!it) return;
+  toggleList(false);
+  go(+it.dataset.n, { reveal: false });
+  if (e.target.closest(".hint")) applySuggestion();
+};
+$("#btnReport").onclick = showReport;
+$("#btnSummary").onclick = showSummary;
+$("#btnDone").onclick = async () => {
+  if (!await flushSaves()) return;
+  const done = !D.decisions.done;
+  queueSave("/api/done", { done });
+  D.decisions.done = done;
+  renderProgress();
+};
+
+function setUp() {
+  S = D.set; NOUN = S.nouns;
+  V = Object.fromEntries(S.verdicts.map(v => [v.id, v]));
+  FIELDS = S.fields; EDIT = FIELDS.filter(f => f.edit);
+  FLAGS = S.flags; PRIMARY = FLAGS.filter(f => f.primary);
+  LINKS = S.links.flatMap(l => { try { return [{ ...l, re: new RegExp(l.pattern, "g") }]; } catch { console.warn("link rule skipped", l.pattern); return []; } });
+  $("#tones").textContent = S.verdicts.map(v => `.v-${v.id} { --tone: ${v.color}; }`).join("\n");
+  document.title = `Triage ${S.id}`;
+  $("#setTitle").textContent = S.title;
+  $("#setSubtitle").textContent = S.subtitle || "";
+  $("#listHeading").textContent = $("#listToggle").textContent = cap(NOUN.items);
+  $("#fText").placeholder = `Search ${NOUN.items}…`;
+  $("#fText").setAttribute("aria-label", `Search ${NOUN.items}`);
+  $("#btnSummary").textContent = cap(NOUN.set);
+  $("#btnSummary").title = `The ${NOUN.set}'s header and summary`;
+  $("#fVerdict").innerHTML += S.verdicts.map(v => `<option value="${esc(v.id)}">${esc(v.label)}</option>`).join("");
+  $("#fFlag").innerHTML += PRIMARY.map(p => `<option value="${esc(p.id)}">${esc(p.label)}</option><option value="!${esc(p.id)}">Without “${esc(p.label)}”</option>`).join("")
+    + FLAGS.filter(f => !f.primary).map(f => `<option value="${esc(f.id)}">${esc(f.label)}</option>`).join("");
+  const filters = $(".filters");
+  for (const def of FIELDS.filter(f => f.filter)) {
+    const sel = document.createElement("select");
+    sel.id = "f_" + def.id; sel.title = `Filter by ${def.label.toLowerCase()}`;
+    sel.innerHTML = `<option value="">Any ${esc(def.label.toLowerCase())}</option>` + (def.filter_sort ? [...def.values].sort() : def.values).map(x => `<option>${esc(x)}</option>`).join("");
+    filters.append(sel);
+  }
+  ["#fText", "#fVerdict", "#fFlag", ...FIELDS.filter(f => f.filter).map(f => "#f_" + f.id)].forEach(s => $(s).addEventListener("input", filterItems));
+}
+
+(async () => {
+  const r = await fetch("/api/data");
+  D = await r.json();
+  if (!r.ok) { document.body.innerHTML = `<div class="fatal">${esc(D.error)}\n${esc((D.problems || []).join("\n"))}</div>`; return; }
+  for (const d of Object.values(D.decisions.decisions)) { delete d.by; delete d.at; }
+  REC = D.recording;
+  if (REC.state === "building") recPoll = setTimeout(pollRecording, 1500);
+  setUp();
+  const start = S.items.findIndex(i => "#" + i.id === location.hash);
+  renderProgress();
+  if (!S.items.length) return filterItems();
+  renderList();
+  go(start >= 0 ? start : Math.max(0, S.items.findIndex(i => !decision(i.id).verdict)));
+})();
+</script>
+</body>
+</html>

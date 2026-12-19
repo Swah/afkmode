@@ -265,7 +265,7 @@ function Invoke-ClaudeRun {
     $permission = if ($ReadOnly) { 'default' } else { 'bypassPermissions' }
     # Subscription runs must never pick up an ambient key (claude -p prefers it over the login); the
     # API account's key comes only from the apiKeyHelper in the per-run settings.
-    foreach ($name in @('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+    foreach ($name in @('ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN')) { Set-QueueEnvironmentValue -Name $name -Value $null }
     $arguments = @('--print', '--output-format', 'stream-json', '--verbose', '--permission-mode', $permission,
         '--json-schema', (ConvertTo-SchemaArgument -Path $SchemaPath))
     if ($ApiKeyFile -and -not (Test-Path -LiteralPath $ApiKeyFile -PathType Leaf)) { throw 'The API key file is missing; refusing the run.' }
@@ -526,7 +526,7 @@ QWEN RESULT HANDOFF (overrides only the final-message instruction above):
     finally {
         Pop-Location
         $writer.Dispose()
-        foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+        foreach ($name in $names) { Set-QueueEnvironmentValue -Name $name -Value $previous[$name] }
     }
 
     if (-not (Test-ResultFile -Path $ResultPath) -and $null -ne $script:FinalResultEvent) {
@@ -553,33 +553,9 @@ function Read-AntigravityEvent {
                 Write-QueueProviderError $display $script:AgyModelMismatch $now
             }
         }
-        'step_update' {
-            $step = Get-Prop $Event 'step_update'
-            $tool = Get-Prop $step 'tool_info'
-            $state = [string](Get-Prop $step 'state')
-            switch ([string](Get-Prop $step 'step_type')) {
-                'tool' {
-                    $name = [string](Get-Prop $step 'tool_name')
-                    if ($state -eq 'ERROR') {
-                        Show-QueueToolFailure $display ([string](Get-Prop (Get-Prop $tool 'error') 'message')) 'A tool reported an error.' $now
-                    }
-                    elseif ($state -eq 'ACTIVE') {
-                        $kind = switch ($name) { 'run_command' { 'Bash' } { $_ -in @('read_file', 'view_file', 'grep_search', 'find_by_name', 'list_dir') } { 'Read' } { $_ -in @('write_file', 'edit_file', 'write_to_file','replace_file_content', 'multi_replace_file_content', 'sed_file') } { 'Write' } default { $name } }
-                        Set-QueueToolActivity $display $kind ([string](Get-Prop (Get-Prop $tool 'parameters') 'CommandLine'))
-                    }
-                }
-                'agent_response' { if ($state -eq 'DONE') { Write-QueueNarrative $display ([string](Get-Prop $step 'text_delta')) $now } }
-            }
-        }
-        'result' {
-            $script:FinalResultEvent = $Event
-            $display.Activity = ''
-            $result = Get-Prop $Event 'result'
-            $status = [string](Get-Prop $result 'status')
-            if ($status -cne 'SUCCESS') { Write-QueueProviderError $display ("run ended {0}: {1}" -f $status, [string](Get-Prop $result 'error')) $now }
-        }
+        'result' { $script:FinalResultEvent = $Event }
     }
-    Show-QueueActivity $display $now
+    Show-QueueAgyEvent $display $Event $now
 }
 
 function Invoke-AntigravityRun {
@@ -587,6 +563,10 @@ function Invoke-AntigravityRun {
     if ($ReadOnly -or $NoEdits -or $ResumeSession) { throw 'Antigravity runs only fresh implementation sessions (no judgments, reviews or resumed sessions).' }
     if (-not (Test-AgyWorkerModel -Model $Model)) { throw "Antigravity workers need an explicit Gemini model (the Gemini quota group); got '$Model'." }
     $cli = Resolve-AgyWorkerCli
+    $display.AgyBrain = Join-Path (Get-AgyWorkerGeminiRoot) 'antigravity-cli\brain'
+    # A run that was stopped (budget, stop-now, a crash) never removed its own guard hook and manifest; only
+    # those exact queue files go, so the check below still refuses any other hooks or plugin manifest.
+    Remove-QueueAgyWorkerHook -Worktree $RepoRoot
     $excludedPlugins = @(Assert-AgyWorkerProfile -Cli $cli -WorkingDirectory $RepoRoot)
     $pluginsPath = Join-Path $RepoRoot ($script:AgyWorkerPluginsRelative -replace '/', '\')
     # The guard hook goes where agy loads workspace hooks. A project file there would be overwritten, so refuse.
@@ -637,11 +617,13 @@ function Invoke-AntigravityRun {
         $writer.AutoFlush = $true
         $previous = Set-QueueEnvironment -Values $environment
         $code = Invoke-QueueAgentProcess -FilePath $cli -Arguments $arguments -WorkingDirectory $RepoRoot -StderrPath $StderrPath `
-            -StdinText ($message + "`n") -OnLine { param($line) Write-QueueRunnerEvent $line } -OnIdle { Show-QueueActivity $display } -QuietNoticeMinutes 0 `
+            -StdinText ($message + "`n") -OnLine { param($line) Write-QueueRunnerEvent $line } -OnIdle { Read-QueueAgyTranscript $display; Show-QueueActivity $display } -QuietNoticeMinutes 0 `
             -Done { $null -ne $script:FinalResultEvent } -FinishedGraceSeconds $FinishedGraceSeconds -MaxMinutes $MaxMinutes -OwnedPrefix $RepoRoot `
             -RunId $RunId -ProcessLogPath $ProcessLogPath -LeftoverGraceSeconds $LeftoverGraceSeconds -StatusPath $StatusPath
     }
     finally {
+        # The last thought summary can reach the transcript after the last stream line.
+        Read-QueueAgyTranscript $display
         if ($null -ne $writer) { $writer.Dispose() }
         if ($null -ne $previous) { $null = Set-QueueEnvironment -Values $previous }
         try { if ($wrotePlugins) { Remove-QueueAgyWorkerPlugins -Worktree $RepoRoot -RequireMatch } }

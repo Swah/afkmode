@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('ready', 'status', 'inspect', 'events', 'pause', 'resume', 'stop', 'stop-now', 'stop-issue', 'resume-issue', 'nudge', 'park', 'cleanup')][string]$Command,
+    [ValidateSet('ready', 'status', 'inspect', 'events', 'pause', 'resume', 'stop', 'stop-now', 'stop-issue', 'resume-issue', 'nudge', 'park', 'cleanup', 'set')][string]$Command,
     [int]$Issue = 0,
     # stop-issue: delete that run's work instead of keeping it (owner-rejected work).
     [switch]$Discard,
@@ -12,6 +12,14 @@ param(
     # park: the label a task without a live slot goes back to.
     [ValidateSet('', 'ready', 'blocked', 'infra-blocked')][string]$State = '',
     [string]$Note = '',
+    # set: live settings of the running watcher (README.md, "Live settings"); an empty value is left as it is.
+    # Parallel 1-16; Account provider:name, a configured name or auto; Agent auto|claude|codex|qwen|antigravity;
+    # Drain on|off; -Reset drops every live change (back to the launch values) before applying the others.
+    [string]$Parallel = '',
+    [string]$Account = '',
+    [string]$Agent = '',
+    [string]$Drain = '',
+    [switch]$Reset,
     [string]$Repository = '',
     # GitHub account to act as (default: GitHubUser of the queue settings).
     [string]$GitHubUser = ''
@@ -60,6 +68,21 @@ switch ($Command) {
         # Bounded: one row per slot (with its current host step and what it reused), then the
         # watcher: running or not, its state, why nothing is claimed when it is idle. No GitHub call.
         $report = Get-QueueStatusReport -StateRoot $stateRoot -Config $config
+        $schedule = Get-QueueScheduleStatus -StateRoot $stateRoot
+        if ($null -ne $schedule) {
+            $report.Summary['schedule'] = $schedule
+            $watcher = Read-QueueJson -Path (Get-QueueWatcherStatePath -StateRoot $stateRoot)
+            if ($schedule.state -ne 'active' -or $null -eq $watcher -or
+                -not $watcher.PSObject.Properties['pid'] -or $watcher.pid -ne $schedule.pid) {
+                $report.Summary['watcher'] = "running: scheduled $($schedule.state)"
+                $report.Summary['watcher_updated_min'] = $null
+                $report.Summary['idle'] = $null
+            }
+            if ($schedule.state -eq 'deadline reached (no new claims)') { $report.Summary['stopping'] = $true }
+        }
+        # What the watcher runs with now (launch values and live /set changes).
+        $runtime = Get-QueueRuntimeStatus -StateRoot $stateRoot
+        if ($null -ne $runtime) { $report.Summary['runtime'] = $runtime }
         foreach ($row in @($report.Rows)) { Out-Line $row }
         Out-Line $report.Summary
     }
@@ -119,6 +142,12 @@ switch ($Command) {
         Add-QueueIssueComment -Repository $Repository -Number $Issue -Body ("**Set to ``agent:$State`` by the queue supervisor.** $Note")
         Set-QueueIssueLabels -Repository $Repository -Number $Issue -Add @("agent:$State") -Remove @(@('agent:ready', 'agent:running', 'agent:blocked', 'agent:infra-blocked', 'agent:source-failed') | Where-Object { $_ -ne "agent:$State" })
         Out-Line ([ordered]@{ issue = $Issue; state = $State })
+    }
+    'set' {
+        # A refusal is one plain line for the owner (and exit code 1), not a script stack.
+        try { $result = Set-QueueRuntimeOverrides -StateRoot $stateRoot -Config $config -Parallel $Parallel -Agent $Agent -Account $Account -Drain $Drain -Reset:$Reset }
+        catch { Write-Host "ERROR: $($_.Exception.Message)" -ForegroundColor Red; $global:LASTEXITCODE = 1; exit 1 }
+        Out-Line $result
     }
     'cleanup' {
         Assert-Issue

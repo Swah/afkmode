@@ -164,7 +164,8 @@
     # Engine: Checkout is this machine's clone of the engine repository. Each start runs the latest origin/main
     # (fetched then; copied to <project>\.agent-run\engine\<sha>). Pin, a full sha, is a troubleshooting override
     # that runs that commit instead; empty or 'latest' is the default. See README.md, "Engine selection".
-    Engine = @{ Checkout = ''; Pin = '' }
+    # Repository (owner/name), when set, is the only GitHub origin the launcher fetches the engine from over HTTPS.
+    Engine = @{ Checkout = ''; Pin = ''; Repository = '' }
     # Machine-wide account state (cooldowns, usage, in-flight runs). Empty = %LOCALAPPDATA%\AgentQueue.
     SharedState = ''
     # Patterns: what the engine recognises in a project's own tooling. Every value is empty by default; the

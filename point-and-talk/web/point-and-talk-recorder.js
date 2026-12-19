@@ -3,13 +3,13 @@
  * Part of afkmode (https://github.com/Swah/afkmode), Apache License 2.0. No dependencies.
  *
  * Records only the canvas you hand it (never the page, the browser or the desktop), the microphone after an
- * explicit start, the pointer on that canvas and the game events you send. The result is a versioned session
+ * explicit start, the pointer, optional consented game inputs and the game events you send. The result is a session
  * bundle that `afkmode talk import-bundle` turns into an ordinary Point and Talk session on the developer's
  * machine, where it is transcribed locally. Nothing here transcribes, uploads or contacts any server by itself:
  * uploads go through the `putFile` hook you supply. See README.md next to this file for the full API.
  */
 
-export const RECORDER_VERSION = "1.0.0";
+export const RECORDER_VERSION = "1.1.0";
 export const BUNDLE_FORMAT = "afkmode-talk-bundle";
 export const BUNDLE_VERSION = 1;
 
@@ -23,6 +23,8 @@ const DEFAULTS = {
   keepAfterUpload: false,          // false: delete the browser's copy once every file was sent
   failOnBlankCanvas: false,        // true: start() refuses when the canvas reads back empty
   pointerHz: 30,                   // pointer moves are thinned to this rate; button changes are always kept
+  logInput: false,                 // also needs consent.input === true and focus on the game canvas
+  logKeys: "game",                 // "game", "all", or "off"
   frameSource: "auto",             // "auto": copy the canvas every animation frame; "manual": call captureFrame()
   mimeTypes: [
     "video/webm;codecs=vp8,opus", "video/webm;codecs=vp9,opus", "video/webm;codecs=h264,opus", "video/webm",
@@ -32,6 +34,28 @@ const DEFAULTS = {
   // tried again (every part not sent yet) with the first chunk recorded resumeAfterMs later.
   upload: { retries: 3, backoffMs: 500, resumeAfterMs: 30000 },
 };
+
+const INPUT_HEADER = "t,device,control,state\n";
+const LINE_TRACKS = ["pointer", "events", "input"];
+const PAD_BUTTONS = [
+  "A", "B", "X", "Y", "LeftShoulder", "RightShoulder", "LeftTrigger", "RightTrigger", "Back", "Start",
+  "LeftThumb", "RightThumb", "DPadUp", "DPadDown", "DPadLeft", "DPadRight", "Guide",
+];
+const STICK_DIRECTIONS = ["right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right"];
+const GAME_KEY_CODES = /^(Arrow(Up|Down|Left|Right)|Key[WASD]|(Digit|Numpad)[0-9]|F([1-9]|1[0-9]|2[0-4])|Space|Enter|Escape|Tab|(Shift|Control|Alt)(Left|Right))$/;
+const EXTRA_KEY_CODES = /^(Key[A-Z]|Backspace|CapsLock|Insert|Delete|Home|End|PageUp|PageDown|PrintScreen|ScrollLock|Pause|Meta(Left|Right)|ContextMenu|NumLock|Numpad([0-9]|Add|Subtract|Multiply|Divide|Decimal|Enter)|Semicolon|Equal|Comma|Minus|Period|Slash|Backquote|BracketLeft|Backslash|BracketRight|Quote|IntlBackslash)$/;
+
+function inputKey(code, policy) {
+  if (policy === "off" || (!GAME_KEY_CODES.test(code) && !(policy === "all" && EXTRA_KEY_CODES.test(code)))) {
+    return null;
+  }
+  if (code.startsWith("Key")) return policy === "game" ? "key" : code.slice(3);
+  if (code.startsWith("Arrow") || code.startsWith("Digit")) return code.slice(5);
+  if (code.startsWith("Control")) return "Ctrl";
+  if (code === "NumpadEnter") return "Enter";
+  if (code === "ContextMenu") return "Menu";
+  return code.replace(/^(Shift|Alt|Meta)(Left|Right)$/, "$1");
+}
 
 /** Machine-readable error codes on RecorderError.code. */
 export const ERRORS = {
@@ -469,6 +493,7 @@ export class Recorder {
       this._record = this._newRecord(consent);
       await this.store.putSession(this._record);
       this._attachPointer();
+      if (this._record.manifest.input) this._attachInput();
       this._attachLifecycle();
       await this._startSegment();
       this.state = "recording";
@@ -484,7 +509,7 @@ export class Recorder {
     }
   }
 
-  /** Pause: nothing (video, audio, pointer, events) is recorded until resume(). */
+  /** Pause recording until resume(). */
   pause() { return this._serial(() => this._pause()); }
 
   /** Resume after pause() (or after the microphone was lost: it is opened again). */
@@ -614,7 +639,10 @@ export class Recorder {
         canvas: { width: this.canvas.width, height: this.canvas.height, blank_at_start: !!this._blank },
         pointer: { coords: "video pixels of the recorded frame (the canvas as drawn into the video)",
                    buttons: "bitmask: 1 left (or touch/pen contact), 2 right, 4 middle" },
-        segments: [], pauses: [], tracks: { pointer: [], events: [] }, errors: [],
+        ...(o.logInput && consent.input === true ? {
+          input: { key_policy: ["game", "all", "off"].includes(o.logKeys) ? o.logKeys : "off" },
+        } : {}),
+        segments: [], pauses: [], tracks: { pointer: [], events: [], input: [] }, errors: [],
       },
     };
   }
@@ -800,6 +828,7 @@ export class Recorder {
   _endSegment() {
     const mr = this._mr, seg = this._seg;
     if (!mr) return Promise.resolve();
+    if (this._clearInput) this._clearInput();
     this._mr = null;
     const endedAt = round(nowUnix());
     if (this._segStartPerf != null) {
@@ -811,7 +840,10 @@ export class Recorder {
       if (mr.state === "inactive") { resolve(); return; }
       mr.onstop = () => resolve();
       try { mr.stop(); } catch (_) { resolve(); }
-    }).then(() => Promise.all([...this._pendingWrites])).then(() => this._saveRecord());
+    }).then(() => {
+      this._flushLines();   // persist releases at the boundary even if no final media chunk arrived
+      return Promise.all([...this._pendingWrites]);
+    }).then(() => this._saveRecord());
   }
 
   async _onRecorderError(e) {
@@ -824,22 +856,24 @@ export class Recorder {
     }
   }
 
-  /** Buffered JSON lines for the pointer and event tracks, written as a part with every media chunk. */
+  /** Buffered tracks, written as parts alongside each media chunk. */
   _lines(kind, obj) {
-    this._buffers = this._buffers || { pointer: [], events: [] };
-    this._buffers[kind].push(JSON.stringify(obj));
+    this._buffers = this._buffers || { pointer: [], events: [], input: [] };
+    this._buffers[kind].push(kind === "input" ? obj : JSON.stringify(obj));
   }
 
   _flushLines() {
     if (!this._buffers || !this._record) return;
-    for (const kind of ["pointer", "events"]) {
+    for (const kind of LINE_TRACKS) {
       const lines = this._buffers[kind];
       if (!lines.length) continue;
       this._buffers[kind] = [];
       const list = this._record.manifest.tracks[kind];
-      const path = `${kind}/${pad(list.length + 1, 6)}.jsonl`;
+      const input = kind === "input";
+      const path = `${kind}/${pad(list.length + 1, 6)}.${input ? "csv" : "jsonl"}`;
       list.push(path);
-      this._storePart(path, new Blob([lines.join("\n") + "\n"], { type: "application/x-ndjson" }), kind);
+      this._storePart(path, new Blob([input ? INPUT_HEADER : "", lines.join("\n") + "\n"],
+        { type: input ? "text/csv" : "application/x-ndjson" }), kind);
     }
   }
 
@@ -954,6 +988,96 @@ export class Recorder {
     this._detachPointer = () => { for (const t of types) window.removeEventListener(t, onPointer, { capture: true }); };
   }
 
+  _attachInput() {
+    const policy = this._record.manifest.input.key_policy;
+    const keys = new Map(), pads = new Map();
+    const active = () => this.state === "recording" && this._mr && this._mr.state === "recording"
+      && document.visibilityState === "visible" && document.hasFocus() && document.activeElement === this.canvas;
+    const write = (t, device, control, state) => this._lines("input", [t, device, control, state].join(","));
+    const keyChange = (e) => {
+      if (!active() || !e.isTrusted || e.isComposing || e.repeat) return;
+      const code = e.code, name = inputKey(code, policy);
+      if (!name) return;
+      if (e.type === "keydown" && !keys.has(code)) {
+        // Identical named modifiers share one held state. Masked letters retain each edge.
+        if (name === "key" || !Array.from(keys.values()).includes(name)) write(round(nowUnix()), "keyboard", name, "down");
+        keys.set(code, name);
+      } else if (e.type === "keyup" && keys.delete(code)) {
+        if (name === "key" || !Array.from(keys.values()).includes(name)) write(round(nowUnix()), "keyboard", name, "up");
+      }
+    };
+    const padChanges = (t, index, current) => {
+      const previous = pads.get(index) || new Map();
+      for (const [name, value] of previous) {
+        if (!current.has(name)) write(t, `gamepad${index}`, name, value === "down" ? "up" : "dir=center");
+      }
+      for (const [name, value] of current) {
+        if (previous.get(name) !== value) write(t, `gamepad${index}`, name, value);
+      }
+    };
+    const clear = () => {
+      if (!this._mr || this._seg.end_unix !== null) return;
+      const t = round(nowUnix()), released = new Set();
+      for (const name of keys.values()) {
+        if (name === "key" || !released.has(name)) write(t, "keyboard", name, "up");
+        released.add(name);
+      }
+      keys.clear();
+      for (const index of pads.keys()) padChanges(t, index, new Map());
+      pads.clear();
+    };
+    let raf;
+    const poll = () => {
+      raf = requestAnimationFrame(poll);
+      if (!active()) {
+        if (keys.size || pads.size) clear();
+        return;
+      }
+      let connected;
+      try { connected = navigator.getGamepads?.() || []; } catch (_) { connected = []; }
+      const seen = new Set(), t = round(nowUnix());
+      for (const pad of connected) {
+        if (!pad || pad.mapping !== "standard" || pad.index > 999) continue;
+        seen.add(pad.index);
+        const current = new Map();
+        PAD_BUTTONS.forEach((name, i) => {
+          const button = pad.buttons[i];
+          if (button && ((i === 6 || i === 7) ? button.value > 30 / 255 : button.pressed)) current.set(name, "down");
+        });
+        for (const [name, i, deadzone] of [["LeftStick", 0, 0.24], ["RightStick", 2, 0.265]]) {
+          const x = pad.axes[i], y = -pad.axes[i + 1];
+          if (Math.hypot(x, y) > deadzone) {
+            const sector = Math.floor(Math.atan2(y, x) / (Math.PI / 4) + 0.5);
+            current.set(name, `dir=${STICK_DIRECTIONS[(sector + 8) % 8]}`);
+          }
+        }
+        padChanges(t, pad.index, current);
+        pads.set(pad.index, current);
+      }
+      for (const index of pads.keys()) {
+        if (seen.has(index)) continue;
+        padChanges(t, index, new Map());
+        pads.delete(index);
+      }
+    };
+    this._clearInput = clear;
+    if (policy !== "off") {
+      this.canvas.addEventListener("keydown", keyChange);
+      this.canvas.addEventListener("keyup", keyChange);
+    }
+    this.canvas.addEventListener("blur", clear);
+    window.addEventListener("blur", clear);
+    raf = requestAnimationFrame(poll);
+    this._detachInput = () => {
+      cancelAnimationFrame(raf);
+      this.canvas.removeEventListener("keydown", keyChange);
+      this.canvas.removeEventListener("keyup", keyChange);
+      this.canvas.removeEventListener("blur", clear);
+      window.removeEventListener("blur", clear);
+      this._clearInput = this._detachInput = null;
+    };
+  }
+
   _attachLifecycle() {
     // Flush what is buffered when the tab is hidden or closed, so a crash loses as little as possible.
     const onHide = () => {
@@ -975,6 +1099,7 @@ export class Recorder {
     if (this._raf) cancelAnimationFrame(this._raf);
     this._raf = null;
     if (this._detachPointer) this._detachPointer();
+    if (this._detachInput) this._detachInput();
     if (this._detachLifecycle) this._detachLifecycle();
     this._detachPointer = this._detachLifecycle = null;
     for (const s of [this._mic, this._stream]) {

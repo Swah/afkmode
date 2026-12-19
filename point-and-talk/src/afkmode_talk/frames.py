@@ -76,7 +76,8 @@ def _record(session: Path, entry: dict) -> None:
 
 
 def extract(session: Path, times: list[float], width: int | None = None, fmt: str = "png",
-            subdir: str | None = None, crop: str | None = None, mark_cursor: bool = False) -> list[dict]:
+            subdir: str | None = None, crop: str | None = None, mark_cursor: bool = False,
+            mark_input: bool = False) -> list[dict]:
     """crop uses ffmpeg's W:H:X:Y, e.g. 1280:720:320:180, to keep unrelated desktop content out of evidence.
     mark_cursor rings the logged cursor position (mouse.csv) on each image and adds it to the JSON."""
     rec = sessions.recording_file(session)
@@ -89,13 +90,17 @@ def extract(session: Path, times: list[float], width: int | None = None, fmt: st
         track, _info = mouse.load(session, crop)          # raises a clear error when there is no mouse log
         base_w = track.frame[0] if track.frame else tl["video"][0].get("width")
         scale = (width / base_w) if (width and base_w) else 1.0
+    inputs = None
+    if mark_input:
+        from . import input_track
+        inputs, _info = input_track.load(session)
     folder = session / "frames" / (subdir or "")
     folder.mkdir(parents=True, exist_ok=True)
     jobs = []
     for req in times:
         t = min(max(req, 0.0), last)
         suffix = ((f"_crop{crop.replace(':', 'x')}" if crop else "") + (f"_w{width}" if width else "")
-                  + ("_cursor" if mark_cursor else ""))
+                  + ("_cursor" if mark_cursor else "") + ("_input" if mark_input else ""))
         jobs.append((req, t, folder / f"frame_{tag(req)}{suffix}.{fmt}"))
 
     def work(job):
@@ -114,12 +119,28 @@ def extract(session: Path, times: list[float], width: int | None = None, fmt: st
             if pos.get("x") is not None and pos.get("in_frame", True):
                 mouse.draw_ring(out, pos["x"] * scale, pos["y"] * scale, bool(pos["buttons"]),
                                 radius=max(8, round(18 * scale)))
+        if inputs is not None:
+            item["input"] = inputs.held_at(actual if actual is not None else t)
+            _input_caption(out, input_track.captions(item["input"]))
         return item
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(work, jobs))
     _record(session, {"mode": "frames", "items": results})
     return results
+
+
+def most_used_crop(session: Path) -> str | None:
+    """The crop (W:H:X:Y) the session's extracted frames used most, from their manifest, or None. A tool that
+    grabs more frames of the session (the Triage Desk) uses it so they match the review's evidence."""
+    manifest = session / "frames" / "manifest.jsonl"
+    if not manifest.is_file():
+        return None
+    counts: dict[str, int] = {}
+    for m in re.finditer(r"_crop(\d+)x(\d+)x(\d+)x(\d+)", manifest.read_text(encoding="utf-8", errors="replace")):
+        crop = ":".join(m.groups())
+        counts[crop] = counts.get(crop, 0) + 1
+    return max(counts, key=counts.get) if counts else None
 
 
 def range_times(start: float, end: float, fps: float | None = None, count: int | None = None) -> list[float]:
@@ -146,7 +167,7 @@ def extract_range(session: Path, start: float, end: float, fps: float, width: in
 
 def sheet(session: Path, times: list[float], cols: int | None = None, thumb_width: int = 640,
           title: str | None = None, name: str | None = None, crop: str | None = None,
-          mark_cursor: bool = False) -> dict:
+          mark_cursor: bool = False, mark_input: bool = False) -> dict:
     """A labelled grid of frames: cheap for an agent to read in one image, still legible for large UI text."""
     from PIL import Image, ImageDraw
 
@@ -154,8 +175,8 @@ def sheet(session: Path, times: list[float], cols: int | None = None, thumb_widt
 
     sub = name or (f"sheet_{tag(times[0])}-{tag(times[-1])}_n{len(times)}"
                    + (f"_crop{crop.replace(':', 'x')}" if crop else "")    # a cropped sheet must not overwrite
-                   + ("_cursor" if mark_cursor else ""))
-    items = extract(session, times, subdir=sub + "_frames", crop=crop, mark_cursor=mark_cursor)
+                   + ("_cursor" if mark_cursor else "") + ("_input" if mark_input else ""))
+    items = extract(session, times, subdir=sub + "_frames", crop=crop, mark_cursor=mark_cursor, mark_input=mark_input)
     cols = cols or (3 if len(items) <= 9 else 4)
     rows = (len(items) + cols - 1) // cols
     thumbs = []
@@ -182,6 +203,34 @@ def sheet(session: Path, times: list[float], cols: int | None = None, thumb_widt
     result = {"sheet": str(out), "frames": items, "columns": cols}
     _record(session, {"mode": "sheet", **result})
     return result
+
+
+def _input_caption(path: Path, captions: list[str]) -> None:
+    from PIL import Image, ImageDraw
+
+    with Image.open(path) as source:
+        frame = source.convert("RGB")
+    pad = max(2, frame.width // 100)
+    size = max(8, round(frame.width / 44))
+    font = _font(size)
+    rows = []
+    for caption in captions:
+        line = ""
+        for word in caption.split():
+            candidate = f"{line} {word}" if line else word
+            if line and font.getlength(candidate) > frame.width - 2 * pad:
+                rows.append(line)
+                line = word
+            else:
+                line = candidate
+        rows.append(line)
+    gap = round(size * 1.4)
+    image = Image.new("RGB", (frame.width, frame.height + len(rows) * gap + 2 * pad), (0, 0, 0))
+    image.paste(frame)
+    draw = ImageDraw.Draw(image)
+    for i, row in enumerate(rows):
+        draw.text((pad, frame.height + pad + i * gap), row, fill=(255, 255, 255), font=font)
+    image.save(path)
 
 
 def _font(size: int):

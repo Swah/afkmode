@@ -29,6 +29,8 @@ Use any of them on their own. All are in development.
 | 🔍 **Project checks** | Runs your project's rules on what an agent changed. Existing problems are debt and don't block; new ones do. | [check/README.md](check/README.md) |
 | 🪝 **Session hooks** | Runs those checks when an agent stops, and steers it past permission prompts. Works in Claude Code and Codex. | [hooks/README.md](hooks/README.md) |
 | 🎙️ **Point and Talk** | Records your screen while you point and talk, then reviews the session as findings and turns the ones you approve into tasks. | [point-and-talk/README.md](point-and-talk/README.md) |
+| 🗂️ **Triage Desk** | A local page where you decide a set of items one at a time, with their frames, related items, an agent's suggestion and the recording; your choices go to one file your project applies. | [triage-desk/README.md](triage-desk/README.md) |
+| 🧭 **Backlog discovery** | An agent skill you invoke now and then: it reads one project's notes, TODOs, agent sessions, issues and commits and suggests forgotten work, ranked, with sources. It never files or queues anything by itself. | [skills/backlog-discovery/README.md](skills/backlog-discovery/README.md) |
 | 🎮 **Godot pack** | Ready-made checks for Godot projects, such as missing resources and script parse errors. | [packs/godot/README.md](packs/godot/README.md) |
 | 🧩 **Core** | The shared `afkmode` command, layered config and project registry. | [core/README.md](core/README.md) |
 

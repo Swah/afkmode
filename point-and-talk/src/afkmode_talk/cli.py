@@ -268,7 +268,7 @@ def cmd_show(cfg, a):
 def cmd_frames(cfg, a):
     from . import frames
     _print(frames.extract(_session(cfg, a.session), [frames.parse_time(t) for t in a.t], width=a.width, fmt=a.format,
-                          crop=a.crop, mark_cursor=a.mark_cursor))
+                          crop=a.crop, mark_cursor=a.mark_cursor, mark_input=a.mark_input))
 
 
 def cmd_range(cfg, a):
@@ -288,7 +288,7 @@ def cmd_sheet(cfg, a):
         raise SystemExit("Give --around T, or --from and --to.")
     times = frames.range_times(max(0.0, start), end, count=a.count)
     _print(frames.sheet(_session(cfg, a.session), times, cols=a.cols, thumb_width=a.thumb_width, title=a.title,
-                        crop=a.crop, mark_cursor=a.mark_cursor))
+                        crop=a.crop, mark_cursor=a.mark_cursor, mark_input=a.mark_input))
 
 
 def cmd_mouse(cfg, a):
@@ -298,6 +298,15 @@ def cmd_mouse(cfg, a):
     _print(mouse.query(_session(cfg, a.session), times=[frames.parse_time(t) for t in a.t or []], window=a.window,
                        start=frames.parse_time(a.start) if a.start is not None else None,
                        end=frames.parse_time(a.end) if a.end is not None else None, every=a.every, crop=a.crop))
+
+
+def cmd_input(cfg, a):
+    from . import frames, input_track
+    if (a.start is None) != (a.end is None) or (not a.t and a.start is None):
+        raise SystemExit("Give -t T (repeatable), or --from and --to.")
+    _print(input_track.query(_session(cfg, a.session), times=[frames.parse_time(t) for t in a.t or []],
+                             window=a.window, start=frames.parse_time(a.start) if a.start is not None else None,
+                             end=frames.parse_time(a.end) if a.end is not None else None, device=a.device))
 
 
 def cmd_glitches(cfg, a):
@@ -317,6 +326,22 @@ def cmd_review(cfg, a):
     session = _session(cfg, a.session, a.project)
     name = ((sessions.read_json(session / "session.json", {}) or {}).get("project") or {}).get("name")
     return review.run(session, cfgmod.load(name) if name else cfg, pause=a.pause)
+
+
+def cmd_triage_page(cfg, a):
+    from . import triage
+    try:
+        result = triage.build(_session(cfg, a.session, a.project), open_browser=not a.no_open)
+    except triage.FindingsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    _print(result)
+
+
+def cmd_thumb(cfg, a):
+    from . import frames, triage
+    _print(triage.thumbnail(_session(cfg, a.session), a.id, t=frames.parse_time(a.t) if a.t is not None else None,
+                            image=a.image, center=a.center, crop=a.crop, zoom=a.zoom, width=a.width))
 
 
 def cmd_file_issue(cfg, a):
@@ -582,6 +607,7 @@ def add_commands(sub) -> None:
     sp.add_argument("--crop", help="ffmpeg W:H:X:Y region, to leave unrelated desktop content out")
     sp.add_argument("--mark-cursor", action="store_true", help="ring the logged cursor position (needs mouse.csv)")
     sp.set_defaults(fn=cmd_frames)
+    sp.add_argument("--mark-input", action="store_true", help="caption held controls (needs input.csv)")
 
     sp = sub.add_parser("range", help="frames sampled across a time range")
     sp.add_argument("session")
@@ -607,6 +633,7 @@ def add_commands(sub) -> None:
     sp.add_argument("--crop", help="ffmpeg W:H:X:Y region")
     sp.add_argument("--mark-cursor", action="store_true", help="ring the logged cursor position (needs mouse.csv)")
     sp.set_defaults(fn=cmd_sheet)
+    sp.add_argument("--mark-input", action="store_true", help="caption held controls (needs input.csv)")
 
     sp = sub.add_parser("mouse", help="cursor position, buttons and clicks at given times or across a range")
     sp.add_argument("session")
@@ -617,6 +644,15 @@ def add_commands(sub) -> None:
     sp.add_argument("--every", type=float, default=0.25, help="thin range samples to one per N seconds (0 = all)")
     sp.add_argument("--crop", help="W:H:X:Y: give positions in this crop's pixels, as frames/sheet --crop")
     sp.set_defaults(fn=cmd_mouse)
+
+    sp = sub.add_parser("input", help="keyboard and gamepad presses, releases and holds on the recording timeline")
+    sp.add_argument("session")
+    sp.add_argument("-t", action="append", help="time on the file timeline (repeatable)")
+    sp.add_argument("--window", type=float, default=3.0, help="seconds on each side of -t (default 3)")
+    sp.add_argument("--from", dest="start", help="range start on the file timeline")
+    sp.add_argument("--to", dest="end", help="range end on the file timeline")
+    sp.add_argument("--device", choices=("keyboard", "gamepad"), help="filter the controls by device type")
+    sp.set_defaults(fn=cmd_input)
 
     sp = sub.add_parser("glitches", help="find one-frame flicker or popping in a range; saves before/glitch/after strips")
     sp.add_argument("session")
@@ -640,6 +676,24 @@ def add_commands(sub) -> None:
     sp.add_argument("--project")
     sp.add_argument("--pause", action="store_true", help="wait for Enter before closing when the review fails")
     sp.set_defaults(fn=cmd_review)
+
+    sp = sub.add_parser("thumb", help="zoomed issue thumbnail and full frame for a finding on the Triage Board")
+    sp.add_argument("session")
+    sp.add_argument("--id", required=True, help="finding id; files are triage/<id>_issue.jpg and triage/<id>_full.jpg")
+    sp.add_argument("-t", help="time in seconds or mm:ss.s (centres on the logged cursor when there is one)")
+    sp.add_argument("--image", help="zoom an existing image instead (path relative to the session, or absolute)")
+    sp.add_argument("--center", help="X:Y to centre on, in frame (or --crop, or --image) pixels; overrides the cursor")
+    sp.add_argument("--crop", help="ffmpeg W:H:X:Y region of the frame to use, as frames --crop")
+    sp.add_argument("--zoom", type=float, default=3.0, help="the thumbnail shows 1/ZOOM of the width (default 3)")
+    sp.add_argument("--width", type=int, default=480, help="maximum thumbnail width in pixels (default 480)")
+    sp.set_defaults(fn=cmd_thumb)
+
+    sp = sub.add_parser("triage-page", help="build the Triage Board (triage.html) from a session's findings.json "
+                                            "and open it in the browser")
+    sp.add_argument("session", nargs="?", default="latest")
+    sp.add_argument("--project")
+    sp.add_argument("--no-open", action="store_true", help="write the page without opening a browser")
+    sp.set_defaults(fn=cmd_triage_page)
 
     sp = sub.add_parser("file-issue", help="file an approved private GitHub issue with verified native attachments")
     sp.add_argument("--repo", required=True, help="owner/name of the private GitHub repository")

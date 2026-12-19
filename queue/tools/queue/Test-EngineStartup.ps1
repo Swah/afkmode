@@ -10,7 +10,7 @@ try {
         $null = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
         if (@($errors).Count) { throw "$($file.Name): $($errors[0].Message)" }
     }
-    foreach ($name in 'Common', 'Accounts', 'Git', 'LiveRefinement', 'Task', 'Process') { . (Join-Path $PSScriptRoot "AgentQueue.$name.ps1") }
+    foreach ($name in 'Common', 'Schedule', 'Accounts', 'Git', 'LiveRefinement', 'Task', 'Process') { . (Join-Path $PSScriptRoot "AgentQueue.$name.ps1") }
     . (Join-Path $PSScriptRoot 'AgentQueue.HostArtifact.ps1')
     $config = Get-QueueConfig
     if (@($config.Gates).Count -eq 0) { throw 'queue.Gates is not set: list the checks a change must pass in the project''s .afkmode/config.yml (queue: / Gates:).' }

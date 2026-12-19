@@ -25,7 +25,9 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 | `START_AGENT_QUEUE.cmd /stats` | [Local cost history](#local-cost-history) by model, effort and difficulty |
 | `START_AGENT_QUEUE.cmd /usage` | Shows each account's 5-hour and weekly usage |
 | `START_AGENT_QUEUE.cmd /pause` and `/resume` | Keeps polling but claims nothing, and undoes that |
+| `START_AGENT_QUEUE.cmd /set:parallel:4` | Changes the running watcher without a restart; also `/set:profile:<account>`, `/set:agent:<agent>`, `/set:drain:on` (see [Live settings](#live-settings)) |
 | `START_AGENT_QUEUE.cmd /stop` | 🛑 Drains: running tasks finish, nothing new is claimed, then the watcher exits |
+| `START_AGENT_QUEUE.cmd /at:23:30 /until:08:00 /keep-awake` | Waits until 23:30, then stops taking new work at 08:00 |
 | `START_AGENT_QUEUE.cmd /stop-now` | 🚨 Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and the tasks are parked |
 
 > 💡 `/stop-issue:N` and `/resume-issue:N` stop and resume a single issue.
@@ -92,7 +94,7 @@ Create an issue titled `[agent-task] Short description`, re-read it, then add th
 ```yaml
 queue_schema: 1
 priority: 50          # lower runs first (default 50)
-difficulty: high      # low | high | complex (low if omitted)
+difficulty: high      # low | high | complex, nothing else (low if omitted)
 agent: any            # any | claude | codex | qwen | antigravity
 account: auto         # optional: auto, or one configured account provider:name (see "Pinning a task to an account")
 run_tests: true       # true: also run the build and test gates (false if omitted; check gates always run)
@@ -145,6 +147,8 @@ Google permits afkmode to invoke the official Antigravity CLI (`agy`) headlessly
 The worker needs both the five-hour and weekly Gemini quota windows from `agy usage --json`. The queue applies its usual floors, reserve and cooldowns and selects at most one worker for this account at a time. Use `Models.antigravity` to choose Gemini model slugs available on your plan (`agy models`).
 
 Antigravity runs fresh implementation rounds on low- and high-difficulty tasks, and on `workload: modeling` tasks when the task pins it (`agent: antigravity` or an Antigravity `account:`) or the watcher runs with `-Agent antigravity`; `Models.antigravity.modeling` picks the model, falling back to `high`. Unpinned modeling work keeps going to Claude and Codex even when `AutoOrder` lists `antigravity`, and `complex` tasks never run on it. Owner refinements are picked up when a new claim builds its task packet. Each round uses a job object and worktree, requests sandboxed shell execution and installs a temporary guard at `.agents/hooks.json` and the plugin exclusion at `.agents/plugins.json`. The runner removes both before writing the structured result, and the host owns validation and publication.
+
+The readable trace of an Antigravity run shows the assistant text as it streams and agy's thought summaries, marked `[Antigravity reasoning]`. agy does not put the summaries on its event stream, so the runner reads them from that conversation's local transcript under `~/.gemini/antigravity-cli/brain/`; they appear when a model step completes, and not every step has one.
 
 When the project enables the [headless browser broker](../docs/browser-broker.md), an Antigravity task gets it with worktree delivery: the sandbox cannot read outside the workspace, so the broker also writes its answers and screenshots into `.agent-run/browser/`, next to a copy of the client, under the same link and new-file checks it applies to requests. No host folder is added to the session (no `--add-dir`), and the settings already let the sandboxed terminal run `node .agent-run/browser/browser-client.js`. A project whose web export needs a native engine (Godot writes `%APPDATA%`, which the sandbox refuses) sets `BrowserBroker.ExportCommand` so the worker can ask the host to build it.
 
@@ -208,7 +212,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Project.LinkedFolders` | In `Project` (list, empty by default): ignored folders of the host checkout, relative to the project root (a game engine's editor folder, a package cache), that every task worktree gets as a junction instead of a copy. Cleanup unlinks them and never touches the shared folder. |
 | `Repair` | `Enabled`, `MaxOpen`, `EngineRepository` (none by default), `EngineAutoQueue` (false), `EngineIssueDetail` (`structured`, or `full`), `EvidenceInProject` (false), `AllowedPaths` (`tools/`, `docs/`, `tests/`: the only paths an automatic repair may change). See "Self-repair". |
 | `Resets` | `RedeemCommand`: an optional argv that spends a banked usage reset. |
-| `Engine` | `Checkout` (this machine's clone of the engine repository) and `Pin` (empty or `latest`, the default: the latest `origin/main`; a full sha: a troubleshooting override). See "Engine selection". |
+| `Engine` | `Checkout` (this machine's clone of the engine repository), `Pin` (empty or `latest`, the default: the latest `origin/main`; a full sha: a troubleshooting override) and `Repository` (`owner/name`, empty by default: when set, the launcher refuses to fetch the engine over HTTPS from any other GitHub repository; independent of `Repair.EngineRepository`, where engine faults are filed). See "Engine selection". |
 | `SharedState` | The machine-wide account state folder. Empty means `%LOCALAPPDATA%\AgentQueue` (the name is kept so state written by earlier engines carries over). |
 | `AgyVerbs`, `PingAccounts`, `MapProof`, `WorkerDeniedPaths`, `MasterIssue` | Optional features, below. |
 | `SecurityPaths` | Project files (repository-relative paths, folders ending in `/`, or globs) that a task may change only with `security_maintenance: true` on its issue, besides the engine's own protected files. Empty by default. See "Protected security policy". |
@@ -233,11 +237,11 @@ The map-proof messages name the file in `MapProof.Artifact`.
 `Launch-AgentQueue.ps1 -Project <root>` runs a copy of the engine, never the checkout being edited. Which commit:
 
 1. `-Pin <sha>`, when given.
-2. For a command about the running watcher (`/status`, `/pause`, `/resume`, `/stop`, `/stop-now`, `/stop-issue`), the engine that watcher runs, recorded in `<project>\.agent-run\engine\current`. A watcher is never handed a newer engine underneath it.
+2. For a command about the running watcher (`/status`, `/pause`, `/resume`, `/stop`, `/stop-now`, `/stop-issue`, `/set:...`), the engine that watcher runs, recorded in `<project>\.agent-run\engine\current`. A watcher is never handed a newer engine underneath it.
 3. `queue.Engine.Pin`, when it holds a full sha: a troubleshooting override (to hold a project on a known commit, or to try one). Remove it, or set it to `latest`, to go back to the default.
 4. Otherwise (the default) the **latest `origin/main`** of `queue.Engine.Checkout`: the launcher fetches `origin main` once, then reads `refs/remotes/origin/main`. When the fetch fails (offline, GitHub down) it uses the `origin/main` the checkout already knows and says so. A merged engine fix therefore reaches every project at its next start; nothing needs promoting.
 
-Every launch prints one `ENGINE:` line: the commit, how it was chosen, and whether it is unchanged or `updated from` the last good engine. The commit must be an ancestor of `origin/main`; for a pin the checkout lacks, the launcher fetches once and asks again. The launcher copies the commit with `git archive <sha> queue` into `<project>\.agent-run\engine\<sha>` once, records `engine-snapshot.json` (the engine's identity `source: afkmode/queue`, the commit, and a hash of `tools` and of the launcher), and makes the copy again only if either changed since. A folder without that identity (a leftover copy of an earlier engine) is not a copy of this engine: it is ignored, and `current` and `last-good` pointing at one count as absent. The copy must pass `Test-EngineStartup.ps1`; if that fails, or the watcher dies during startup, the launcher goes back once to `last-good`, prints `ENGINE ROLLBACK` and logs it in `rollbacks.log`. A watcher that got going and ran for a minute (or exited cleanly) becomes `last-good`. A running watcher never fetches or copies an engine: selection happens only at launch.
+Every launch prints one `ENGINE:` line: the commit, how it was chosen, and whether it is unchanged or `updated from` the last good engine. The commit must be an ancestor of `origin/main`; for a pin the checkout lacks, the launcher fetches once and asks again. The launcher copies the commit with `git archive <sha> queue` into `<project>\.agent-run\engine\<sha>` once, records `engine-snapshot.json` (the engine's identity `source: afkmode/queue`, the commit, and a hash of `tools` and of the launcher), and makes the copy again only if either changed since. A folder without that identity (a leftover copy of an earlier engine) is not a copy of this engine: it is ignored, and `current` and `last-good` pointing at one count as absent. The copy must pass `Test-EngineStartup.ps1`; if that fails, or an ordinary watcher dies during startup, the launcher goes back once to `last-good`, prints `ENGINE ROLLBACK` and logs it in `rollbacks.log`. A scheduled watcher reports a startup error and exits with its original window. A watcher that got going and ran for a minute (or exited cleanly) becomes `last-good`. A running watcher never fetches or copies an engine: selection happens only at launch.
 
 `Promote-AgentQueue.ps1 [-Commit <ref>] [-ProfilePath <yml>]` is optional: it runs the queue checks on a detached worktree of an `origin/main` commit and prints its sha; with `-ProfilePath` it writes that sha as the `Pin:` override.
 
@@ -256,13 +260,31 @@ From the project root, `START_AGENT_QUEUE.cmd` forwards to the launcher.
 | `/status` | Every slot: phase, account, budget, last change. |
 | `/stop` | Drain: running tasks finish, nothing new is claimed, the watcher exits. |
 | `/pause` and `/resume` | Keep polling but claim nothing, and undo. |
+| `/set:<setting>:<value>` | Changes the running watcher's parallel limit, account or agent pin, or drain mode. See "Live settings". |
 | `/stop-now` | Stops every worker now; their work is kept on `agent-recovery/<issue>/<run>` and parked. |
 | `/stop-issue:N` and `/resume-issue:N` | Stops one task and keeps its work, and makes it ready again. |
 | `/usage` | Each account's 5-hour and weekly usage. |
 | `/test` | The engine's offline checks on the selected engine. |
 | `/tool:<Name> [arguments]` | Runs the engine script `tools/queue/<Name>.ps1` (or `.cmd`) for this project. See "Engine selection". |
 
-`tools\queue\Supervise-AgentQueue.ps1` (`status`, `ready`, `inspect -Issue N`, `events`, `nudge`, `pause`, `resume`, `stop`, `stop-issue`, `resume-issue`, `stop-now`, `park`, `cleanup`) supervises a running watcher and prints one JSON line per row.
+`tools\queue\Supervise-AgentQueue.ps1` (`status`, `ready`, `inspect -Issue N`, `events`, `nudge`, `pause`, `resume`, `stop`, `stop-issue`, `resume-issue`, `stop-now`, `park`, `cleanup`, `set`) supervises a running watcher and prints one JSON line per row.
+
+### Scheduled runs
+
+```cmd
+START_AGENT_QUEUE.cmd /at:23:30 /until:08:00 /keep-awake
+START_AGENT_QUEUE.cmd codex /profile:codex:alpha /for:6h
+START_AGENT_QUEUE.cmd /dry-run /at:23:30 /until:08:00
+```
+
+- `/at:HH:mm` waits for the next occurrence of that local time in 24-hour format. Without it, the window starts when the watcher resolves the schedule. A minute whose start has already passed rolls to tomorrow. `/at` can also be used alone to delay an ordinary run.
+- `/until:HH:mm` sets the next occurrence after the planned start, including across midnight. `/for:6h` instead sets an interval from the planned start. Use one positive whole number with an `h`, `m`, or `s` suffix. Use one deadline option, and give `/at` and `/until` different times.
+- The launcher selects the engine and resolves its settings at invocation. The watcher resolves the window once, displays dates with UTC offsets, and uses those UTC instants for the run. A time that falls in a daylight-saving gap or a repeated hour on the selected date is rejected. Time-zone changes leave resolved instants fixed. System-clock corrections can change how much time is left. If the computer wakes after the deadline, the queue skips the expired window.
+- The deadline stops new claims. Claims already submitted and active tasks finish normally, including gates, reviews and publication. Completion can extend past the deadline. For preservation on demand, use the existing `/stop-now` command. The separate `/drain` flag still changes quota routing, and a schedule uses the usual accounts, pins and reserves.
+- The waiting watcher holds the checkout's watcher lock. Use `/status` to see its window and `/stop` to cancel it or drain an active run. Closing the launcher ends the schedule. The schedule is one-shot and lives in the running watcher. `/dry-run` prints the resolved window and previews the currently eligible work without waiting or claiming.
+- `/keep-awake` asks Windows to inhibit idle sleep while the watcher is waiting, running and draining, and releases the request on exit. The display can turn off. The request cannot wake a sleeping computer, and Windows can override it on manual sleep or battery-powered Modern Standby. If Windows refuses the request, the watcher warns and continues.
+
+The schedule and temporary sleep request were inspired by [Sleepytoken's scheduling](https://github.com/erkamyaman/sleepytoken/blob/main/src/schedule.rs) and [keep-awake behavior](https://github.com/erkamyaman/sleepytoken/blob/main/src/awake.rs).
 
 ### Accounts
 
@@ -284,7 +306,32 @@ A task can name its own account with `account: provider:name`; see "Pinning a ta
 
 ### Parallel slots
 
-Tasks run at once, each in `.agent-scratch\worktrees\<issue>`; `Parallel` sets how many (default 5; `/parallel:<n>` overrides it), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
+Tasks run at once, each in `.agent-scratch\worktrees\<issue>`; `Parallel` sets how many (default 5; `/parallel:<n>` overrides it, `/set:parallel:<n>` changes a running watcher), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
+
+### Live settings
+
+A running watcher's parallel limit, account and agent pins and drain mode change without a restart. Running tasks are never interrupted, and nothing else changes: schedules, `/pause`, `/stop`, `/stop-now` and publication behave as before.
+
+```cmd
+START_AGENT_QUEUE.cmd /set:parallel:4
+START_AGENT_QUEUE.cmd /set:profile:claude:main /set:drain:on
+START_AGENT_QUEUE.cmd /set:profile:auto /set:agent:codex
+START_AGENT_QUEUE.cmd /set:reset
+```
+
+| Setting | Effect |
+|---|---|
+| `/set:parallel:<n>` | Parallel limit from 1 to 16. A higher limit claims more slots within seconds. A lower one starts no new slot until fewer run; running slots finish normally. A watcher started with `/parallel:1` scales up the same way. The legacy serial watcher (`Parallel` 1 with `RunBudget.Enabled: false`) moves to worktree slots after its current task. |
+| `/set:profile:<account>` | Pins the next claims to one account, as `/profile:` does at launch: `provider:name` or a configured name. `/set:profile:auto` removes the pin. `/set:account:` is the same. |
+| `/set:agent:<agent>` | Pins the next claims to one runtime: `claude`, `codex`, `qwen` or `antigravity` (the launcher's aliases work). `/set:agent:auto` removes the pin. |
+| `/set:drain:on`, `/set:drain:off` | Drain mode for the next claims and slot launches, as `/drain` at launch. |
+| `/set:reset` | Back to the values the watcher started with. |
+
+Combine several settings in one call. The command checks every value against the queue settings before anything changes. It refuses an unknown or disabled account, an agent with no enabled account, and an account pin of another provider than the agent pin, and fails when no watcher runs. Startup options (`/parallel:`, `/profile:`, `/drain`, an agent name) do not mix with `/set:`. A live pin works exactly like a launch pin: it intersects with each task's own `account:` pin (see "Pinning a task to an account"), and reserves, cooldowns, API-credit rules and dispatch authorization are unchanged.
+
+`/status` shows the settings in effect in its summary's `runtime` field: the current values, the launch values, `live_changes` (the settings `/set` changed), and `problem` when the watcher refused a request. The watcher also prints one `Live settings applied` line per change, and `watcher.json` records the agent, account and drain beside `parallel`. `Supervise-AgentQueue.ps1 set -Parallel 4 -Account claude:main -Agent auto -Drain on [-Reset]` does the same as `/set:` and prints one JSON line.
+
+The settings belong to one watcher. The command writes `.agent-run\runtime-overrides.json`, stamped with the running watcher's process identity from `.agent-run\runtime.json`. The watcher checks that stamp and every value again at each tick, and wakes as soon as the file changes. A watcher deletes both files when it starts and when it exits, so a request never reaches a later watcher. A watcher on an engine from before `/set` publishes no `runtime.json`; the command then says to restart it.
 
 ### Worktree lifecycle and review evidence
 
@@ -366,7 +413,7 @@ What kind of failure a gate had decides the next step: a timeout, a missing comm
 
 **Only the host commits.** The host records HEAD before each worker run and compares it afterwards, and again before its own commit. A worker that committed anyway gets its commits and exact final content (uncommitted edits included) kept on `agent-recovery/<n>/<run>-worker-head`. When the new HEAD simply descends from the expected one, the task branch goes back to the expected commit (and a host merge in progress is restored), with the worker's final tree left as uncommitted edits. The host then gates, reviews and commits it as one commit of its own, so no intermediate worker commit is ever published. Anything else is parked `agent:blocked` with the ref and nothing is published: a reset or rebase, a merge of other history, a git operation left in progress, or a move during the host's own checks. Returning the issue to `agent:ready` restores the ref's final content as edits on the current base. Stops, hand-overs and crash recovery restore preserved work the same way. The single watcher's crash recovery offers for publication only the exact commit the host recorded. The Antigravity batch's `publish` step applies the same check from the last host-owned HEAD, and answers `history-refused` when it would park.
 
-Publication preserves the candidate on a recovery ref, takes a remote lease, merges what landed upstream, re-gates and updates the branch atomically; it never force-pushes. The queue's `git push`, `fetch` and `ls-remote` calls get up to three attempts over a transient network or HTTP error; a push that lost its answer counts as done when origin already holds what was pushed. `tools\queue\Resume-QueuePublication.ps1` retries a preserved candidate from a clean checkout. Host state lives in `.agent-run/` (git-ignored): locks, slot records, task logs, budget clocks and `queue-ledger.jsonl`, which ties each run to its issue, account, model and commit.
+Publication preserves the candidate on a recovery ref, takes a remote lease, merges what landed upstream, re-gates and updates the branch atomically; it never force-pushes. The queue's `git push`, `fetch` and `ls-remote` calls get up to three attempts over a transient network or HTTP error; a push that lost its answer counts as done when origin already holds what was pushed. Linked worktrees share remote-tracking refs, so publication fetches leave them alone (`--refmap=`, reading `FETCH_HEAD`), and a `git fetch` that lost the compare-and-swap race for one (`cannot lock ref ...: is at X but expected Y`) gets the same three attempts; a held or stale lock file is not retried. `tools\queue\Resume-QueuePublication.ps1` retries a preserved candidate from a clean checkout. Host state lives in `.agent-run/` (git-ignored): locks, slot records, task logs, budget clocks and `queue-ledger.jsonl`, which ties each run to its issue, account, model and commit.
 
 **Gate classes at publication, concurrent publication.** A candidate that fails its publication gates is not retried blindly: a design or content verdict parks the task for the owner, an infrastructure failure keeps the candidate for a retry once the machine is fine, and a source failure gets one fix round. Two publications of one repository are serialised by a lock.
 
@@ -442,7 +489,7 @@ origin: owner-design
 | Field | Values and use |
 |---|---|
 | `priority` | Lower runs first among eligible tasks. |
-| `difficulty` | `low`, `high`, `complex`, by reasoning difficulty. Omitted or unknown means `low`. |
+| `difficulty` | `low`, `high` or `complex`; it picks the model tier. Use `low` only for small, fully specified changes, and `high` when unsure. Omitted means `low`. Any other value, such as `medium`, runs as `high`. `ready` warns about both. |
 | `agent` | `any` (the default), `codex`, `claude`, `qwen` or `antigravity`. Pin only when the task needs that runtime. |
 | `account` | Optional. `auto` (the default, same as omitting it) or one configured account key `provider:name`, such as `claude:example-personal`. A strict pin: see "Pinning a task to an account". |
 | `run_tests` | `true` runs the changed-path gates before the commit. If omitted it is `false`: see "Which gates run". |
@@ -534,7 +581,7 @@ A refused or waiting task stays listed as not admissible with its reason in `/dr
 
 **Trust assumption.** The mode comes only from the watcher's resolved settings (your profile, the project's committed `.afkmode/config.yml`, `machine.yml`, `local.yml`), never from a task's worktree or an issue, and a task that changes `.afkmode/` is parked for your review. Turning it on means every branch of the bound repository is as trusted as `DefaultBranch`: a task's worktree starts from its target branch, and the gates and project checks run that branch's own scripts (for example a `tools/check.py` the gate names) as they stand. The queue gates and reviews the task's change, not code already on the branch, so a branch holding unreviewed code runs it at the next gate. Gate commands still come from your settings, `RefusedGateCommands` and the worker guard still apply, and no gate or agent gets the queue's GitHub token. If anyone you do not trust can push branches to the repository, keep `AllowAnyTargetBranch: false` there and list exact branches instead.
 
-**Decisions.** Decide routine, reversible choices within the task and record them in the result's `design_decisions`. Escalate spending, credentials and account changes, anything published outside the repository, irreversible data loss and changes to another repository: the worker reports the blocker, and the owner settles it through a decision issue with one verdict label (`decision:accept`, `decision:alt-1` to `decision:alt-3`, `decision:amend` after an owner comment, or `decision:reject`). The host turns an accepted verdict into a standalone task.
+**Decisions.** Decide routine, reversible choices within the task and record them in the result's `design_decisions`. Consequential inferred requirements and unconfirmed facts go in `assumptions`, which the completion comment shows without waiting for an answer. Escalate spending, credentials and account changes, anything published outside the repository, irreversible data loss and changes to another repository: the worker reports the blocker, and the owner settles it through a decision issue with one verdict label (`decision:accept`, `decision:alt-1` to `decision:alt-3`, `decision:amend` after an owner comment, or `decision:reject`). The host turns an accepted verdict into a standalone task.
 
 **Further issues.** A worker reports a standalone finding through `github_issue_requests` in its result (`operation: create_or_update`, a `title`, a self-contained `body`, `dedupe_query`, and `existing_issue_number` only if the packet supplied it) or an incidental observation through `findings`. The host deduplicates by a stable marker, files ordinary issues (never `agent:ready`, never in another repository) and resumes from `.agent-run/issue-requests/` after a failure.
 
