@@ -5,8 +5,9 @@
 // launcher: search patterns, heredoc and here-string data, comments, file names and the arguments of
 // other programs pass. Nested shell code is followed (bash -c, pwsh -Command/-EncodedCommand/-File,
 // cmd /c, Invoke-Expression, Start-Process, $(...), a heredoc fed to a shell), and so is inline
-// Python/Node code that starts a process named godot. This guards known accidental launches, not
-// arbitrary generated code or scripts on disk.
+// Python/Node code that starts a process named godot (a process API named only in that code's strings
+// or comments is text, and so is prose that begins with the engine's name). This guards known
+// accidental launches, not arbitrary generated code or scripts on disk.
 // The project may name its own launcher (Project.LaunchGuidance, passed in AGENT_QUEUE_LAUNCH_GUIDANCE).
 const GUIDANCE = (process.env.AGENT_QUEUE_LAUNCH_GUIDANCE || '').trim()
   || 'Run the engine with --headless --audio-driver Dummy for unattended checks.';
@@ -165,14 +166,32 @@ function unsafeGodotArgs(args) {
   return !engine.includes('--headless') || engine.some(t => /^--display-driver\b/i.test(t));
 }
 
+// Python or Node source with comments and string contents blanked, keeping what an f-string or
+// template literal evaluates and the name of an imported process module.
+function codeOnly(code, python) {
+  const lexeme = python
+    ? /(#.*)|([rRbBuUfF]{0,2})("""[\s\S]*?(?:"""|$)|'''[\s\S]*?(?:'''|$)|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*')/g
+    : /(\/\/.*|\/\*[\s\S]*?(?:\*\/|$))|()(`(?:\\[\s\S]|[^`\\])*`|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*')/g;
+  return code.replace(lexeme, (match, comment, prefix, literal) => {
+    if (comment) return ' ';
+    if (/^["'](?:node:)?child_process["']$/.test(literal)) return match;
+    const evaluated = /f/i.test(prefix) ? /\{[^{}]*\}/g : literal[0] === '`' ? /\$\{[^{}]*\}/g : null;
+    const kept = evaluated ? literal.match(evaluated) || [] : [];
+    return ` "" ${kept.map(part => codeOnly(part.replace(/^\$/, ''), python)).join(' ')} `;
+  });
+}
+
 // Inline Python/Node code that starts a process from a string literal naming godot.
-function unsafeCode(code) {
-  if (!PROCESS_API.test(code)) return false;
+function unsafeCode(code, python) {
+  if (!PROCESS_API.test(codeOnly(code, python))) return false;
   const literals = code.match(/(["'`])(?:\\[\s\S]|(?!\1)[^\\\n])*\1/g) || [];
   const launches = literals.some(literal => {
     const text = literal.slice(1, -1).replace(/\\\\/g, '\\').trim();
     const exe = /^(.*?\.exe)(?:\s|$)/i.exec(text);
-    return [text, text.split(/\s+/)[0].replace(/^["']|["']$/g, ''), exe ? exe[1] : ''].some(c => c && GODOT.test(leafOf(c)));
+    // A first word counts only when options or a project file follow it, not prose.
+    const [first, ...others] = text.split(/\s+/);
+    const program = others.some(a => /^--?[a-z]|\.(?:godot|tscn|gd)$/i.test(a)) ? first.replace(/^["']|["']$/g, '') : '';
+    return [text, program, exe ? exe[1] : ''].some(c => c && GODOT.test(leafOf(c)));
   });
   return launches && (!/--headless\b/.test(code) || /--display-driver\b/i.test(code));
 }
@@ -233,7 +252,7 @@ function runs(argv, body, depth) {
   if (INTERPRETERS.test(name)) {
     const k = rest.findIndex(a => /^(?:-c|-e|--eval|-p|--print)$/.test(a));
     const code = k >= 0 ? rest[k + 1] || '' : body;
-    return code && unsafeCode(code) ? 'godot' : '';
+    return code && unsafeCode(code, name !== 'node') ? 'godot' : '';
   }
   return '';
 }
