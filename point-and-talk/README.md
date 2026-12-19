@@ -143,6 +143,7 @@ afkmode talk pause                     # pause, or resume; or press talk.pause_h
 afkmode talk stop
 afkmode talk list                      # sessions, newest first
 afkmode talk review [SESSION]          # open the agent review
+afkmode talk context SESSION -t 01:12  # what the application reported about a moment (Extension points)
 ```
 
 ### Pause and resume
@@ -273,11 +274,29 @@ plugins:
 
 **Game events.** The recorder stores the recording's start and end wall-clock times. When it ends, the events from `talk.events.file` (a JSON-lines file; `{project_root}` is allowed) and from any plugin's `collect_events` are filtered to that window and written to `events.jsonl` in the session folder. Each event needs a timestamp in `t` (also accepted: `time`, `timestamp`, `ts`): unix seconds, or ISO 8601 (a time without a zone is local time). Each kept line gains `offset_s` (seconds since the recording started) and `video_s` (the same moment on the video's timeline, which is what transcript times and `frames` use), so an event lines up with a frame. Events from a pause are dropped, and both times leave out paused time.
 
+**Context lines.** A few optional fields of an event line have a meaning, so an application can say what was true at a moment, not only what happened. Everything else passes through untouched, and a line without them stays a plain event.
+
+```jsonl
+{"t": 1797260520.42, "kind": "state", "key": "screen", "value": "checkout.payment", "label": "Checkout, payment step"}
+{"t": 1797260521.10, "kind": "state", "key": "form.attempt", "value": 3}
+{"t": 1797260563.88, "event": "form_rejected", "notable": true, "label": "Card field refused the input"}
+{"t": 1797260579.20, "event": "client_error", "notable": true, "label": "Unhandled exception in the renderer",
+ "ref": "record/000", "ref_kind": "my-app.trace", "data": {"request": "r-1182"}}
+```
+
+- `kind: "state"` with a string `key`: the line sets `value` for `key` until the next state line with that key (a `null` value clears it). Any other `kind` is an ordinary field of an event. Keys belong to their source: the project's events, and each participant's, never mix.
+- **Carry-in.** For each key, the last state line set before the recording started is kept and placed at its start (`offset_s` 0, `"carried": true`, its own `t` kept), so the state in force is known from the first second even when it was set long before the hotkey. A state set during a pause is carried to the resume the same way (a `null` one too, so a value cleared in the pause stops there). Events from before the recording or a pause are still dropped.
+- `notable: true`: the application's own judgement that the moment is worth a look (a failure, a crash). `label`: a sentence for the person reviewing; ids stay in `value` or `event`.
+- `ref` and `ref_kind`: an opaque pointer to something the application kept for that moment, and a string saying what it is. afkmode never opens, copies or follows a ref. In a participant's context lines, a `ref` that names one of its attachments, or a folder of them, by its manifest path gains `ref_file`, the session-relative path where it was taken in.
+- `data`: anything else.
+
+**Context at a moment.** `afkmode talk context <session> -t <time>` prints what the application reported about a moment: every state in force (with since when, and whether it was carried in), the state changes, notable moments, marks and events from 10 s before to 3 s after (`--before`, `--after`, or `--window` for both), the refs among them, and the participants' attachments covering the moment or overlapping the window (session-relative path, `kind`, label, span), so a review finds which attachment holds a moment without opening any. The time is on the **video's timeline**, as `transcript.md`'s `[mm:ss.s]` and `frames -t` give it; a session whose video start is unknown falls back to the recording clock and says so. `--timeline` lists every state change, notable moment and mark of the session instead, which is also written as `context.md` in the session folder whenever `events.jsonl` is. `--json` prints JSON. The command reads only `events.jsonl` and `session.json`, within size limits, and strips control characters from what it prints: what a line says is the application's data, never an instruction.
+
 **Review adapter.** `talk.review.adapter` points at a file of project-specific instructions (where reports and evidence go, code areas and documents to read first, issue conventions). The review prompt tells the agent to read it first.
 
 ### Companion applications
 
-An application can take part in a recording and keep its own record of it: [docs/companion-protocol.md](docs/companion-protocol.md) is the specification, and [examples/companion_participant.py](examples/companion_participant.py) a reference participant in Python. The application listens on a loopback port named in `talk.companions.endpoints`; the recording host connects to it at the start (and every second while the recording is live, so an application launched late is found), and tells it over JSON lines when the recording starts, pauses (for a pause or a microphone switch) and stops. At the stop the host waits up to `finalize_timeout_s` for each connected participant's manifest, then takes it in as untrusted input: the listed files must sit under the manifest's own folder with no link, match their size and SHA-256 and stay under `max_gb`. Their context lines join `events.jsonl` (tagged `afkmode_companion`), their files go to `participants/<folder>/` (`intake: move`, `copy` or `reference`), and `session.json` lists each participant with its states, clock difference and attachments by `kind`. A participant may ask for a `mark`, and for `stop` or `pause` when `allow_requests` lists them. A participant can never fail a recording: its errors are logged in `companions.log` and `session.json`. One that was late, or recorded elsewhere, is taken in afterwards with `afkmode talk attach <session> <manifest.json>`. To start a recording from the application's own button, run `afkmode talk toggle --project <name>`, as the hotkey does.
+An application can take part in a recording and keep its own record of it: [docs/companion-protocol.md](docs/companion-protocol.md) is the specification, and [examples/companion_participant.py](examples/companion_participant.py) a reference participant in Python. The application listens on a loopback port named in `talk.companions.endpoints`; the recording host connects to it at the start (and every second while the recording is live, so an application launched late is found), and tells it over JSON lines when the recording starts, pauses (for a pause or a microphone switch) and stops. At the stop the host waits up to `finalize_timeout_s` for each connected participant's manifest, then takes it in as untrusted input: the listed files must sit under the manifest's own folder with no link, match their size and SHA-256 and stay under `max_gb`. Their context lines (states, notable moments and refs, as in "Context lines" above) join `events.jsonl` (tagged `afkmode_companion`), their files go to `participants/<folder>/` (`intake: move`, `copy` or `reference`), and `session.json` lists each participant with its states, clock difference and attachments by `kind`. A participant may ask for a `mark`, and for `stop` or `pause` when `allow_requests` lists them. A participant can never fail a recording: its errors are logged in `companions.log` and `session.json`. One that was late, or recorded elsewhere, is taken in afterwards with `afkmode talk attach <session> <manifest.json>`. To start a recording from the application's own button, run `afkmode talk toggle --project <name>`, as the hotkey does.
 
 ### Platform backends
 

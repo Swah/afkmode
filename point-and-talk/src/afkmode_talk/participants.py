@@ -351,6 +351,32 @@ def _new_folder(session: Path, pid: str) -> str:
 
 # --- events.jsonl -------------------------------------------------------------------------------------------
 
+def _ref_index(entry: dict) -> dict[str, str]:
+    """The participant's attachments taken into the session: their manifest path -> their session-relative file."""
+    out = {}
+    for f in entry.get("files") or []:
+        path, file = f.get("path"), f.get("file")
+        if isinstance(path, str) and isinstance(file, str) and file.endswith("/" + path):
+            out[path] = file
+    return out
+
+
+def _ref_file(index: dict[str, str], ref: str) -> str | None:
+    """Where a context line's ``ref`` sits in the session, when it names one of the participant's attachments or a
+    folder of them (compared as text with the checked manifest paths; nothing is read). The result is always built
+    from an attachment's own stored path, never from the ref."""
+    ref = ref.strip("/")
+    if not ref:
+        return None
+    if ref in index:
+        return index[ref]
+    prefix = ref + "/"
+    for path, file in index.items():
+        if path.startswith(prefix):
+            return file[: len(file) - len(path)] + ref
+    return None
+
+
 def merge_context(session: Path) -> dict | None:
     """Rewrite the companion lines of ``events.jsonl`` from every participant's stored context and the marks.
     Lines from other sources are kept as they are, so running it again changes nothing."""
@@ -368,17 +394,27 @@ def merge_context(session: Path) -> dict | None:
     added, unreadable, untimed = [], 0, 0
     for entry in meta.get("participants") or []:
         folder = entry.get("folder")
+        items: list[dict] = []
         for ctx in entry.get("context_files") or []:
             path = session / ctx.get("file", "")
             if not path.is_file() or not path.resolve().is_relative_to(session.resolve()):
                 continue
-            items, bad = extensions.read_event_lines(path)
+            lines, bad = extensions.read_event_lines(path)
             unreadable += bad
-            aligned, no_time = extensions.align_events(items, start, end, file_start, active)
-            untimed += no_time
-            for e in aligned:
-                e[MARK] = folder
-            added.extend(aligned)
+            items.extend(lines)
+        # one participant's files are aligned together, so a state key carries in once, whichever file it is in
+        aligned, no_time = extensions.align_events(items, start, end, file_start, active)
+        untimed += no_time
+        refs = _ref_index(entry)
+        for e in aligned:
+            e[MARK] = folder
+            e.pop("ref_file", None)
+            ref = e.get("ref")
+            if isinstance(ref, str) and refs:
+                found = _ref_file(refs, ref)
+                if found:
+                    e["ref_file"] = found
+        added.extend(aligned)
     for mark in (meta.get("companions") or {}).get("marks") or []:
         event = {"t": mark.get("t"), "type": "mark", "label": mark.get("label"), "source": "companion request"}
         aligned, _ = extensions.align_events([event], start, end, file_start, active)
@@ -390,6 +426,8 @@ def merge_context(session: Path) -> dict | None:
     merged = sorted(kept + added, key=lambda e: (e.get("offset_s") is None, e.get("offset_s") or 0.0))
     events_path.write_text("".join(json.dumps(e, ensure_ascii=False, default=str) + "\n" for e in merged),
                            encoding="utf-8")
+    from .context import write_timeline
+    write_timeline(session)
     summary = meta.get("events") or {"file": extensions.EVENTS_FILE, "sources": [],
                                      "window_unix": [round(start, 3), round(end, 3)],
                                      "offset_s": "seconds since the recording started, paused time excluded",

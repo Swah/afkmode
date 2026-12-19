@@ -469,6 +469,9 @@ def import_bundle(bundle: Path, cfg: dict, project: str | None = None, commit: s
                               "offset_s": "seconds since the recording started, paused time excluded",
                               "video_s": "seconds on the video file's timeline"}
         sessions.write_json(session / "session.json", meta)
+        if meta.get("events"):
+            from .context import write_timeline
+            write_timeline(session)
         sessions.set_status(session, "imported")
     except BaseException:
         src.close()

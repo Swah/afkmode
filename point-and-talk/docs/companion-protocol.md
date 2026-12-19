@@ -211,7 +211,8 @@ the manifest in `finalized`. The paths a manifest lists are relative to the mani
 
 - **Context lines** (`context`): JSON-lines files, one object a line, each with a timestamp in `t` (unix seconds,
   or ISO 8601; `time`, `timestamp` and `ts` are accepted too), like `talk.events.file`. They are merged into the
-  session's `events.jsonl` on the recording clock.
+  session's `events.jsonl` on the recording clock. A few fields have a meaning (section 6.1): `kind: "state"`
+  with `key` and `value` for what is true from that moment on, `notable`, `label`, `ref` and `ref_kind`.
 - **Attachments** (`attachments`): files afkmode never opens. Each is listed with its size, its SHA-256, a `kind`
   that tells a review what it is, the wall-clock span it covers and an optional label. A folder is handed over as
   the files in it, each listed.
@@ -238,7 +239,41 @@ the manifest in `finalized`. The paths a manifest lists are relative to the mani
 
 **A participant trims itself** to the intervals: what it recorded before `t0_unix`, in a pause, or after the last
 `end_unix` is dropped before it finalizes. The recorder drops context lines outside the intervals too, but never
-opens an attachment.
+opens an attachment. **One exception: state lines.** For each state key, the participant keeps its last state
+line from before `t0_unix`, and from each pause (or writes every state it holds again at `t0_unix` and at each
+resume); the recorder carries them in (section 6.1).
+
+### 6.1 The context track
+
+Context lines are events, and a few optional fields tell a review more than what happened:
+
+```jsonl
+{"t": 1797516901.0, "kind": "state", "key": "screen", "value": "checkout.payment", "label": "Checkout, payment step"}
+{"t": 1797516904.2, "kind": "state", "key": "form.attempt", "value": 3}
+{"t": 1797516943.9, "event": "form_rejected", "notable": true, "label": "Card field refused the input",
+ "ref": "record/000", "ref_kind": "my-app.state"}
+```
+
+- **A state** (`"kind": "state"` with a string `key`) holds `value` for `key` until the participant's next state
+  line with that key; a `null` value clears it. Keys are the participant's own: two participants, or a participant
+  and the project's events file, never overwrite each other's. Any other `kind` is an event's own field.
+- **Carry-in.** For each key, the last state line before `t0_unix` is placed at the recording's start
+  (`offset_s` 0) with `"carried": true` and its own `t`. A state line from a pause is placed at the resume the same
+  way, a `null` one too. That is what answers "which step was this" when the step began before the hotkey.
+- **`notable: true`** is the participant's own judgement that the moment is worth a look. **`label`** is a
+  sentence for the person reviewing; ids stay in `value` or `event`.
+- **`ref`** and **`ref_kind`** are opaque: afkmode never opens, copies or follows a ref. A `ref` that is the
+  manifest path of one of the participant's attachments, or of a folder of them, gains `ref_file`: the
+  session-relative path where it was taken in. A ref is compared as text with the checked manifest paths, never used
+  as a path itself.
+- **`data`**: anything else, passed through.
+
+A participant whose own clock is not wall time (a frame counter, a position in a media file) reports it as a state
+or in `data`, so its own tools can map a moment back; afkmode does not read it.
+
+`afkmode talk context <session> -t <time>` reads the track back for a moment of the video: the states in force,
+the events and notable moments around it, the marks, and the attachments covering it, by their spans (step 5
+below). `--timeline` lists every state change, notable moment and mark, as `context.md` in the session folder.
 
 ### Intake
 
@@ -260,12 +295,12 @@ project's end hooks run, it takes in every manifest it was given:
    on the same volume, a checked copy then a delete across volumes). **`copy`** leaves the application's own
    files in place. **`reference`** only checks them and records where they are. Context files are always copied
    to `<session>/participants/<folder>/context/`, and the manifest beside them.
-4. The context lines are filtered to the intervals, given `offset_s` and `video_s` like any event, tagged with
+4. The context lines are filtered to the intervals (state lines carried in, section 6.1), given `offset_s` and `video_s` like any event, tagged with
    `"afkmode_companion": "<folder>"`, and merged into `events.jsonl`. Accepted marks are added as events too
    (`"type": "mark"`).
 5. Each attachment gets `offset_s` and `video_s` for its `t0_unix` (and `offset_end_s`, `video_end_s` for its
    `t1_unix`), clamped to the recorded intervals, so a review finds the attachment covering a moment without
-   opening any.
+   opening any (`afkmode talk context`).
 
 `session.json` → `participants` then lists each participant: its id and folder, name, build, endpoint, the
 statuses it sent, the last `ack_seq`, the clock difference, its requests, the result (`taken_in`, `refused`,
@@ -294,7 +329,8 @@ A participant, in order:
    sends `pong` with its wall clock.
 3. Records from `starting`, so that `t0_unix` falls inside what it holds, and keeps the wall-clock time of
    everything it records.
-4. On `stopping`, or when the connection drops, trims its record to the intervals, writes its files and the
+4. On `stopping`, or when the connection drops, trims its record to the intervals (keeping, per state key, the
+   last state line before each interval: section 6.1), writes its files and the
    manifest with their sizes and SHA-256 in a folder it chose (named from its own counter or clock, never from
    the `session_id`), and sends `finalized` if it is still connected.
 5. On `discarded`, deletes what it recorded for that session.
