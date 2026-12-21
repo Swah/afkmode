@@ -22,3 +22,5 @@ godot:
   parser_jobs: 1               # scripts parsed in parallel
   # The code index behind `afkmode godot map|symbol|callers|signals|deps`. Must stay inside the project root.
   index_path: .agent-scratch/godot-index.sqlite
+  # Set it to keep a copy of these commands in the project for sandboxed agents (see the README). Default: null.
+  portable_path: .agent-scratch/afkmode

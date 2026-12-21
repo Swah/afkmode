@@ -21,3 +21,7 @@ godot:
   # The code index behind map, symbol, callers, signals, deps (.sqlite, .sqlite3 or .db). Relative to the project
   # root and never outside it, so every worktree has its own.
   index_path: .agent-scratch/godot-index.sqlite
+  # A folder in the project for a self-contained copy of these commands, such as .agent-scratch/afkmode, for agents
+  # whose sandbox cannot read the afkmode installation. Every code-map command run from the installation creates
+  # or updates it. Unset: no copy.
+  portable_path: null

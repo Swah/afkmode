@@ -71,6 +71,11 @@ def _cmd_query(args) -> int:
     except ConfigError as error:
         print(f"afkmode godot: {error}", file=sys.stderr)
         return 2
+    try:
+        from . import portable
+        portable.refresh(settings)
+    except (ConfigError, OSError) as error:  # the answer does not depend on it
+        print(f"afkmode godot: the portable copy was not updated: {error}", file=sys.stderr)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print(json.dumps(data, ensure_ascii=False, separators=(",", ":")) if args.json else "\n".join(lines))
@@ -124,7 +129,7 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     p.set_defaults(func=_cmd_setup)
     _add_queries(sub)
     p = sub.add_parser("portable", help="write a self-contained copy of the code map for a sandboxed agent")
-    p.add_argument("folder", help="new folder to write it into")
+    p.add_argument("folder", help="folder to create, or an earlier copy to update")
     p.set_defaults(func=_cmd_portable)
     parser.set_defaults(func=lambda a: (parser.print_help(sys.stderr), 2)[1])
 
