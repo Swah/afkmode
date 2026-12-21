@@ -34,7 +34,7 @@ The tests that meet this bar:
 
 ## Privacy
 
-- Commit with a GitHub noreply email (`<id>+<username>@users.noreply.github.com`). CI rejects other author or committer emails.
+- Commit with a GitHub noreply email (`<id>+<username>@users.noreply.github.com`). The commit hook and CI reject other author or committer emails.
 - Keep personal settings (names, accounts, paths, private word lists) in your own profile file, never in the repo. See [the architecture](docs/architecture.md#configuration).
 - Use generic examples such as `my-game` and `example-project`.
 - `tools/privacy_scan.py` checks for secrets, absolute personal paths and emails. A line containing `privacy-scan: allow` is skipped; use that sparingly.

@@ -242,6 +242,19 @@ def check_identity(label: str, role: str, name: str, email: str, denylist) -> li
     return out
 
 
+def scan_identity(denylist) -> list[Finding]:
+    """Check the author and committer git would record right now, before a commit makes them public."""
+    out: list[Finding] = []
+    for role in ("author", "committer"):
+        ident = git("var", "GIT_%s_IDENT" % role.upper()).decode("utf-8", errors="replace")
+        name, _, rest = ident.partition("<")
+        out.extend(check_identity("git-identity", role, name, rest.partition(">")[0], denylist))
+    if any(f.kind.endswith("-email") for f in out):
+        print("Commits here would publish a private email. Use your GitHub noreply address (github.com/settings/emails):\n"
+              '  git config user.email "<id>+<username>@users.noreply.github.com"', file=sys.stderr)
+    return out
+
+
 def scan_commits(root: Path, rng: str, denylist) -> list[Finding]:
     args = range_args(rng)
     fmt = "--format=%H%x1f%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e"
@@ -396,12 +409,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--staged", action="store_true", help="scan staged file contents")
     ap.add_argument("--commits", metavar="RANGE", help="check commit emails, names, messages and tags in a git range (e.g. A..B or 'SHA --not --remotes')")
     ap.add_argument("--message-file", metavar="FILE", help="scan a commit message file (for the commit-msg hook)")
+    ap.add_argument("--identity", action="store_true", help="check the author and committer the next commit would use")
     ap.add_argument("--denylist", metavar="FILE", help="file with one denylist term per line")
     ap.add_argument("--profile-denylist", action="store_true", help="read privacy.denylist from the user profile")
     args = ap.parse_args(argv)
 
-    if not (args.paths or args.all or args.staged or args.commits or args.message_file):
-        ap.error("nothing to scan: give paths, --all, --staged, --commits or --message-file")
+    if not (args.paths or args.all or args.staged or args.commits or args.message_file or args.identity):
+        ap.error("nothing to scan: give paths, --all, --staged, --commits, --message-file or --identity")
 
     terms: list[str] = []
     if args.denylist:
@@ -423,6 +437,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.message_file:
             findings += scan_message_file(args.message_file, denylist)
+        if args.identity:
+            findings += scan_identity(denylist)
         if args.all or args.staged or args.commits:
             root = repo_root()
         if args.all:
