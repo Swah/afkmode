@@ -54,7 +54,8 @@ try {
 $fetchContext = @{
     Config = $section; User = ''; Auth = $null; Failure = ''
     Repository = [string]$section['Repository']
-    EngineRepository = if ($section['Repair']) { [string]$section['Repair']['EngineRepository'] } else { '' }
+    # Where the engine is fetched from. Not Repair.EngineRepository, which only says where engine faults are filed.
+    EngineRepository = if ($section['Engine']) { [string]$section['Engine']['Repository'] } else { '' }
 }
 foreach ($arg in $QueueArguments) {
     if ($arg -match '^/github-user:(.*)$') { $fetchContext.User = $Matches[1] }

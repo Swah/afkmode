@@ -348,6 +348,24 @@ function Get-RejectedCodexSummarySetting {
     }
 }
 
+function Get-QueueCodexSandboxPath {
+    <# The PATH a sandboxed Codex run gets. Codex's Windows sandbox starts its shell under a restricted token, which
+       cannot start a Microsoft Store app: the Store pwsh.exe (an execution alias under WindowsApps) fails with
+       "CreateProcessAsUserW failed: 5 (Access is denied.)" on every command. Codex runs the first pwsh.exe on PATH,
+       so when that is the Store one, an installed PowerShell 7 goes first; without one, WindowsApps is left out and
+       Codex falls back to Windows PowerShell. #>
+    param([string]$Path)
+    $entries = @(([string]$Path) -split ';' | Where-Object { $_ })
+    $first = ''
+    foreach ($entry in $entries) {
+        if (Test-Path -LiteralPath (Join-Path $entry 'pwsh.exe')) { $first = $entry; break }
+    }
+    if ($first -notmatch '\\WindowsApps(\\|$)') { return $Path }
+    $installed = Join-Path $env:ProgramFiles 'PowerShell\7'
+    if (Test-Path -LiteralPath (Join-Path $installed 'pwsh.exe') -PathType Leaf) { return (@($installed) + $entries) -join ';' }
+    return (@($entries | Where-Object { $_ -notmatch '\\WindowsApps(\\|$)' }) -join ';')
+}
+
 function Invoke-CodexRun {
     $cli = Resolve-Cli 'CODEX_CLI_PATH' 'codex'
     # Sandbox: workspace-write protects .git, so the agent cannot commit or rewrite history even if it tries.
@@ -386,6 +404,8 @@ function Invoke-CodexRun {
     $writer = [IO.StreamWriter]::new($EventsPath, $false, $utf8)
     $writer.AutoFlush = $true
     $code = 1
+    $savedPath = $env:PATH
+    if ($windowsSandbox) { $env:PATH = Get-QueueCodexSandboxPath $env:PATH }
     try {
         $display.PublicReasoning = $true
         $started = [datetime]::UtcNow
@@ -411,6 +431,7 @@ function Invoke-CodexRun {
         }
     }
     finally {
+        $env:PATH = $savedPath
         $writer.Dispose()
         # Host cleanup is never evidence that the worker could write. This exact, random
         # probe belongs to this invocation and must not enter preservation or a commit.

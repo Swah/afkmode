@@ -10,6 +10,24 @@ A local Windows watcher that turns GitHub `[agent-task]` issues into checked com
 2. ⚙️ **The watcher claims it,** picks an account with spare quota, and runs Claude, Codex, Qwen or (opt-in) Antigravity in a fresh git worktree.
 3. ✅ **The checks run, then the work publishes** atomically to your branch. If a check fails, the agent gets a fix round; if it still fails, the work is parked on a recovery branch with its logs.
 
+## 💻 Setting up a machine
+
+Each computer that runs the queue needs, once:
+
+1. 🐍 **The `afkmode` command** on `PATH` (Python 3.10+ and [uv](https://docs.astral.sh/uv/)): `uv tool install "afkmode-core @ git+https://github.com/Swah/afkmode#subdirectory=core"`. Open a new console afterwards so `PATH` is refreshed. That command replaces an existing install with core alone: when you also use other afkmode tools, run `afkmode install <tools>` instead (for example `afkmode install hooks check`).
+2. 📥 **A clone of this repository**, anywhere. A clone you already work in (afkmode running its own queue) is fine.
+3. 📝 **`queue.Engine.Checkout`** naming that clone's root folder, in `%APPDATA%\afkmode\machine.yml` (create the file if it is missing):
+
+   ```yaml
+   queue:
+     Engine:
+       Checkout: D:\path\to\afkmode
+   ```
+
+4. 👤 **Your profile** (`Accounts`, `GitHubUser`, see "Key settings" below) and the project's `.afkmode/config.yml`. `afkmode config --explain` shows which files were read.
+
+The queue never searches for the engine. When something is missing, `START_AGENT_QUEUE.cmd` stops with a message naming it (no `afkmode` command, `Engine.Checkout` unset, a folder that does not exist or is not a clone) and the file to fix.
+
 ## 📋 Daily commands
 
 Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queue/templates/`, see the [top README](../README.md)):
@@ -94,7 +112,7 @@ Create an issue titled `[agent-task] Short description`, re-read it, then add th
 ```yaml
 queue_schema: 1
 priority: 50          # lower runs first (default 50)
-difficulty: high      # low | high | complex (low if omitted)
+difficulty: high      # low | high | complex, nothing else (low if omitted)
 agent: any            # any | claude | codex | qwen | antigravity
 account: auto         # optional: auto, or one configured account provider:name (see "Pinning a task to an account")
 run_tests: true       # true: also run the build and test gates (false if omitted; check gates always run)
@@ -212,7 +230,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Project.LinkedFolders` | In `Project` (list, empty by default): ignored folders of the host checkout, relative to the project root (a game engine's editor folder, a package cache), that every task worktree gets as a junction instead of a copy. Cleanup unlinks them and never touches the shared folder. |
 | `Repair` | `Enabled`, `MaxOpen`, `EngineRepository` (none by default), `EngineAutoQueue` (false), `EngineIssueDetail` (`structured`, or `full`), `EvidenceInProject` (false), `AllowedPaths` (`tools/`, `docs/`, `tests/`: the only paths an automatic repair may change). See "Self-repair". |
 | `Resets` | `RedeemCommand`: an optional argv that spends a banked usage reset. |
-| `Engine` | `Checkout` (this machine's clone of the engine repository) and `Pin` (empty or `latest`, the default: the latest `origin/main`; a full sha: a troubleshooting override). See "Engine selection". |
+| `Engine` | `Checkout` (this machine's clone of the engine repository), `Pin` (empty or `latest`, the default: the latest `origin/main`; a full sha: a troubleshooting override) and `Repository` (`owner/name`, empty by default: when set, the launcher refuses to fetch the engine over HTTPS from any other GitHub repository; independent of `Repair.EngineRepository`, where engine faults are filed). See "Engine selection". |
 | `SharedState` | The machine-wide account state folder. Empty means `%LOCALAPPDATA%\AgentQueue` (the name is kept so state written by earlier engines carries over). |
 | `AgyVerbs`, `PingAccounts`, `MapProof`, `WorkerDeniedPaths`, `MasterIssue` | Optional features, below. |
 | `SecurityPaths` | Project files (repository-relative paths, folders ending in `/`, or globs) that a task may change only with `security_maintenance: true` on its issue, besides the engine's own protected files. Empty by default. See "Protected security policy". |
@@ -489,7 +507,7 @@ origin: owner-design
 | Field | Values and use |
 |---|---|
 | `priority` | Lower runs first among eligible tasks. |
-| `difficulty` | `low`, `high`, `complex`, by reasoning difficulty. Omitted or unknown means `low`. |
+| `difficulty` | `low`, `high` or `complex`; it picks the model tier. Use `low` only for small, fully specified changes, and `high` when unsure. Omitted means `low`. Any other value, such as `medium`, runs as `high`. `ready` warns about both. |
 | `agent` | `any` (the default), `codex`, `claude`, `qwen` or `antigravity`. Pin only when the task needs that runtime. |
 | `account` | Optional. `auto` (the default, same as omitting it) or one configured account key `provider:name`, such as `claude:example-personal`. A strict pin: see "Pinning a task to an account". |
 | `run_tests` | `true` runs the changed-path gates before the commit. If omitted it is `false`: see "Which gates run". |
