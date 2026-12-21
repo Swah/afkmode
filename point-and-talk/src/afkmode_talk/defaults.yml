@@ -35,6 +35,11 @@ talk:
   hotkeys: {}
   # Pauses the running recording (any project) and resumes it; nothing is captured while paused. null = none.
   pause_hotkey: Ctrl+Shift+Alt+S
+  # Hold while recording to draw on the screen in red: the marks are in the video and the mouse does not reach the game.
+  # One key F1-F24, or modifiers plus a key; a key of its own, not one of the hotkeys above. null = none.
+  draw_hotkey: F8
+  # JSON file a game can poll to freeze while you draw. null = %LOCALAPPDATA%/afkmode/talk/live_state.json.
+  live_state_file: null
   auto_process: true          # transcribe as soon as a recording stops
   sounds: true                # tick on hotkey press; beeps when live, stopped, done and on error
   # When a hotkey recording's transcript is ready, open an interactive agent review of it in a new console.

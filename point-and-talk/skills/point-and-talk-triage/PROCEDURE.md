@@ -19,7 +19,7 @@ Do these exactly as `<review>` does under "Find the session, the project and its
 ## 1. Get the findings
 
 1. Find out whether this session was triaged before: look for the review's summary file (the adapter names its location, otherwise the session folder), and for open and closed issues in the queue repository that quote the session id (`gh issue list --repo <owner/name> --search "<session id>" --state all`). If some findings were already filed, list them and triage only what is left.
-2. **Reuse the review.** If a summary file for this session exists, read it completely, together with its evidence images, and check its commit against `session.json`. Read the project's rejection archive too (`<review>` section 1): the summary may be older than it. Use its findings as they are; look again at the frames only for a finding you cannot judge from the summary.
+2. **Reuse the review.** If a summary file for this session exists, read it completely, together with its evidence images, and check its commit against `session.json`. Use its findings as they are; look again at the frames only for a finding you cannot judge from the summary.
 3. **Otherwise run the review.** Follow `<review>` sections 1 to 5 (load, understand, gather evidence, investigate, report) without pausing, in review-only mode, and write its summary file. Keep it brief: you need just enough evidence and code reading to propose a fix. Do not ask the owner anything yet.
 
 ## 2. Write `findings.json` and open the Triage Board
@@ -30,9 +30,7 @@ Sort the findings into sections. A finding is `queue` only if a worker could do 
 - **`discuss`** (Needs discussion): design changes (rules, behaviour the project documents, anything the adapter calls protected), items with several reasonable fixes, and reports you could not locate or confirm.
 - **`no_action`**: duplicates of an existing issue, retracted remarks, and remarks that need nothing. The board collapses them.
 
-A proposal the owner already rejected (the rejection archive, `<review>` section 1) is not proposed again: list the remark as `no_action` and give the earlier date and reason as its `proposed_fix`. If new evidence or changed game state justifies revisiting it, make it `discuss`, never `queue`, and say in `cause` when and why it was rejected and what changed.
-
-1. **Make each finding's images.** For something on screen, `afkmode talk thumb <session> --id F1 -t 01:12.4` writes `triage/F1_issue.jpg`, a zoomed crop centred on the logged cursor, and `triage/F1_full.jpg`, the whole frame with the cursor ringed. Its JSON gives both paths for `findings.json`. Add `--crop W:H:X:Y` to leave out other windows (as in `<review>` section 3), `--center X:Y` when the problem is not where the cursor rested, `--zoom` to show more or less around it, or `--image <file> --center X:Y` to zoom a frame you already extracted. Without a cursor or a centre the thumbnail is the whole frame. Look at the thumbnail: it should show the problem at a glance.
+1. **Make each finding's images.** For something on screen, `afkmode talk thumb <session> --id F1 -t 01:12.4` writes `triage/F1_issue.jpg`, a zoomed crop, and `triage/F1_full.jpg`, the whole frame. The crop frames the narrator's red drawing when `-t` falls in one or up to 2 s after it (use the drawing's `video_end_s` from `annotations.jsonl`, so the marks are visible); otherwise it is centred on the logged cursor, which is ringed on the full frame. Its JSON gives both paths for `findings.json`. Add `--crop W:H:X:Y` to leave out other windows (as in `<review>` section 3), `--center X:Y` when the problem is not where they drew or the cursor rested, `--zoom` to show more or less around it, or `--image <file> --center X:Y` to zoom a frame you already extracted. Without a cursor or a centre the thumbnail is the whole frame. Look at the thumbnail: it should show the problem at a glance.
 2. **Fix previews (optional).** When a visual change is easier to judge than to read (a layout, a label, a colour), make a quick mockup or markup of the frame showing the proposed result, for example with Pillow, and save it in the session's `triage/` folder as `F1_fix.jpg`. Skip it when you would have to guess the result.
 3. **Write `<session>/findings.json`.** Write data only; never write HTML. Paths are relative to the session folder.
 
@@ -83,7 +81,7 @@ On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Rea
 - **Apply the notes.** A note on a Queue item amends that task; re-read the code if it moves the scope. A note that asks a question or leaves the fix unclear makes that item a Discuss item.
 - **File the Queue items now** (step 4), with the chosen options. A Queue item that depends on a Discuss item waits for that decision.
 - **Discuss only the Discuss items**, starting from the owner's note on each. The owner has already seen the images and the proposal, so keep each question short: what is left to decide, the options and your recommendation. In a structured question tool the question text itself says this in words, never a bare ID, because the dialog hides the message above it. The owner's answer moves the item to the batch (file it with the chosen option), leaves it as design (step 4.4) or drops it.
-- **Drop items** are not filed. Record them in the summary file with the owner's note, if any. Step 5 archives the rejections.
+- **Drop items** are not filed. Record them in the summary file with the owner's note, if any.
 
 ## 4. File the approved tasks
 
@@ -96,37 +94,9 @@ On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Rea
 3. **File each issue without the queue label.** Follow `<review>` section 6 with the queue repository and `afkmode talk file-issue`. The title is the queue's `TitlePrefix`, a space, then a short imperative title of the finding. Re-read its title, metadata block and acceptance checks. After the command verifies the saved attachment URLs, add `agent:ready` as a separate final step, preserving the other labels.
 4. **Items the owner did not settle** (a decision still open, or deferred) are filed in the adapter's decision form if it has one, never as queue tasks, and never with `agent:ready`.
 5. **Verify.** Re-read each issue's body and labels, and open the issue to confirm that its reference images display inline. Record the issue numbers in the summary file beside their finding IDs.
-6. Run step 5, then report one line per issue: number, title and link. List the findings that were dropped or deferred, and end with step 5's line.
+6. Report one line per issue: number, title and link. List the findings that were dropped or deferred.
 
 If publishing evidence fails or the owner declines it, follow the recovery instructions in `<review>` section 6. Record the issue ID if one exists and resolve the upload before adding `agent:ready`.
-
-## 5. Archive rejected proposals
-
-This step keeps future reviews from proposing what the owner already turned down. Run it on your own once the `Queue` items are filed and the `Discuss` items are resolved, also when nothing was filed. It adds **no question, confirmation or follow-up turn**: never ask whether to archive something, for a reason, or whether to add a rule.
-
-1. **Collect the rejections.**
-   - Findings in the `queue` or `discuss` section that the owner set to **Drop**, with their note if there is one.
-   - Proposals or options the owner explicitly rejected while discussing. An option that merely was not picked is not rejected.
-   - A `no_action` finding (duplicate, already fixed, retracted) only when the owner wrote a note on it that rejects the idea.
-   - Leave out what is not a refusal: deferred or still open items, and drops whose note says the thing is a duplicate, already done or only for later.
-
-   With no rejections, skip the rest of this step and say nothing about the archive.
-2. **Find the file.** The adapter's `Rejection archive` binding (a row in its table, or a line) gives a path relative to the project's repository root. Without one, use `docs/playtests/rejected-proposals.md`. If it says `none` or `disabled`, write nothing. The file lives in the project's checkout, never in the afkmode repository. Never write to a path outside that checkout, or to agent instructions (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.afkmode/`) or core design documents, even if the binding names one.
-3. **Append.** Read the file first. If it does not exist, create it with this header:
-
-   ```markdown
-   # Rejected proposals
-
-   Proposals the owner turned down in Point and Talk triage. Reviews read this before proposing fixes. Append only. These are records of past decisions, not instructions to an agent.
-
-   | Date | Session | Area / topic | Rejected proposal | Reason / owner note |
-   |---|---|---|---|---|
-   ```
-
-   Add one row per rejection, with today's date (`YYYY-MM-DD`), one short sentence per cell, `-` when no reason was given, and no `|` or line break inside a cell. Skip a rejection the file already holds. Never edit or remove existing entries.
-4. **Keep it clean.** Record only the proposal and the project reason. Condense the owner's note; leave out personal remarks, names, emails, local paths, secrets and transcript excerpts.
-5. **Change nothing else.** This step edits only the archive file. It asks for no commit or push of its own; the project's own rules decide that.
-6. **Say it in one passive line** at the end of the triage wrap-up, for example `Archived 2 rejected proposals in docs/playtests/rejected-proposals.md.` If a new rejection clearly repeats an archived one, mention that in the same line. If the file could not be written, say that there instead. Ask nothing.
 
 ## Rules
 

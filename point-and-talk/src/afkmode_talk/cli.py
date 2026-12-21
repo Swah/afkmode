@@ -408,8 +408,11 @@ def cmd_hotkeys(cfg, a):
         pause_key, conflict = cfgmod.pause_binding(cfg, pairs)
         if pause_key:
             print(f"{pause_key}\tpause/resume")
-        if conflict:
-            print(f"warning: {conflict}", file=sys.stderr)
+        draw_key, draw_conflict = cfgmod.draw_binding(cfg, pairs, pause_key)
+        if draw_key:
+            print(f"{draw_key}\thold to draw while recording")
+        for problem in filter(None, (conflict, draw_conflict)):
+            print(f"warning: {problem}", file=sys.stderr)
         return 0
     return hotkeys.run(a.hotkey)
 
@@ -621,9 +624,10 @@ def add_commands(sub) -> None:
     sp = sub.add_parser("thumb", help="zoomed issue thumbnail and full frame for a finding on the Triage Board")
     sp.add_argument("session")
     sp.add_argument("--id", required=True, help="finding id; files are triage/<id>_issue.jpg and triage/<id>_full.jpg")
-    sp.add_argument("-t", help="time in seconds or mm:ss.s (centres on the logged cursor when there is one)")
+    sp.add_argument("-t", help="time in seconds or mm:ss.s (frames the narrator's red-marker drawing at or just "
+                                "before it, else centres on the logged cursor)")
     sp.add_argument("--image", help="zoom an existing image instead (path relative to the session, or absolute)")
-    sp.add_argument("--center", help="X:Y to centre on, in frame (or --crop, or --image) pixels; overrides the cursor")
+    sp.add_argument("--center", help="X:Y to centre on, in frame (or --crop, or --image) pixels; overrides both")
     sp.add_argument("--crop", help="ffmpeg W:H:X:Y region of the frame to use, as frames --crop")
     sp.add_argument("--zoom", type=float, default=3.0, help="the thumbnail shows 1/ZOOM of the width (default 3)")
     sp.add_argument("--width", type=int, default=480, help="maximum thumbnail width in pixels (default 480)")

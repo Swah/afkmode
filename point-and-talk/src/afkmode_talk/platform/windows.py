@@ -315,6 +315,33 @@ class WindowsCapture(Capture):
                 "t": input_track.AFTER_FFMPEG_START, "rate_hz": windows_input.RATE_HZ,
                 "xinput_available": logger.xinput_available}, logger
 
+    def start_marker(self, cfg: dict, session: Path, settings: dict, t0: float, live):
+        """Start the hold-to-draw marker. Never fails the recording: problems are noted in session.json."""
+        from .. import annotations, config, hotkeys, mouse
+        from . import windows_draw
+        if not cfg.get("draw_hotkey"):
+            return {"enabled": False, "reason": "draw_hotkey is null"}, None
+        try:
+            recording = config.hotkey_bindings(cfg)
+            key, problem = config.draw_binding(cfg, recording, config.pause_binding(cfg, recording)[0])
+            if key:
+                geo = mouse.capture_geometry(settings)
+                marker = windows_draw.Marker(session / annotations.FILE, t0, key, geo, live)
+                problem = marker.error
+                if problem:
+                    marker.stop()
+        except Exception as exc:
+            problem = f"{type(exc).__name__}: {exc}"
+        if problem:
+            hotkeys.log(cfg, f"hold-to-draw is off for {session.name}: {problem}")
+            return {"enabled": False, "error": problem}, None
+        meta = {"file": annotations.FILE, "hotkey": key, "coords": "video pixels, as mouse.csv", "t": annotations.CLOCK,
+                "origin": geo["origin"], "count": 0}
+        if settings.get("window_title"):
+            meta["warning"] = ("capture.window_title records that window alone, so the marks are not in the video; "
+                               "use capture.region to record them.")
+        return meta, marker
+
 
 # --- overlay ---------------------------------------------------------------------------------------------
 

@@ -8,6 +8,7 @@ queue of one: it pauses or resumes the running recording, and does nothing when 
 from __future__ import annotations
 
 import contextlib
+import re
 import threading
 import traceback
 from datetime import datetime
@@ -22,10 +23,11 @@ _MODIFIERS = {"ctrl": MOD_CONTROL, "control": MOD_CONTROL, "alt": MOD_ALT, "shif
               "win": MOD_WIN, "windows": MOD_WIN}
 
 
-def parse_hotkey(text: str) -> tuple[int, int]:
-    """'Ctrl+Alt+Shift+R' -> (modifier flags, virtual-key code). Keys: A-Z, 0-9, F1-F24."""
+def parse_hotkey(text: str, bare: bool = False) -> tuple[int, int]:
+    """'Ctrl+Alt+Shift+R' -> (modifier flags, virtual-key code). Keys: A-Z, 0-9, F1-F24.
+    With ``bare``, a function key alone is accepted too (never a letter or digit: it could no longer be typed)."""
     parts = [p.strip().lower() for p in str(text).split("+") if p.strip()]
-    if len(parts) < 2:
+    if len(parts) < 2 and not (bare and parts and re.fullmatch(r"f\d+", parts[0])):
         raise ValueError(f"Hotkey {text!r} needs at least one modifier and a key, e.g. Ctrl+Alt+Shift+R")
     mods = 0
     for part in parts[:-1]:
@@ -48,6 +50,11 @@ def bindings(cfg: dict, main_hotkey: str | None = None) -> list[tuple[str, str |
 
 def pause_binding(cfg: dict, recording: list[tuple[str, str | None]]) -> tuple[str | None, str | None]:
     return cfgmod.pause_binding(cfg, recording)
+
+
+def draw_binding(cfg: dict, recording: list[tuple[str, str | None]],
+                 pause_key: str | None) -> tuple[str | None, str | None]:
+    return cfgmod.draw_binding(cfg, recording, pause_key)
 
 
 def log(cfg: dict, text: str) -> None:

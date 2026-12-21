@@ -6,7 +6,8 @@ finalised), runs the end-of-session extension hooks, then transcribes the sessio
 
 Timestamps: every input uses the wall clock and ffmpeg keeps them (-copyts) minus the launch time, so the
 screen and microphone streams share one timeline and their real start offset is preserved in the file.
-The host also logs the cursor, keyboard and gamepad transitions, and collects game events against the same t0.
+The host also logs the cursor, keyboard and gamepad transitions, and collects game events against the same t0. It runs
+the hold-to-draw marker and tells games about it in live_state.json (livestate.py); ffmpeg never stops for that.
 
 Pause and resume (`pause_toggle`, the pause hotkey) stop ffmpeg and the cursor log, then record a new segment on the
 same settings; stop joins the segments into recording.mkv without the paused time (see segments.py).
@@ -24,7 +25,7 @@ from pathlib import Path
 
 from . import __version__
 from . import config as cfgmod
-from . import extensions, media, metadata, notify, segments, sessions
+from . import annotations, extensions, livestate, media, metadata, notify, segments, sessions
 from . import platform as plat
 
 STOP_REQUEST = "stop.request"
@@ -335,7 +336,8 @@ def host(session: Path) -> int:
     log = open(log_path, "w", encoding="utf-8", errors="replace")
     mouse_meta, mouse_log = None, None
     try:
-        dpi = backend.capture.make_process_dpi_aware() if cfg["capture"].get("log_mouse", True) else None
+        wants_pixels = cfg["capture"].get("log_mouse", True) or cfg.get("draw_hotkey")
+        dpi = backend.capture.make_process_dpi_aware() if wants_pixels else None
         t0 = time.time()
         args, settings = build_ffmpeg_args(cfg, out, t0)
         proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=log, stderr=log,
@@ -375,6 +377,11 @@ def host(session: Path) -> int:
     input_meta, input_log = backend.capture.start_input_log(cfg, session, round(t0, 3))
     if input_meta:
         _save_recording(session, input=input_meta)
+    live = livestate.LiveState(cfg["live_state_file"])
+    live.set(recording=True)
+    marker_meta, marker = backend.capture.start_marker(cfg, session, settings, round(t0, 3), live)
+    if marker_meta:
+        _save_recording(session, annotations=marker_meta)
     sessions.set_status(session, "recording")
     backend.notify.sound("start", sounds)
 
@@ -390,6 +397,8 @@ def host(session: Path) -> int:
             break                            # ffmpeg ended by itself
         request = _take_request(pause_file)
         if request == "pause" and proc is not None:
+            if marker:
+                marker.pause()               # first: a drawing in progress ends inside the recorded time
             sessions.set_status(session, "pausing", active_s=round(active_s, 3))
             if mouse_log:
                 mouse_log.pause()
@@ -443,10 +452,14 @@ def host(session: Path) -> int:
                 mouse_log.resume()
             if input_log:
                 input_log.resume()
+            if marker:
+                marker.resume()
             sessions.set_status(session, "recording", active_s=round(active_s, 3))
             backend.notify.sound("resume", sounds)
         time.sleep(0.25)
 
+    marker_stats = marker.stop() if marker else None
+    live.close()
     input_stats = input_log.stop() if input_log else None
     ended_unix = time.time()
     clean = failure is None
@@ -493,12 +506,15 @@ def host(session: Path) -> int:
         tl = media.timeline(out)
         meta["recording"]["timeline"] = tl
         meta["recording"]["duration_s"] = tl["duration"]
+        annotations.add_video_times(session, tl["file_start"])
     except Exception as exc:
         meta["recording"]["timeline_error"] = str(exc)
     if mouse_stats is not None and meta["recording"].get("mouse"):
         _finish_mouse_meta(meta["recording"], mouse_stats)
     if input_stats is not None:
         meta["recording"]["input"].update(input_stats)
+    if marker_stats is not None:
+        meta["recording"]["annotations"].update(marker_stats)
     sessions.write_json(session / "session.json", meta)
 
     _run_end_hooks(session, cfg, meta, t0, ended_unix)

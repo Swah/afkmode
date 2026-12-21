@@ -6,7 +6,8 @@ overrides). ``load()`` returns a plain dict of the talk section with a few priva
 - ``_resolved``: the ``afkmode_core.config.ResolvedConfig`` (used for plugins),
 - ``_projects``: the registry, name to checkout path.
 
-Environment overrides: ``AFKMODE_TALK_SESSIONS_DIR``, ``AFKMODE_TALK_MODEL``, ``AFKMODE_TALK_DEVICE``.
+Environment overrides: ``AFKMODE_TALK_SESSIONS_DIR``, ``AFKMODE_TALK_MODEL``, ``AFKMODE_TALK_DEVICE``,
+``AFKMODE_TALK_STATE_FILE``.
 """
 
 from __future__ import annotations
@@ -18,6 +19,8 @@ from typing import Any
 from afkmode_core import config as core_config
 from afkmode_core import registry as core_registry
 from afkmode_core.config import ConfigError
+
+from . import livestate
 
 # Reserved project name: a recording tied to no project. It is transcribed like any other, but no review opens.
 GENERAL = "General"
@@ -57,6 +60,8 @@ def load(project: str | os.PathLike | None = None, profile: str | os.PathLike | 
         cfg["transcription"]["model"] = env["AFKMODE_TALK_MODEL"]
     if env.get("AFKMODE_TALK_DEVICE"):
         cfg["transcription"]["device"] = env["AFKMODE_TALK_DEVICE"]
+    state_file = env.get("AFKMODE_TALK_STATE_FILE") or cfg.get("live_state_file") or livestate.default_path()
+    cfg["live_state_file"] = str(Path(os.path.expandvars(str(state_file))).expanduser().resolve())
     cfg["_resolved"] = resolved
     cfg["_projects"] = registry
     return cfg
@@ -130,4 +135,23 @@ def pause_binding(cfg: dict, recording: list[tuple[str, str | None]]) -> tuple[s
         if parse_hotkey(other) == combo:
             owner = f"project {project}" if project else "the main recording hotkey"
             return None, f"pause_hotkey {key} is not used: it is the same key as {other} ({owner})"
+    return str(key), None
+
+
+def draw_binding(cfg: dict, recording: list[tuple[str, str | None]],
+                 pause_key: str | None) -> tuple[str | None, str | None]:
+    """(draw hotkey, problem), with the same rule as ``pause_binding``: every other hotkey keeps its key."""
+    from .hotkeys import parse_hotkey
+    key = cfg.get("draw_hotkey")
+    if not key:
+        return None, None
+    try:
+        combo = parse_hotkey(key, bare=True)
+    except ValueError as exc:
+        return None, f"draw_hotkey is not used: {exc}"
+    taken = [(other, f"project {project}" if project else "the main recording hotkey") for other, project in recording]
+    taken += [(pause_key, "pause/resume")] if pause_key else []
+    for other, owner in taken:
+        if parse_hotkey(other) == combo:
+            return None, f"draw_hotkey {key} is not used: it is the same key as {other} ({owner})"
     return str(key), None

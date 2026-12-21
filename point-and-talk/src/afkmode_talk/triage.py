@@ -5,8 +5,8 @@ folder, deterministically, so no agent spends tokens on markup. The page is stat
 the owner sets Queue / Discuss / Drop per finding, picks options, adds notes, and copies a compact JSON handoff back
 into the agent's chat. Images are paths inside the session folder only, so the page never loads anything remote.
 
-``thumbnail`` makes the images a finding shows: a zoomed crop around the logged cursor (or a given point) for the
-board's thumbnail, and the full frame for its lightbox.
+``thumbnail`` makes the images a finding shows: a zoomed crop around what the narrator drew, the logged cursor or a
+given point for the board's thumbnail, and the full frame for its lightbox.
 """
 
 from __future__ import annotations
@@ -394,9 +394,10 @@ def _point(text: str) -> tuple[float, float]:
 
 def thumbnail(session: Path, fid: str, t: float | None = None, image: str | None = None, center: str | None = None,
               crop: str | None = None, zoom: float = 3.0, width: int = 480) -> dict:
-    """Make ``triage/<id>_issue.jpg`` (a zoomed crop centred on the cursor or ``center``) and, from a time,
-    ``triage/<id>_full.jpg`` (the whole frame, cursor ringed when the session logged it). Returns paths relative to
-    the session, ready to paste into findings.json as ``issue_image`` and ``full_image``."""
+    """Make ``triage/<id>_issue.jpg`` (a zoomed crop) and, from a time, ``triage/<id>_full.jpg`` (the whole frame).
+    The crop is centred on ``center``; else, at or just after a red-marker drawing, on the drawing, widened to hold all
+    of it; else on the cursor. The cursor is ringed when the session logged it, except over a drawing. Returns paths
+    relative to the session, ready to paste into findings.json as ``issue_image`` and ``full_image``."""
     from PIL import Image
 
     if not ID_RE.match(fid):
@@ -409,10 +410,23 @@ def thumbnail(session: Path, fid: str, t: float | None = None, image: str | None
     out_dir.mkdir(exist_ok=True)
     result: dict = {"id": fid}
     focus = _point(center) if center else None
+    marks = None                                  # the drawing's box in the (cropped) frame's pixels
     if t is not None:
-        from . import frames
+        from . import annotations, frames, mouse
+        drawing = annotations.at(session, t) if focus is None else None
+        if drawing:
+            x, y, w, h = drawing["bbox"]
+            if crop:
+                cw, ch, cx, cy = mouse.parse_crop(crop)
+                left, top = max(0, x - cx), max(0, y - cy)
+                w, h = min(cw, x - cx + w) - left, min(ch, y - cy + h) - top
+                x, y = left, top
+            if w > 0 and h > 0:                   # else the drawing is outside the crop
+                marks = (w, h)
+                focus = (x + w / 2, y + h / 2)
+                result.update(focus_from="annotation", annotation=drawing)
         try:
-            item = frames.extract(session, [t], fmt="jpg", crop=crop, mark_cursor=True, subdir=IMAGE_DIR)[0]
+            item = frames.extract(session, [t], fmt="jpg", crop=crop, mark_cursor=marks is None, subdir=IMAGE_DIR)[0]
         except FileNotFoundError as exc:          # no mouse.csv (mouse.NoMouseLog) or no recording
             if not sessions.recording_file(session):
                 raise
@@ -447,7 +461,10 @@ def thumbnail(session: Path, fid: str, t: float | None = None, image: str | None
     else:
         result.setdefault("focus_from", "center")
         result["focus"] = [round(focus[0]), round(focus[1])]
-        bw, bh = max(1, round(full.width / zoom)), max(1, round(full.height / zoom))
+        share = 1 / zoom                          # of the frame's width and height that the thumbnail shows
+        if marks:
+            share = min(1.0, max(share, 1.2 * marks[0] / full.width, 1.2 * marks[1] / full.height))
+        bw, bh = max(1, round(full.width * share)), max(1, round(full.height * share))
         x0 = min(max(0, round(focus[0] - bw / 2)), full.width - bw)
         y0 = min(max(0, round(focus[1] - bh / 2)), full.height - bh)
         box = (x0, y0, x0 + bw, y0 + bh)
@@ -597,8 +614,6 @@ SCRIPT = r"""
 (() => {
   'use strict';
   const DECISIONS = ['queue', 'discuss', 'drop'];
-  const NOTE_HINT = 'Note for the agent (optional)';
-  const DROP_HINT = "Why drop this? (optional \u2014 archived so future reviews don't repeat it)";
   const data = JSON.parse(document.getElementById('triage-data').textContent);
   const byId = new Map(data.findings.map(f => [f.id, f]));
   const storeKey = 'afkmode-triage:' + data.session + ':' + data.key;
@@ -626,8 +641,6 @@ SCRIPT = r"""
     el.querySelectorAll('[data-option]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.option === s.o)));
     const note = el.querySelector('.note');
     if (note && note.value !== s.n) note.value = s.n;
-    // Only a queue or discuss item (its default is not drop) asks why it is dropped.
-    if (note) note.placeholder = s.d === 'drop' && el.dataset.default !== 'drop' ? DROP_HINT : NOTE_HINT;
     const wrap = el.querySelector('.note-wrap');
     if (wrap && el.dataset.noteAlways !== '1') {
       wrap.hidden = !(s.d !== el.dataset.default || s.n || el.dataset.noteOpen === '1');
