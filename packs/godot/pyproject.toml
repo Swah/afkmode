@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "afkmode-godot"
 version = "0.1.0"
-description = "Godot checks for afkmode: resource paths, parser warnings, engine version, import cache."
+description = "Godot checks for afkmode: resource paths, parser warnings, engine version, import cache; and a code map for agents."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["afkmode-core>=0.1", "PyYAML>=6"]

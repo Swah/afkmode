@@ -1,4 +1,4 @@
-"""``afkmode-godot review`` (check provider) and ``check-setup``; also ``afkmode godot ...``."""
+"""``afkmode-godot``: ``review`` (check provider), ``check-setup`` and the code map; also ``afkmode godot ...``."""
 from __future__ import annotations
 
 import argparse
@@ -8,7 +8,7 @@ import sys
 from afkmode_core.config import ConfigError, load
 from afkmode_core.registry import find_project
 
-from . import engine, provider
+from . import engine, index, provider, queries
 from .settings import parse
 
 
@@ -44,6 +44,63 @@ def _cmd_setup(args) -> int:
     return 0 if imported else 2
 
 
+def _limit(value: str) -> int:
+    if not value.isdigit() or not int(value):
+        raise argparse.ArgumentTypeError("must be a positive number")
+    return int(value)
+
+
+def _cmd_query(args) -> int:
+    """Run one code-map query against the up-to-date index and print it."""
+    try:
+        settings = index.load_settings(index.find_root(args.project))
+        location = index.index_file(settings).relative_to(settings.root.resolve()).as_posix()
+        data, lines = index.with_index(settings, lambda con, stats: args.query(con, stats, args, location),
+                                       rebuild=getattr(args, "rebuild", False))
+    except ConfigError as error:
+        print(f"afkmode godot: {error}", file=sys.stderr)
+        return 2
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    print(json.dumps(data, ensure_ascii=False, separators=(",", ":")) if args.json else "\n".join(lines))
+    return 0
+
+
+def _add_queries(sub) -> None:
+    def add(name, summary, query, limited=True):
+        p = sub.add_parser(name, help=summary, description=summary)
+        p.add_argument("--project", help="project name or path (default: the project.godot above the current folder)")
+        p.add_argument("--json", action="store_true", help="JSON instead of text")
+        if limited:
+            p.add_argument("--limit", type=_limit, help=f"most results to print (default: "
+                           f"{queries.MAP_LIMIT if name == 'map' else queries.DEFAULT_LIMIT})")
+        p.set_defaults(func=_cmd_query, query=query)
+        return p
+
+    p = add("map", "project overview: autoloads, scenes, and every script with its one-line responsibility",
+            lambda con, stats, a, _: queries.project_map(con, a.limit, a.path, a.hierarchy, a.compact))
+    p.add_argument("--path", metavar="PREFIX", help="only this folder, such as scripts/ui")
+    p.add_argument("--hierarchy", action="store_true", help="group scripts by inheritance instead of folder")
+    p.add_argument("--compact", action="store_true", help="leave out the responsibility lines")
+    p = add("symbol", "find classes, autoloads, functions, signals, constants and exports by name",
+            lambda con, stats, a, _: queries.symbol(con, a.name, a.limit))
+    p.add_argument("name", help="full or partial name, or Class.member")
+    p = add("callers", "every use of a function, class, signal or autoload member, in scripts and scenes",
+            lambda con, stats, a, _: queries.callers(con, a.name, a.limit))
+    p.add_argument("name", help="exact name, or Class.member")
+    p = add("signals", "all signals with emitter and listener counts, or one signal's emitters and listeners",
+            lambda con, stats, a, _: queries.signals(con, a.name, a.limit))
+    p.add_argument("name", nargs="?", help="signal name, or Class.signal")
+    p = add("deps", "what a script or scene extends, loads and uses, and what uses it",
+            lambda con, stats, a, _: queries.deps(con, a.target, a.limit))
+    p.add_argument("target", help="script or scene path, class_name or autoload")
+    p = add("index", "index statistics; queries refresh the index themselves",
+            lambda con, stats, a, location: queries.status(con, stats, location), limited=False)
+    group = p.add_mutually_exclusive_group()
+    group.add_argument("--status", action="store_true", help="print statistics (the default)")
+    group.add_argument("--rebuild", action="store_true", help="drop the index and build it again")
+
+
 def add_subcommands(parser: argparse.ArgumentParser) -> None:
     sub = parser.add_subparsers(dest="godot_command", metavar="SUBCOMMAND")
     p = sub.add_parser("review", help="check provider: run the Godot rules for 'afkmode check' (reads AFKMODE_CHECK_INPUT)")
@@ -54,15 +111,16 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     p = sub.add_parser("check-setup", help="verify the engine executable, version and import cache")
     p.add_argument("--project", help="project name or path")
     p.set_defaults(func=_cmd_setup)
+    _add_queries(sub)
     parser.set_defaults(func=lambda a: (parser.print_help(sys.stderr), 2)[1])
 
 
 def register(subparsers) -> None:
-    add_subcommands(subparsers.add_parser("godot", help="Godot pack: review, check-setup"))
+    add_subcommands(subparsers.add_parser("godot", help="Godot pack: review, check-setup, map, symbol, callers, signals, deps, index"))
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="afkmode-godot", description="afkmode Godot checks.")
+    parser = argparse.ArgumentParser(prog="afkmode-godot", description="afkmode Godot checks and code map.")
     add_subcommands(parser)
     args = parser.parse_args(argv)
     return int(args.func(args) or 0)
