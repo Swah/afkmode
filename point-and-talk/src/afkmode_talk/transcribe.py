@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from . import config as cfgmod
-from . import media, sessions
+from . import annotations, media, sessions
 
 LOW_CONFIDENCE_LOGPROB = -0.8   # clear speech scores around -0.2; noise hallucinations around -1
 UTTERANCE_GAP_S = 1.5
@@ -138,6 +138,7 @@ def _process(session: Path, cfg: dict, force: bool, track: int | None, overrides
         if track is None:
             track = (((meta.get("recording") or {}).get("settings") or {}).get("mic_track")) or 0
         tl = media.timeline(recording)
+        annotations.add_video_times(session, tl["file_start"])   # not done yet when the recorder was cut off
         if not tl["audio"]:
             raise RuntimeError("The recording has no audio track to transcribe.")
         if track >= len(tl["audio"]):

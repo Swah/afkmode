@@ -16,7 +16,7 @@ pieces are concatenated. Transcript, frames and clips then work on the joined fi
 ``recording.active_intervals`` in session.json maps wall-clock time onto that clock: one entry per segment,
 ``{"start_unix", "end_unix", "offset_s"}``, where ``offset_s`` is the recording-clock time at ``start_unix``.
 Without pauses it is a single interval with offset 0, which is what an unpaused recording always meant. mouse.csv
-rows, input.csv transitions and game events are remapped through it; anything outside every interval is dropped.
+rows, input.csv transitions, annotations.jsonl drawings and game events are remapped through it; anything outside every interval is dropped.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import os
 import shutil
 from pathlib import Path
 
-from . import input_track, media, mouse, sessions
+from . import annotations, input_track, media, mouse, sessions
 
 DIR = "segments"
 JOIN_LIST = "concat.txt"
@@ -176,8 +176,26 @@ def remap_input(session: Path, t0_unix: float, active: list[dict], segs: list[di
             "dropped_rows": len(rows) - kept}
 
 
+def remap_annotations(session: Path, t0_unix: float, active: list[dict]) -> None:
+    """Like remap_input, keeps the original in segments/ so a retry starts from it. A drawing never spans a pause."""
+    path, original = session / annotations.FILE, session / DIR / annotations.FILE
+    if not original.exists():
+        if not path.is_file():
+            return
+        os.replace(path, original)
+    kept = []
+    for item in annotations.read(original):
+        start, end = t0_unix + item["start"], t0_unix + item["end"]
+        for iv in active:
+            lo, hi = max(start, iv["start_unix"]), min(end, iv["end_unix"])
+            if lo <= hi:
+                kept.append({**item, "start": round(clock_at([iv], lo), 3), "end": round(clock_at([iv], hi), 3)})
+                break
+    annotations.write(path, kept)
+
+
 def finalize(session: Path) -> dict | None:
-    """Join a paused session's segments and move the cursor and input logs onto the joined clock.
+    """Join a paused session's segments and move the cursor, input and drawing logs onto the joined clock.
 
     Idempotent, and safe to call again after a failure or a crash (``afkmode talk process`` does): segments are
     deleted only after a joined file of the expected length is in place. Returns the updated ``recording`` metadata,
@@ -199,6 +217,7 @@ def finalize(session: Path) -> dict | None:
         input_meta = rec.get("input") or {}
         if input_meta.get("file"):
             input_meta.update(remap_input(session, rec["started_at_unix"], rec["active_intervals"], good))
+        remap_annotations(session, rec["started_at_unix"], rec["active_intervals"])
         mouse_meta = rec.get("mouse") or {}
         if mouse_meta.get("file"):
             dropped = remap_mouse(session / mouse_meta["file"], rec["started_at_unix"], rec["active_intervals"])

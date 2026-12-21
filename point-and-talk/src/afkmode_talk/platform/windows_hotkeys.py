@@ -9,9 +9,11 @@ from __future__ import annotations
 import ctypes
 import time
 from ctypes import wintypes
+from pathlib import Path
 
 from .. import config as cfgmod
 from .. import hotkeys as hk
+from .. import recorder
 from .base import Hotkeys
 
 MUTEX_NAME = r"Local\AfkmodeTalk-hotkeys"
@@ -113,14 +115,22 @@ class WindowsHotkeys(Hotkeys):
             if not u.RegisterHotKey(None, pause_id, mods | MOD_NOREPEAT, vk):
                 failed.append(f"{pause_key} (pause/resume): Windows error {ctypes.get_last_error()}")
                 pause_key = None
+        # The draw key is held, not pressed: the recorder itself registers it while a recording is live. Only try it
+        # here, to report a key that another program owns before it is needed.
+        draw_key, draw_conflict = hk.draw_binding(cfg, pairs, pause_key)
+        if draw_key and not recorder.active(Path(cfg["sessions_dir"])):
+            mods, vk = hk.parse_hotkey(draw_key, bare=True)
+            if u.RegisterHotKey(None, pause_id + 1, mods | MOD_NOREPEAT, vk):
+                u.UnregisterHotKey(None, pause_id + 1)
+            else:
+                failed.append(f"{draw_key} (hold to draw): Windows error {ctypes.get_last_error()}")
         summary = ", ".join([f"{key} -> {project or 'default'}" for key, project in registered.values()]
                             + ([f"{pause_key} -> pause/resume"] if pause_key else []))
         hk.log(cfg, f"hotkey listener started: {summary or 'no hotkeys'}")
         problems = []
         if failed:
             problems.append("These hotkeys are taken by another program:\n" + "\n".join(failed))
-        if conflict:
-            problems.append(conflict)
+        problems += [text for text in (conflict, draw_conflict) if text]
         if problems:
             text = "\n\n".join(problems)
             hk.log(cfg, "hotkey listener: " + text.replace("\n", "; "))

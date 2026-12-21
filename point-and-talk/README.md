@@ -33,7 +33,9 @@ To enable the agent review, link the skills into your agent's skills folder (for
 
 ## 🎬 Daily use
 
-Press your hotkey to start, talk while you point, press it again to stop. Need to break off for a conversation? Press **Ctrl+Shift+Alt+S** to pause: nothing is captured (screen, microphone, cursor, game events) until you press it again, and the badge shows `PAUSED`. Stopping while paused works too. You get one recording without the paused part. Or use the command line:
+Press your hotkey to start, talk while you point, press it again to stop. Need to break off for a conversation? Press **Ctrl+Shift+Alt+S** to pause: nothing is captured (screen, microphone, cursor, game events) until you press it again, and the badge shows `PAUSED`. Stopping while paused works too. You get one recording without the paused part. To circle something, hold **F8** and draw with the left mouse button: the red marks go into the video, and the game does not get the mouse until you let go ([details](#draw-on-the-screen)).
+
+Or use the command line:
 
 ```
 afkmode talk start [--project NAME]    # start recording
@@ -43,7 +45,7 @@ afkmode talk list                      # sessions, newest first
 afkmode talk review [SESSION]          # open the agent review
 ```
 
-Each session is a folder holding `recording.mkv`, `transcript.md`, `transcript.json`, `session.json` and, when captured, `mouse.csv` and `input.csv`.
+Each session is a folder holding `recording.mkv`, `transcript.md`, `transcript.json`, `session.json` and, when captured, `mouse.csv`, `input.csv` and `annotations.jsonl` (your drawings).
 
 ## ⚙️ Basic config
 
@@ -60,6 +62,7 @@ talk:
   hotkeys:
     my-game: Ctrl+Alt+Shift+M
   pause_hotkey: Ctrl+Shift+Alt+S     # pauses and resumes whatever is recording (default; null = none)
+  draw_hotkey: F8                    # hold while recording to draw on the screen (default; null = none)
   audio:
     mic_device: null                 # null = first microphone; `afkmode talk devices` lists them
   capture:
@@ -154,6 +157,59 @@ Pausing is a real pause, not a mute. FFmpeg finishes its file and the cursor and
 
 The pause hotkey never takes a recording hotkey's key: if they are the same, the listener reports the conflict and leaves pause unbound. `afkmode talk hotkeys --list` shows it. Rerun `afkmode talk setup` after changing it, so the listener restarts with the new key.
 
+### Draw on the screen
+
+Hold `talk.draw_hotkey` (default **F8**) while recording. A thin red frame shows that draw mode is on. Video and microphone keep recording, so you can talk while you draw.
+
+| While you hold the key | |
+|---|---|
+| Left-drag | draw in red |
+| Right-click or `Z` | undo the last stroke |
+| `Escape` | cancel: clear everything at once |
+| Let go | the drawing stays about 0.3 s, then clears, and the game gets the mouse and focus back |
+
+The marks are part of `recording.mkv`; the status badge still is not. While you draw, a window over the recorded screen takes the mouse and the keyboard focus, so the game gets no clicks, wheel or mouse movement. Switching to another window, pausing or stopping the recording also ends the drawing. There are no global mouse or keyboard hooks: if the recorder dies, Windows removes the overlay and nothing stays blocked.
+
+- The key only works while a recording is live. Idle or paused, it does what it usually does. It can be F1 to F24 alone, or modifiers plus a key. A key already used by a recording hotkey or `pause_hotkey` is not taken over: the listener and `afkmode talk hotkeys --list` report the conflict. If another program owns the key, drawing is off for that recording and `session.json` → `recording.annotations.error` says so.
+- Run the game **windowed or borderless**. Exclusive fullscreen can hide the overlay, or minimise when it loses the focus. A game that opens a pause menu when it loses the focus will do so here.
+- If the game runs as administrator, Windows hides the key state from afkmode. Run both at the same level.
+- `capture.window_title` records that one window without anything on top of it, so the marks are not in the video. Use `capture.region` instead.
+
+`annotations.jsonl` has one line per drawing: `start` and `end` (key down and key up, on the same clock as `mouse.csv`), `video_start_s` and `video_end_s` (the same on the video's timeline, which is what `frames` and `thumb` use), `bbox` (`[x, y, width, height]` of the strokes in video pixels), `strokes`, and `cancelled` after an Escape. `video_end_s` is the best moment for a frame: the drawing is complete. Paused time is left out, as in the other logs. Mouse buttons pressed while drawing still appear in `mouse.csv`, although the game never got them.
+
+#### Freeze your game while you draw
+
+Without any game support the overlay works over a running game. To freeze the game too, let it poll a small JSON file, `%LOCALAPPDATA%\afkmode\talk\live_state.json`. `talk.live_state_file` or the `AFKMODE_TALK_STATE_FILE` environment variable moves it.
+
+```json
+{"schema": 1, "recording": true, "pause_requested": true, "drawing": true, "seq": 7, "pid": 12345, "updated_unix": 1797800000.5}
+```
+
+Read it about ten times a second, on a timer that keeps running while the game is paused or in the background (in many engines a game stops updating without the focus, unless you allow it to run in the background). In Python:
+
+```python
+last = {}
+
+def pause_wanted():
+    global last
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            last = json.load(f)
+    except FileNotFoundError:
+        last = {}
+    except (OSError, ValueError):
+        pass                                   # being replaced right now: keep the last good read
+    fresh = abs(time.time() - last.get("updated_unix", 0)) < 2.0
+    return bool(last.get("pause_requested")) and fresh
+
+# every ~100 ms: freeze when pause_wanted() turns true, unfreeze when it turns false
+```
+
+- **The 2-second rule matters.** While a pause is requested, `updated_unix` (Unix time in seconds) is refreshed about every 0.5 s. A missing file or a timestamp older than 2 s means "not paused", so a crash of the recorder never leaves your game frozen.
+- Open the file, read it and close it. Never write to it or keep it open.
+- Only undo your own freeze: if the player had already paused the game, leave it paused.
+- `recording` is true from the start to the stop of a recording, also while it is paused. `seq` goes up each time a flag changes.
+
 ### Review keyboard and gamepad input
 
 ```text
@@ -178,7 +234,7 @@ afkmode talk thumb SESSION --id F1 -t 01:12.4 [--crop W:H:X:Y] [--center X:Y] [-
 afkmode talk triage-page [SESSION] [--no-open]
 ```
 
-The triage agent writes its findings to `findings.json` in the session folder: an ID, a two-to-four-word title, the section (`discuss`, `queue` or `no_action`), kind, size, priority, the quote and its time, the proposed fix in plain words, optional options, cause, existing issue and dependencies, and images. The triage skill's `PROCEDURE.md` documents every field. `thumb` makes a finding's images in the session's `triage/` folder: a zoomed crop centred on the logged cursor (or `--center`) for the thumbnail, and the full frame with the cursor ringed. Without a cursor log or a centre the thumbnail is the whole frame.
+The triage agent writes its findings to `findings.json` in the session folder: an ID, a two-to-four-word title, the section (`discuss`, `queue` or `no_action`), kind, size, priority, the quote and its time, the proposed fix in plain words, optional options, cause, existing issue and dependencies, and images. The triage skill's `PROCEDURE.md` documents every field. `thumb` makes a finding's images in the session's `triage/` folder: a zoomed crop for the thumbnail, and the full frame. The crop is centred on `--center`; else, if the time falls in a red-marker drawing or up to 2 s after it, on that drawing, wide enough to show all of it; else on the logged cursor, which is ringed on the full frame. Without any of them the thumbnail is the whole frame.
 
 `triage-page` checks `findings.json`, lists every problem it finds, and writes `triage.html` next to it, then opens it in your default browser (`--no-open` skips that). The page is generated by Python's standard library, needs no server or network, and loads only images inside the session folder. It shows:
 
@@ -214,7 +270,7 @@ Use a new dry run to verify the result. Open representative issues and comments 
 
 Other commands mirror what the review needs: `status`, `pause`, `process`, `import` (a video from any screen recorder), `import-bundle` (a [web recorder](web/README.md) bundle), `web-recorder`, `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `input`, `glitches`, `clip`, `thumb`, `triage-page`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
 
-A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata) and any captured `mouse.csv`, `input.csv`, `events.jsonl` and `artifacts/`, and after a triage `findings.json`, `triage.html` and `triage/`. Lookups use seconds on the recording file's timeline, which leaves out paused time.
+A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata) and any captured `mouse.csv`, `input.csv`, `annotations.jsonl`, `events.jsonl` and `artifacts/`, and after a triage `findings.json`, `triage.html` and `triage/`. Lookups use seconds on the recording file's timeline, which leaves out paused time.
 
 ### Configuration
 
@@ -233,6 +289,8 @@ talk:
     my-game: Ctrl+Alt+Shift+M
     other-app: Ctrl+Alt+Shift+O
   pause_hotkey: Ctrl+Shift+Alt+S          # pause/resume the running recording; null = none
+  draw_hotkey: F8                         # hold while recording to draw on the screen; null = none
+  live_state_file: null                   # pause file for games; null = %LOCALAPPDATA%/afkmode/talk/live_state.json
   audio:
     mic_device: null                      # `afkmode talk devices` lists the names; null = first microphone
     system_device: null                   # optional loopback device, recorded as audio track 2
@@ -268,7 +326,7 @@ talk:
   overlay_mic: true                       # show the microphone being recorded on the badge
 ```
 
-Review command placeholders: `{session_id}`, `{session_dir}`, `{project_root}`, `{model}`, `{adapter}` and `{prompt}` (the built-in prompt that invokes the skill). The review runs in the project's checkout. With several `accounts`, a tiny probe request picks the first one that is not at its usage limit or signed out. Environment overrides: `AFKMODE_TALK_SESSIONS_DIR`, `AFKMODE_TALK_MODEL`, `AFKMODE_TALK_DEVICE`.
+Review command placeholders: `{session_id}`, `{session_dir}`, `{project_root}`, `{model}`, `{adapter}` and `{prompt}` (the built-in prompt that invokes the skill). The review runs in the project's checkout. With several `accounts`, a tiny probe request picks the first one that is not at its usage limit or signed out. Environment overrides: `AFKMODE_TALK_SESSIONS_DIR`, `AFKMODE_TALK_MODEL`, `AFKMODE_TALK_DEVICE`, `AFKMODE_TALK_STATE_FILE`.
 
 Hotkeys are read by the listener at start-up from the profile and machine files. Put them there, not in a project's config.
 
@@ -304,7 +362,7 @@ plugins:
 
 ### Platform backends
 
-Screen capture (ddagrab/NVENC and gdigrab FFmpeg arguments), global hotkeys (`RegisterHotKey`), the overlay, notifications and sounds, and shortcuts sit behind small interfaces in `afkmode_talk/platform/`. Only Windows backends are implemented; elsewhere they raise a clear "not supported yet" error.
+Screen capture (ddagrab/NVENC and gdigrab FFmpeg arguments), global hotkeys (`RegisterHotKey`), the overlay, the drawing marker, notifications and sounds, and shortcuts sit behind small interfaces in `afkmode_talk/platform/`. Only Windows backends are implemented; elsewhere they raise a clear "not supported yet" error.
 
 ### Develop
 

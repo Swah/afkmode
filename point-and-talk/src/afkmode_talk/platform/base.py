@@ -39,6 +39,11 @@ class Capture:
         """Start logging keys and gamepads. Returns (metadata dict or None, logger or None)."""
         return None, None
 
+    def start_marker(self, cfg: dict, session: Path, settings: dict, t0: float, live):
+        """Start hold-to-draw, reporting to ``live`` (livestate.LiveState). Returns (metadata or None, marker or
+        None); the marker has pause(), resume() and stop(), like the loggers."""
+        return None, None
+
 
 class Hotkeys:
     """Global hotkeys: a resident listener."""
