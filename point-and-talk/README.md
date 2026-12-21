@@ -102,6 +102,7 @@ Point and Talk: record your screen while you point at things and talk about what
 - **Evidence.** Exact frames, ranges, contact sheets, short clips, one-frame glitch scans and cursor lookups on demand. No screenshots are produced in bulk.
 - **Review.** The `point-and-talk-review` skill (in `skills/`) reads the transcript, pulls only the frames it needs, checks the code and your issues, and reports findings. It files issues only when you ask.
 - **Triage.** The `point-and-talk-triage` skill (in `skills/`) reuses the review's findings (or runs the review first), writes them to `findings.json` and opens the Triage Board (see below). It files what you queue there as tasks, with screenshots, in the project's own repository, and discusses in chat only what you marked Discuss. It never files without your explicit decisions.
+- **Rejection archive.** After triage, what you dropped or rejected in discussion is appended, with your reason, to `docs/playtests/rejected-proposals.md` in the project's own repository, and later reviews read it so they do not propose it again. It is automatic: no question or confirmation, only one line in the wrap-up. To move it, give the review adapter a `Rejection archive` binding with a path relative to the repository root, for example `| Rejection archive | docs/rejected.md |` in its table; `none` or `disabled` turns writing and reading off. Archiving never edits agent instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.afkmode/`) or design documents.
 
 Depends only on `afkmode-core`.
 
