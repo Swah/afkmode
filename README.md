@@ -56,7 +56,7 @@ Settings come in layers, and later layers win: the tools' defaults, then your pr
 Some files are generated or copied rather than written by hand:
 
 - 🪝 **Hooks:** `afkmode hooks install --project <path>` adds afkmode's entries to the project's `.claude/settings.json` and `.codex/hooks.json`, and leaves your other hooks alone.
-- 🤖 **Queue launchers:** copy `START_AGENT_QUEUE.cmd`, `STOP_AGENT_QUEUE.cmd` and `Use-QueueEngine.ps1` from [`queue/templates/`](queue/templates/) into the project's `tools/queue/`. Optionally add `tools/queue/queue.hooks.ps1` (project hooks) and a task prompt file named by `Project.PromptFile`.
+- 🤖 **Queue launchers:** copy `START_AGENT_QUEUE.cmd`, `STOP_AGENT_QUEUE.cmd` and `Use-QueueEngine.ps1` from [`queue/templates/`](queue/templates/) into the project's `tools/queue/`. Each computer also needs the `afkmode` command and `queue.Engine.Checkout` in `machine.yml` (see [Setting up a machine](queue/README.md#-setting-up-a-machine)). Optionally add `tools/queue/queue.hooks.ps1` (project hooks) and a task prompt file named by `Project.PromptFile`.
 - 🎙️ **Point and Talk:** `afkmode talk setup` creates the hotkey listener and Start-menu entries, and `afkmode talk doctor` checks your setup.
 
 ## 📚 Learn more

@@ -34,7 +34,7 @@ function ConvertTo-QueueEngineArgument {
 function Read-AfkmodeQueueSection {
     param([Parameter(Mandatory)][string]$ProjectRoot)
     $command = Get-Command -Name 'afkmode' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $command) { throw "The 'afkmode' command was not found on PATH. Install afkmode-core; the queue reads its settings from 'afkmode config --json --section queue'." }
+    if ($null -eq $command) { throw "The 'afkmode' command was not found on PATH; the queue reads its settings from 'afkmode config --json --section queue'. Install it with: uv tool install `"afkmode-core @ git+https://github.com/Swah/afkmode#subdirectory=core`" (afkmode README, Quick install), then open a new console so PATH is refreshed." }
     # Separate streams, decoded as UTF-8 (afkmode writes UTF-8 whatever the console code page is): a warning on
     # stderr is no part of the JSON, and under Windows PowerShell 5.1 it is no terminating error.
     $info = New-Object Diagnostics.ProcessStartInfo
@@ -57,7 +57,9 @@ function Read-AfkmodeQueueSection {
         $outText = $stdout.GetAwaiter().GetResult()
         $errText = $stderr.GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) { throw "'afkmode config' failed for ${ProjectRoot}: $(($errText + ' ' + $outText).Trim())" }
-        return (ConvertFrom-Json -InputObject $outText)
+        if ([string]::IsNullOrWhiteSpace($outText)) { throw "'afkmode config --json --section queue' printed nothing for ${ProjectRoot}. $($errText.Trim())" }
+        try { return (ConvertFrom-Json -InputObject $outText) }
+        catch { throw "'afkmode config --json --section queue' did not print JSON for ${ProjectRoot}: $($_.Exception.Message)" }
     }
     finally { $process.Dispose() }
 }
@@ -86,9 +88,17 @@ function Get-QueueEngineCheckoutRoot {
     if ($null -ne $Section.PSObject.Properties['Engine'] -and $null -ne $Section.Engine.PSObject.Properties['Checkout']) {
         $checkout = [Environment]::ExpandEnvironmentVariables([string]$Section.Engine.Checkout)
     }
-    if ([string]::IsNullOrWhiteSpace($checkout)) { throw 'queue.Engine.Checkout is not set. Set it in the machine layer of the afkmode configuration (machine.yml: queue: / Engine: / Checkout: <this machine''s clone of the engine repository>).' }
+    $configDir = if ($env:AFKMODE_CONFIG_DIR) { $env:AFKMODE_CONFIG_DIR } else { Join-Path $env:APPDATA 'afkmode' }
+    $machineFile = Join-Path $configDir 'machine.yml'
+    if ([string]::IsNullOrWhiteSpace($checkout)) {
+        $example = '<folder of this machine''s clone of the afkmode repository>'
+        # A clone of afkmode running its own queue is itself an engine checkout: name it as the example.
+        if ($env:AGENT_QUEUE_PROJECT_ROOT -and (Test-Path -LiteralPath (Join-Path $env:AGENT_QUEUE_PROJECT_ROOT 'queue\Launch-AgentQueue.ps1'))) { $example = $env:AGENT_QUEUE_PROJECT_ROOT }
+        throw "queue.Engine.Checkout is not set. Add it to $machineFile (create the file if it is missing):`n  queue:`n    Engine:`n      Checkout: $example`nThen check it with: afkmode config --explain"
+    }
+    if (-not (Test-Path -LiteralPath $checkout -PathType Container)) { throw "queue.Engine.Checkout is '$checkout', which does not exist. Clone the afkmode repository there, or point Checkout at an existing clone (in $machineFile; 'afkmode config --explain' shows which file set it)." }
     $engine = Join-Path $checkout 'queue'
-    if (-not (Test-Path -LiteralPath (Join-Path $engine 'Launch-AgentQueue.ps1'))) { throw "The shared queue engine was not found at $engine (queue.Engine.Checkout, set in the machine layer: machine.yml)." }
+    if (-not (Test-Path -LiteralPath (Join-Path $engine 'Launch-AgentQueue.ps1') -PathType Leaf)) { throw "queue.Engine.Checkout is '$checkout', which is not a clone of the afkmode repository: $engine\Launch-AgentQueue.ps1 is missing. Point Checkout at the clone's root folder (in $machineFile)." }
     return (Resolve-Path -LiteralPath $engine).Path
 }
 

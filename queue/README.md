@@ -10,6 +10,24 @@ A local Windows watcher that turns GitHub `[agent-task]` issues into checked com
 2. ⚙️ **The watcher claims it,** picks an account with spare quota, and runs Claude, Codex, Qwen or (opt-in) Antigravity in a fresh git worktree.
 3. ✅ **The checks run, then the work publishes** atomically to your branch. If a check fails, the agent gets a fix round; if it still fails, the work is parked on a recovery branch with its logs.
 
+## 💻 Setting up a machine
+
+Each computer that runs the queue needs, once:
+
+1. 🐍 **The `afkmode` command** on `PATH` (Python 3.10+ and [uv](https://docs.astral.sh/uv/)): `uv tool install "afkmode-core @ git+https://github.com/Swah/afkmode#subdirectory=core"`. Open a new console afterwards so `PATH` is refreshed. That command replaces an existing install with core alone: when you also use other afkmode tools, run `afkmode install <tools>` instead (for example `afkmode install hooks check`).
+2. 📥 **A clone of this repository**, anywhere. A clone you already work in (afkmode running its own queue) is fine.
+3. 📝 **`queue.Engine.Checkout`** naming that clone's root folder, in `%APPDATA%\afkmode\machine.yml` (create the file if it is missing):
+
+   ```yaml
+   queue:
+     Engine:
+       Checkout: D:\path\to\afkmode
+   ```
+
+4. 👤 **Your profile** (`Accounts`, `GitHubUser`, see "Key settings" below) and the project's `.afkmode/config.yml`. `afkmode config --explain` shows which files were read.
+
+The queue never searches for the engine. When something is missing, `START_AGENT_QUEUE.cmd` stops with a message naming it (no `afkmode` command, `Engine.Checkout` unset, a folder that does not exist or is not a clone) and the file to fix.
+
 ## 📋 Daily commands
 
 Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queue/templates/`, see the [top README](../README.md)):
