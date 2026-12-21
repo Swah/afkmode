@@ -597,6 +597,8 @@ SCRIPT = r"""
 (() => {
   'use strict';
   const DECISIONS = ['queue', 'discuss', 'drop'];
+  const NOTE_HINT = 'Note for the agent (optional)';
+  const DROP_HINT = "Why drop this? (optional \u2014 archived so future reviews don't repeat it)";
   const data = JSON.parse(document.getElementById('triage-data').textContent);
   const byId = new Map(data.findings.map(f => [f.id, f]));
   const storeKey = 'afkmode-triage:' + data.session + ':' + data.key;
@@ -624,6 +626,8 @@ SCRIPT = r"""
     el.querySelectorAll('[data-option]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.option === s.o)));
     const note = el.querySelector('.note');
     if (note && note.value !== s.n) note.value = s.n;
+    // Only a queue or discuss item (its default is not drop) asks why it is dropped.
+    if (note) note.placeholder = s.d === 'drop' && el.dataset.default !== 'drop' ? DROP_HINT : NOTE_HINT;
     const wrap = el.querySelector('.note-wrap');
     if (wrap && el.dataset.noteAlways !== '1') {
       wrap.hidden = !(s.d !== el.dataset.default || s.n || el.dataset.noteOpen === '1');
