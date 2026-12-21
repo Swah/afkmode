@@ -608,7 +608,8 @@ function Invoke-AntigravityRun {
         '--disable-slash-commands', '--settings', $settingsPath, '--json-schema', $SchemaPath, '--model', $Model)
     if ($MaxMinutes -gt 0) { $arguments += @('--print-timeout', ('{0}s' -f [int][Math]::Ceiling($MaxMinutes * 60))) }
     # ReadAllText: Get-Content's string carries PS* note properties that Windows PowerShell's ConvertTo-Json would serialize.
-    $message = @{ event = 'user'; message = @{ content = [IO.File]::ReadAllText($PromptPath, $utf8) } } | ConvertTo-Json -Compress -Depth 5
+    $prompt = [IO.File]::ReadAllText($PromptPath, $utf8) + (New-AgyWorkerCodeMap -Worktree $RepoRoot)
+    $message = @{ event = 'user'; message = @{ content = $prompt } } | ConvertTo-Json -Compress -Depth 5
 
     # Subscription routing only: no key, ADC or project reaches agy. The guard file itself is a denied path.
     $environment = @{}

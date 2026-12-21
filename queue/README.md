@@ -170,6 +170,8 @@ The readable trace of an Antigravity run shows the assistant text as it streams 
 
 When the project enables the [headless browser broker](../docs/browser-broker.md), an Antigravity task gets it with worktree delivery: the sandbox cannot read outside the workspace, so the broker also writes its answers and screenshots into `.agent-run/browser/`, next to a copy of the client, under the same link and new-file checks it applies to requests. No host folder is added to the session (no `--add-dir`), and the settings already let the sandboxed terminal run `node .agent-run/browser/browser-client.js`. A project whose web export needs a native engine (Godot writes `%APPDATA%`, which the sandbox refuses) sets `BrowserBroker.ExportCommand` so the worker can ask the host to build it.
 
+In a Godot project, the runner also writes a copy of the [code map](../packs/godot/README.md#code-map) into `.agent-run/afkmode/` before each round and tells the worker to run it from there, because the sandbox cannot read an afkmode checkout. It needs the Godot pack in the installed `afkmode`; without it the task runs as before.
+
 ## 📦 Requirements
 
 Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (for the worker guard hook) and `afkmode` on `PATH`.

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 
 from afkmode_core.config import ConfigError, load
 from afkmode_core.registry import find_project
@@ -42,6 +43,16 @@ def _cmd_setup(args) -> int:
         return 2
     print(f"Godot {version} ready; project {'imported' if imported else 'NOT imported'}")
     return 0 if imported else 2
+
+
+def _cmd_portable(args) -> int:
+    from . import portable
+    try:
+        print(portable.write(Path(args.folder)))
+    except OSError as error:
+        print(f"afkmode godot: cannot write the copy: {error}", file=sys.stderr)
+        return 2
+    return 0
 
 
 def _limit(value: str) -> int:
@@ -112,6 +123,9 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     p.add_argument("--project", help="project name or path")
     p.set_defaults(func=_cmd_setup)
     _add_queries(sub)
+    p = sub.add_parser("portable", help="write a self-contained copy of the code map for a sandboxed agent")
+    p.add_argument("folder", help="new folder to write it into")
+    p.set_defaults(func=_cmd_portable)
     parser.set_defaults(func=lambda a: (parser.print_help(sys.stderr), 2)[1])
 
 

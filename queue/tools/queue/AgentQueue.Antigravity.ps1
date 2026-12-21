@@ -5,6 +5,7 @@ Set-StrictMode -Version Latest
 # setup and docs/antigravity-worker-policy.md the policy basis.
 
 . (Join-Path $PSScriptRoot 'AgentQueue.AgyPing.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.Browser.ps1')   # Remove-QueueBrowserFolder
 
 # The workspace hook file agy loads from the project root (https://antigravity.google/docs/hooks).
 $script:AgyWorkerHooksRelative = '.agents/hooks.json'
@@ -207,6 +208,37 @@ function Test-AgyWorkerPluginsJsonText {
     $names = @($doc.exclude | ForEach-Object { if ($_ -is [string]) { $_ } })
     if ($names.Count -ne @($doc.exclude).Count) { return $false }
     return ((New-AgyWorkerPluginsJson -Exclude $names) -ceq $Text)
+}
+
+function New-AgyWorkerCodeMap {
+    <# Puts a copy of `afkmode godot` (the code map) in <worktree>\.agent-run\afkmode and returns the prompt text
+       that names it. agy's sandbox cannot read an afkmode checkout, so an editable install fails there. The copy
+       is only named, never put on PATH: the worker can write to its folder, and agy starts the guard hook by
+       name. '' when the worktree has no Godot project or the installed afkmode has no code map. #>
+    param([Parameter(Mandatory)][string]$Worktree)
+    if (-not (Get-ChildItem -LiteralPath $Worktree -Filter 'project.godot' -File -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 1)) { return '' }
+    $runDir = Join-Path $Worktree '.agent-run'
+    $item = Get-Item -LiteralPath $runDir -Force -ErrorAction SilentlyContinue
+    if ($null -ne $item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "The worktree's .agent-run is a link; refusing to write the code map there." }
+    try {
+        $afkmode = Get-Command afkmode.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $folder = Join-Path $runDir 'afkmode'
+        Remove-QueueBrowserFolder -Path $folder
+        # Started outside the worktree, so no project configuration of the worker's is read.
+        $reply = Invoke-AgyCliProcess -Exe $afkmode.Source -ArgsList @('godot', 'portable', $folder) -Cwd ([IO.Path]::GetTempPath()) -Timeout 30
+        if ($reply.ExitCode -ne 0) { throw $reply.Err.Trim() }
+    }
+    catch {
+        Write-Host "No code map for this Antigravity run: $($_.Exception.Message)"
+        return ''
+    }
+    return @'
+
+
+## Code map
+
+Your sandbox cannot run the installed `afkmode`. Wherever instructions say `afkmode godot ...`, run `.agent-run\afkmode\afkmode.cmd godot ...` from the worktree root instead: `map` (every script and what it owns), `symbol NAME`, `callers NAME`, `signals [NAME]`, `deps PATH_OR_CLASS`. It is always current and answers with exact `path:line`; use it before searching or opening files.
+'@
 }
 
 function Remove-QueueAgyWorkerPlugins {
