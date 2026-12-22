@@ -17,7 +17,7 @@ When choosing between reasonable designs, favor the one that completes more usef
 
 ## Commits: straight to `main`
 
-When asked to commit or push, commit on `main` and push `main`. Do not create a branch or open a pull request unless asked. `main` has no branch protection; `ci` runs on every push.
+**One closing question.** When the work is done and checked, say in a few lines what changed, then ask once whether to publish it. A yes covers commit, push to `main`, merge and closing the issue, so don't ask again for any of them. If the request already said to commit, don't ask. Never include review screenshots, videos or another thread's changes. Commit on `main` and push `main`. Do not create a branch or open a pull request unless asked. `main` has no branch protection; `ci` runs on every push.
 
 ## Git history: never rewrite it
 
