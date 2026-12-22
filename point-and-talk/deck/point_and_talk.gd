@@ -16,8 +16,11 @@ const FOLDER := "user://talk"
 ## Written by the game: what it wants. Written by the recorder: what it is doing.
 const REQUEST := FOLDER + "/request.json"
 const HELPER := FOLDER + "/helper.json"
-## Both sticks pressed in together start and stop it; nothing else in the game uses them.
+## Holding both sticks pressed for three seconds starts or stops it; nothing else in the game uses
+## them.
 const CHORD := [JOY_BUTTON_LEFT_STICK, JOY_BUTTON_RIGHT_STICK]
+const CHORD_HOLD_SECONDS := 3.0
+const CHORD_PROMPT_DELAY := 0.2
 const TICK_SECONDS := 0.5
 ## A recorder silent for this long is not there.
 const HELPER_FRESH_SECONDS := 5.0
@@ -26,7 +29,10 @@ const START_SECONDS := 10.0
 const STATE_SECONDS := 2.0
 const POINTER_SECONDS := 0.05
 const NOTICE_SECONDS := 4.0
+const CENTER_NOTICE_SECONDS := 2.0
 const BADGE_SIZE := 20
+const HOLD_FONT_SIZE := 28
+const CENTER_FONT_SIZE := 44
 const TRIGGER_DOWN := 0.5
 const STICK_DEADZONE := 0.25
 ## afkmode's names (point-and-talk/src/afkmode_talk/input_track.py).
@@ -70,6 +76,19 @@ var _held := {}
 var _sticks := {}
 var _badge: Label
 var _notice_left := 0.0
+var _hold_overlay: CenterContainer
+var _hold_ring: HoldRing
+var _hold_label: Label
+var _center_overlay: CenterContainer
+var _center_notice: Label
+var _center_notice_left := 0.0
+var _chord_device := -1
+## The real clock at the last frame: a game may slow or stop its own with Engine.time_scale.
+var _frame_at := 0
+var _chord_elapsed := 0.0
+var _chord_triggered := false
+var _chord_will_start := false
+var _chord_buttons := {}
 
 
 func _ready() -> void:
@@ -85,6 +104,7 @@ func _ready() -> void:
 	_build_overlay()
 	# The window's own signal: every event, before any screen can keep it for itself.
 	get_window().window_input.connect(_observe)
+	_frame_at = Time.get_ticks_usec()
 	set_process(true)
 
 
@@ -103,20 +123,81 @@ func note(event_name: String, data := {}) -> void:
 	_events.store_line(JSON.stringify(line))
 
 
-func _process(delta: float) -> void:
-	_tick_left -= delta
+func _process(_delta: float) -> void:
+	var frame := Time.get_ticks_usec()
+	var real_delta := (frame - _frame_at) / 1000000.0
+	_frame_at = frame
+	_update_chord(real_delta)
+	_tick_left -= real_delta
 	if _tick_left <= 0.0:
 		_tick_left = TICK_SECONDS
 		_tick()
 	if _state == State.RECORDING:
-		_state_left -= delta
+		_state_left -= real_delta
 		if _state_left <= 0.0:
 			_state_left = STATE_SECONDS
 			_note_state()
 	elif _notice_left > 0.0:
-		_notice_left -= delta
+		_notice_left -= real_delta
 		if _notice_left <= 0.0:
 			_badge.visible = false
+	if _center_notice_left > 0.0:
+		_center_notice_left -= real_delta
+		if _center_notice_left <= 0.0:
+			_center_notice.visible = false
+			_center_overlay.visible = false
+
+
+func _update_chord(delta: float) -> void:
+	if _chord_device == -1 or _chord_triggered:
+		return
+	if _chord_will_start != (_state == State.IDLE):
+		_release_chord()
+		return
+	var buttons: Dictionary = _chord_buttons.get(_chord_device, {})
+	if not _both_chord_buttons_down(buttons):
+		_release_chord()
+		return
+	_chord_elapsed += delta
+	if _chord_elapsed >= CHORD_HOLD_SECONDS:
+		_chord_triggered = true
+		_hold_overlay.visible = false
+		_toggle()
+		return
+	if _chord_elapsed >= CHORD_PROMPT_DELAY:
+		_hold_label.text = _text("Start recording") if _chord_will_start else _text("Stop recording")
+		_hold_ring.progress = _chord_elapsed / CHORD_HOLD_SECONDS
+		_hold_overlay.visible = true
+
+
+func _begin_chord(device: int) -> void:
+	_chord_device = device
+	_chord_elapsed = 0.0
+	_chord_triggered = false
+	_chord_will_start = _state == State.IDLE
+	_hold_overlay.visible = false
+	_hold_ring.progress = 0.0
+
+
+func _release_chord() -> void:
+	_chord_device = -1
+	_chord_elapsed = 0.0
+	_chord_triggered = false
+	_chord_will_start = false
+	_hold_overlay.visible = false
+	_hold_ring.progress = 0.0
+
+
+func _both_chord_buttons_down(buttons: Dictionary) -> bool:
+	var left_down := bool(buttons.get(JOY_BUTTON_LEFT_STICK, false))
+	var right_down := bool(buttons.get(JOY_BUTTON_RIGHT_STICK, false))
+	return left_down and right_down
+
+
+func _any_chord_button_down(buttons: Dictionary) -> bool:
+	var left_down := bool(buttons.get(JOY_BUTTON_LEFT_STICK, false))
+	var right_down := bool(buttons.get(JOY_BUTTON_RIGHT_STICK, false))
+	return left_down or right_down
 
 
 func _toggle() -> void:
@@ -140,6 +221,7 @@ func _start() -> void:
 	if _events == null or _input_log == null or _pointer == null:
 		_close_logs()
 		_say(_text("Could not record"))
+		_show_center(_text("Could not record"))
 		return
 	_input_log.store_line("t,device,control,state")
 	_held.clear()
@@ -154,6 +236,7 @@ func _start() -> void:
 
 
 func _stop() -> void:
+	_show_center(_text("Recording ended"))
 	_note_state()
 	_close_logs()
 	_state = State.SAVING
@@ -199,6 +282,7 @@ func _fail(why: String) -> void:
 	_state = State.IDLE
 	_ask()
 	_say(_text("Could not record"))
+	_show_center(_text("Could not record"))
 
 
 func _ask() -> void:
@@ -232,8 +316,23 @@ func _observe(event: InputEvent) -> void:
 		get_window().set_deferred("gui_disable_input", false)
 		_point(event)
 	elif event is InputEventJoypadButton:
-		if event.pressed and event.button_index in CHORD and _chord_held(event):
-			_toggle()
+		if event.button_index in CHORD:
+			var buttons: Dictionary = _chord_buttons.get(event.device, {})
+			buttons[event.button_index] = event.pressed
+			_chord_buttons[event.device] = buttons
+			if event.device == _chord_device:
+				if _chord_triggered:
+					if not _any_chord_button_down(buttons):
+						_release_chord()
+				elif not _both_chord_buttons_down(buttons):
+					_release_chord()
+			elif (
+				event.pressed
+				and _chord_device == -1
+				and _state != State.SAVING
+				and _both_chord_buttons_down(buttons)
+			):
+				_begin_chord(event.device)
 		if PAD_NAMES.has(event.button_index):
 			_log_input("gamepad%d" % event.device, PAD_NAMES[event.button_index], "down" if event.pressed else "up")
 	elif _input_log == null:
@@ -275,13 +374,6 @@ func _point(event: InputEvent) -> void:
 	_pointer_buttons = buttons
 	_pointer.store_line(JSON.stringify({"t": now, "x": event.position.x, "y": event.position.y,
 		"b": buttons, "type": "touch" if touch else "mouse"}))
-
-
-func _chord_held(event: InputEventJoypadButton) -> bool:
-	for button: JoyButton in CHORD:
-		if button != event.button_index and not Input.is_joy_button_pressed(event.device, button):
-			return false
-	return true
 
 
 func _observe_axis(event: InputEventJoypadMotion) -> void:
@@ -342,6 +434,41 @@ func _build_overlay() -> void:
 	_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_badge.visible = false
 	layer.add_child(_badge)
+	_hold_overlay = CenterContainer.new()
+	_hold_overlay.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+	_hold_overlay.offset_top = 24
+	_hold_overlay.offset_bottom = 224
+	_hold_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hold_overlay.visible = false
+	layer.add_child(_hold_overlay)
+	var hold_panel := PanelContainer.new()
+	hold_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hold_panel.add_theme_stylebox_override("panel", _overlay_style())
+	_hold_overlay.add_child(hold_panel)
+	var hold_stack := VBoxContainer.new()
+	hold_stack.alignment = BoxContainer.ALIGNMENT_CENTER
+	hold_stack.add_theme_constant_override("separation", 8)
+	hold_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hold_panel.add_child(hold_stack)
+	_hold_ring = HoldRing.new()
+	_hold_ring.custom_minimum_size = Vector2(88, 88)
+	_hold_ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hold_stack.add_child(_hold_ring)
+	_hold_label = _overlay_label(HOLD_FONT_SIZE)
+	hold_stack.add_child(_hold_label)
+	_center_overlay = CenterContainer.new()
+	_center_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_center_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_center_overlay.visible = false
+	layer.add_child(_center_overlay)
+	var notice_panel := PanelContainer.new()
+	notice_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	notice_panel.add_theme_stylebox_override("panel", _overlay_style())
+	_center_overlay.add_child(notice_panel)
+	_center_notice = _overlay_label(CENTER_FONT_SIZE)
+	_center_notice.custom_minimum_size = Vector2(480, 72)
+	_center_notice.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	notice_panel.add_child(_center_notice)
 
 
 func _text(english: String) -> String:
@@ -352,6 +479,35 @@ func _say(text: String) -> void:
 	_badge.text = text
 	_badge.visible = true
 	_notice_left = NOTICE_SECONDS
+
+
+func _show_center(message: String) -> void:
+	_center_notice.text = message
+	_center_notice.visible = true
+	_center_overlay.visible = true
+	_center_notice_left = CENTER_NOTICE_SECONDS
+	_hold_overlay.visible = false
+
+
+func _overlay_label(font_size: int) -> Label:
+	var label := Label.new()
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", Color.WHITE)
+	label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 1.0))
+	label.add_theme_constant_override("outline_size", 8)
+	return label
+
+
+func _overlay_style() -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.02, 0.035, 0.055, 0.92)
+	style.border_color = Color(0.72, 0.84, 0.93, 0.95)
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(14)
+	style.set_content_margin_all(20)
+	return style
 
 
 ## Replaces the file in one step, so the other side never reads half of it.
@@ -366,6 +522,23 @@ func _write_json(path: String, data: Dictionary) -> void:
 
 func _now() -> float:
 	return Time.get_unix_time_from_system()
+
+
+class HoldRing extends Control:
+	var progress := 0.0:
+		set(value):
+			progress = clampf(value, 0.0, 1.0)
+			queue_redraw()
+
+	func _draw() -> void:
+		var center := size / 2.0
+		var radius := minf(size.x, size.y) * 0.34
+		const WIDTH := 9.0
+		draw_arc(center, radius, 0.0, TAU, 64, Color(0.0, 0.0, 0.0, 0.95), WIDTH + 5.0, true)
+		draw_arc(center, radius, 0.0, TAU, 64, Color(0.35, 0.43, 0.50), WIDTH, true)
+		if progress > 0.0:
+			draw_arc(center, radius, -PI / 2.0, -PI / 2.0 + TAU * progress, 64,
+				Color(0.25, 0.87, 0.98), WIDTH, true)
 
 
 ## What the finger drew: a ring for a tap, a line for a stroke, gone a moment after it lifts. It is

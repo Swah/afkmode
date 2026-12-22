@@ -90,13 +90,15 @@ afkmode talk import-bundle playtest.zip --project my-game --commit 0123abcd
 
 Play your Godot 4 game on a Steam Deck and talk: the picture, your voice, the buttons you pressed and what the game was doing become a session on your PC. Nothing is uploaded to Steam; the build and the recordings travel over your home network.
 
-Press **both sticks in together** to start recording and again to stop. While it records, **touch the screen to point**: a tap leaves a red ring and a stroke a red line for two seconds, in the video too, and the position is kept with the session. Touches (and the trackpad mouse) do not reach the game during a recording; the sticks and buttons do.
+Hold **both sticks in together for three seconds** to start recording and again to stop; releasing either stick early cancels. After a short delay, a ring fills with **Start recording** or **Stop recording** while you hold. When recording stops, **Recording ended** appears in the middle of the screen, followed by the saved notice in the corner. An unexpected end or save failure shows **Could not record** there too. While it records, **touch the screen to point**: a tap leaves a red ring and a stroke a red line for two seconds, in the video too, and the position is kept with the session. Touches (and the trackpad mouse) do not reach the game during a recording; the sticks and buttons do.
 
 Once: install **SteamOS Devkit Client** from Steam on the PC, turn on Developer Mode on the Deck (Settings > System), choose Settings > Developer > Pair new host there, and click Register in the client. Run any Windows game on the Deck once, so Proton is installed. Then add the recorder to your game:
 
 ```
 afkmode talk deck recorder --copy-to path/to/your-game/scripts     # point_and_talk.gd: add it as an autoload
 ```
+
+The script is copied into your game. After updating afkmode, run this command again to refresh the game's copy.
 
 For every build, and after playing:
 
