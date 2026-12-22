@@ -243,7 +243,11 @@ The triage agent writes its findings to `findings.json` in the session folder: a
 - **Ready to queue**: one row per item with its thumbnail, title, proposed fix and tags. Items start as Queue. Click a row for the quote and full frame. Moving an item to Discuss or Drop, or clicking Note, opens a note box.
 - **Duplicates / no action**: collapsed. Items start as Drop.
 
-Click a thumbnail or a **Fix preview** badge to open it full size, with **Screenshot (Before)**, **Fix Preview (After)** and **Side-by-Side** tabs. Picking an option never changes an item's Queue, Discuss or Drop setting. The browser keeps your choices if you reload the page. The footer counts the decisions. **Copy triage decisions** copies one line of JSON (IDs per decision, chosen options and your notes) to paste into the agent's chat. It also shows the line in case the clipboard is unavailable.
+Click a thumbnail or a **Fix preview** badge to open it full size, with **Screenshot (Before)**, **Fix Preview (After)** and **Side-by-Side** tabs. Picking an option never changes an item's Queue, Discuss or Drop setting.
+
+**Speak** dictates an item's note: click it, talk, click **Stop**. The words are added to whatever the note already holds, so you can mix typing and talking, and edit the result. It uses the browser's own speech recognition and only when that runs on your machine, so the audio never leaves it. The button appears only in a browser that supports this, such as Firefox 162 on a desktop. The first use downloads the browser's speech model. The language is the browser's own. Without the button, Windows voice typing (`Win+H`) works in the note box, but it uses Microsoft's online service.
+
+The browser keeps your choices if you reload the page. The footer counts the decisions. **Copy triage decisions** copies one line of JSON (IDs per decision, chosen options and your notes) to paste into the agent's chat. It also shows the line in case the clipboard is unavailable.
 
 ### File an issue with evidence
 

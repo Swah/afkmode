@@ -278,10 +278,18 @@ def _decide(f: dict) -> str:
     return f'<div class="decide" role="group" aria-label="Decision for {_e(f["id"])}">{buttons}</div>'
 
 
+def _mic(f: dict) -> str:
+    """Hidden until the page finds that the browser can recognize speech on this machine."""
+    return (f'<button type="button" class="mic" hidden aria-pressed="false" aria-label="Dictate a note for {_e(f["id"])}" '
+            f'title="Dictate a note"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="1" width="5" height="8.5" '
+            f'rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5V15"/></svg><span>Speak</span></button>')
+
+
 def _note(f: dict, always: bool) -> str:
     hidden = "" if always else " hidden"
     return (f'<div class="note-wrap"{hidden}><textarea class="note" rows="2" maxlength="2000" '
-            f'aria-label="Note for {_e(f["id"])}" placeholder="Note for the agent (optional)"></textarea></div>')
+            f'aria-label="Note for {_e(f["id"])}" placeholder="Note for the agent (optional)"></textarea>'
+            f'<p class="heard" hidden></p></div>')
 
 
 def _card(f: dict) -> str:
@@ -293,7 +301,7 @@ def _card(f: dict) -> str:
             f'<header class="head"><span class="fid">{_e(f["id"])}</span><h3>{_e(f["title"])}</h3>'
             f'<span class="tags">{_tags(f)}</span></header>'
             f'{_quote(f)}{fix}{_options_html(f)}{_facts(f)}'
-            f'<div class="controls">{_decide(f)}</div>{_note(f, True)}</div></article>')
+            f'<div class="controls">{_decide(f)}{_mic(f)}</div>{_note(f, True)}</div></article>')
 
 
 def _row(f: dict) -> str:
@@ -313,7 +321,7 @@ def _row(f: dict) -> str:
             f'</span><span class="line">{line}</span></button>'
             f'<span class="tags">{badge}{_tags(f)}</span>'
             f'<div class="controls">{_decide(f)}<button type="button" class="note-btn" '
-            f'aria-label="Add a note" title="Add a note">Note</button></div></div>'
+            f'aria-label="Add a note" title="Add a note">Note</button>{_mic(f)}</div></div>'
             f'{detail}{_note(f, False)}</article>')
 
 
@@ -580,6 +588,9 @@ background:var(--bg);color:var(--ink);padding:6px 8px;font:inherit;font-size:13p
 .expand[aria-expanded=true] .line{white-space:normal}
 .row .tags{flex:none;max-width:260px;justify-content:flex-end}
 .note-btn{border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:6px;padding:4px 8px;font:inherit;font-size:12px;cursor:pointer}
+.mic{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:6px;
+padding:4px 8px;font:inherit;font-size:12px;cursor:pointer}.mic svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
+.mic[aria-pressed=true]{background:#c62f2f;border-color:#c62f2f;color:#fff}.heard{margin:4px 0 0;color:var(--muted);font-size:13px;font-style:italic}
 .detail{display:flex;gap:16px;padding:8px 4px 4px 116px}.detail-text{flex:1;min-width:0}
 .full{flex:none;padding:0;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#000;cursor:zoom-in;max-width:46%}
 .full img{display:block;max-width:100%;max-height:300px}
@@ -676,7 +687,104 @@ SCRIPT = r"""
   const out = document.querySelector('.payload');
   function flash(text) { status.textContent = text; }
 
+  // Dictation. processLocally keeps the audio on this machine: a browser that would send it to a server gets no button.
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const speech = {langs: [navigator.language || 'en-US'], processLocally: true};
+  const MIC_ERRORS = {
+    'not-allowed': 'The browser blocked the microphone. Allow it for this page, then try again.',
+    'audio-capture': 'No microphone found.',
+    'no-speech': 'No speech heard.',
+  };
+  let mic = null;                         // the note being dictated: {id, rec, ended}
+  let finishing = Promise.resolve();      // settles once the last stopped recognition delivered its words
+
+  async function speechState() {
+    try { return await SR.available(speech); } catch (e) { return 'unavailable'; }
+  }
+
+  function hear(id, text) {
+    const line = items.get(id).querySelector('.heard');
+    line.textContent = text;
+    line.hidden = !text;
+  }
+
+  function micButton(id, on) {
+    const b = items.get(id).querySelector('.mic');
+    b.setAttribute('aria-pressed', String(on));
+    b.querySelector('span').textContent = on ? 'Stop' : 'Speak';
+  }
+
+  // The last words arrive after stop(), so whoever needs the whole note awaits this.
+  function stopMic(discard) {
+    const m = mic;
+    if (!m) return finishing;
+    mic = null;
+    micButton(m.id, false);
+    hear(m.id, '');
+    if (m.rec) {
+      if (discard) m.rec.abort(); else { hear(m.id, 'Finishing\u2026'); m.rec.stop(); }
+      finishing = Promise.race([m.ended, new Promise(ok => setTimeout(ok, 4000))]);
+    }
+    return finishing;
+  }
+
+  async function dictate(id) {
+    const before = stopMic();
+    const m = mic = {id, rec: null, ended: null};
+    micButton(id, true);
+    items.get(id).dataset.noteOpen = '1';
+    render(id);
+    flash('');
+    hear(id, 'Starting the microphone\u2026');
+    await before;
+    if (mic === m) hear(id, 'Starting the microphone\u2026');   // the previous dictation clears its line
+    const ready = mic === m && await speechState();
+    if (mic !== m) return;                // stopped, or another note took over
+    if (ready !== 'available') {
+      hear(id, 'Getting the speech model (first use only)\u2026');
+      let ok = false;
+      try { ok = await SR.install(speech); } catch (e) { /* refused or offline */ }
+      if (mic !== m) return;
+      if (!ok) { stopMic(); flash('The speech model was not installed, so dictation is off.'); return; }
+    }
+    const rec = m.rec = new SR();
+    rec.lang = speech.langs[0];
+    rec.processLocally = true;
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.unspokenPunctuation = true;
+    const waiting = () => mic === m ? 'Listening\u2026' : 'Finishing\u2026';
+    rec.onstart = () => hear(id, waiting());
+    rec.onresult = ev => {
+      let partial = '';
+      for (let i = ev.resultIndex; i < ev.results.length; i++) {
+        const words = ev.results[i][0].transcript.trim();
+        if (!ev.results[i].isFinal) { partial += ' ' + words; continue; }
+        const n = state[id].n;
+        state[id].n = n && words && !/\s$/.test(n) ? n + ' ' + words : n + words;
+      }
+      render(id); save();
+      hear(id, partial.trim() || waiting());
+    };
+    rec.onerror = ev => {
+      if (ev.error !== 'aborted') flash(MIC_ERRORS[ev.error] || 'Dictation stopped: ' + ev.error);
+    };
+    m.ended = new Promise(ok => {
+      rec.onend = () => {
+        if (mic === m) { mic = null; micButton(id, false); }
+        if (!mic || mic.id !== id) hear(id, '');
+        ok();
+      };
+    });
+    try { rec.start(); } catch (e) { rec.onend(); flash('Dictation did not start: ' + e.message); }
+  }
+
+  if (SR && SR.available) speechState().then(s => {
+    if (s !== 'unavailable') document.querySelectorAll('.mic').forEach(b => { b.hidden = false; });
+  });
+
   async function copy() {
+    await stopMic();
     const text = payload();
     out.hidden = false;
     out.value = text;
@@ -742,11 +850,14 @@ SCRIPT = r"""
       el.dataset.noteOpen = '1';
       render(id);
       el.querySelector('.note').focus();
+    } else if (t.classList.contains('mic') && id) {
+      if (mic && mic.id === id) stopMic(); else dictate(id);
     } else if (t.dataset.all) {
       for (const f of data.findings) if (f.def === 'queue') state[f.id].d = 'queue';
       data.findings.forEach(f => render(f.id)); counts(); save();
     } else if ('reset' in t.dataset) {
       if (!confirm('Reset every decision, option and note to the proposed defaults?')) return;
+      stopMic(true);
       for (const f of data.findings) state[f.id] = fresh(f);
       items.forEach(el2 => { delete el2.dataset.noteOpen; });
       data.findings.forEach(f => render(f.id)); counts(); save();
