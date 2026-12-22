@@ -9,3 +9,5 @@ DEFAULTS_FILE = Path(__file__).with_name("defaults.yml")
 SKILL_DIR = Path(__file__).with_name("skill")
 #: The browser recorder shipped with the package (a copy of ``web``).
 WEB_DIR = Path(__file__).with_name("web")
+#: The Steam Deck recorder shipped with the package (a copy of ``deck``).
+DECK_DIR = Path(__file__).with_name("deck_files")

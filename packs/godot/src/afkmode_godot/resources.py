@@ -31,6 +31,21 @@ class Hit:
     message: str
 
 
+def mask(content: str) -> tuple[str, dict[int, str]]:
+    """``content`` with comments blanked and each string replaced by ``\\x00`` plus blanks (same length, same
+    lines), and the masked string tokens by offset."""
+    tokens: dict[int, str] = {}
+
+    def replace(match: re.Match) -> str:
+        value = match[0]
+        if value.startswith("#"):
+            return " " * len(value)
+        tokens[match.start()] = value
+        return "\x00" + re.sub(r"[^\n]", " ", value[1:])
+
+    return TOKENS.sub(replace, content), tokens
+
+
 def literal(token: str) -> str | None:
     """The value of a simple string literal; None for raw strings, triple quotes or exotic escapes."""
     if len(token) >= 6 and token.startswith(("'''", '"""')):
@@ -72,16 +87,7 @@ def review(source: dict[str, str], paths: set[str], calls: tuple[str, ...] = ("p
 
     for path, content in sorted(source.items()):
         if path.endswith(".gd"):
-            tokens: dict[int, str] = {}
-
-            def replace(match: re.Match) -> str:
-                value = match[0]
-                if value.startswith("#"):
-                    return " " * len(value)
-                tokens[match.start()] = value
-                return "\x00" + re.sub(r"[^\n]", " ", value[1:])
-
-            code = TOKENS.sub(replace, content)
+            code, tokens = mask(content)
             for match in literal_call.finditer(code):
                 offset = code.index("\x00", match.start(), match.end())
                 key = literal(tokens[offset])

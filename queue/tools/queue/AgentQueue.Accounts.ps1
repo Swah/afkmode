@@ -709,8 +709,8 @@ function Resolve-QueueModelAlias {
         }
         'claude' {
             switch ($Name.ToLowerInvariant()) {
-                'opus' { return 'claude-opus-5-5' }
-                'sonnet' { return 'claude-sonnet-5-5' }
+                'opus' { return 'claude-opus-5-6' }
+                'sonnet' { return 'claude-sonnet-5-6' }
                 'haiku' { return 'claude-haiku-5-5' }
                 'fable' { return 'claude-fable-5-2' }
             }

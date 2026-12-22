@@ -25,6 +25,8 @@ class GodotSettings:
     parser_timeout_seconds: float
     parser_jobs: int
     root: Path
+    index_path: str
+    portable_path: str | None
 
     def selected(self, path: str) -> bool:
         if any(fnmatchcase(path, p) for p in self.exclude):
@@ -63,6 +65,12 @@ def parse(section: dict | None, root) -> GodotSettings:
     marker = merged.get("import_marker")
     if not isinstance(marker, str) or not marker:
         raise ConfigError("godot.import_marker must be a non-empty path")
+    index_path = merged.get("index_path")
+    if not isinstance(index_path, str) or not index_path:
+        raise ConfigError("godot.index_path must be a non-empty path")
+    portable_path = merged.get("portable_path")
+    if portable_path is not None and (not isinstance(portable_path, str) or not portable_path):
+        raise ConfigError("godot.portable_path must be a path or null")
     version = merged.get("engine_version")
     return GodotSettings(
         engine=_engine(merged.get("engine"), root), engine_version=None if version in (None, "") else str(version),
@@ -70,4 +78,5 @@ def parse(section: dict | None, root) -> GodotSettings:
         source_extensions=_list(merged, "source_extensions"), script_dirs=_list(merged, "script_dirs"),
         resource_calls=_list(merged, "resource_calls"),
         parser_timeout_seconds=float(merged.get("parser_timeout_seconds", 60)),
-        parser_jobs=max(1, int(merged.get("parser_jobs", 1))), root=root)
+        parser_jobs=max(1, int(merged.get("parser_jobs", 1))), root=root, index_path=index_path,
+        portable_path=portable_path)

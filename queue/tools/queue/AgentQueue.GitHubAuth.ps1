@@ -200,6 +200,26 @@ function Assert-QueueRepositoryAccess {
     if (-not $push) { throw "GitHub account '$user' has no write access to $Repository; the queue needs it for labels, comments and publication." }
 }
 
+function Set-QueueCommitEmail {
+    <# On a public repository, commits of this process and its children use the queue account's GitHub
+       noreply address when git is configured with any other email: a push would publish that one for good.
+       Private repositories, and a noreply address already configured, are left alone. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Repository)
+    $private = @('AUTHOR', 'COMMITTER' | Where-Object {
+            (Invoke-QueueAuthProcess -File git -Arguments @('var', "GIT_${_}_IDENT") -WorkingDirectory $RepoRoot).Output -notmatch '<[^>]*(@users\.noreply\.github\.com|\.invalid)>' })
+    if (-not $private.Count) { return }
+    $repo = Invoke-QueueAuthProcess -File gh -Arguments @('api', '--hostname', 'github.com', "repos/$Repository", '--jq', '.private')
+    if ($repo.ExitCode -eq 0 -and $repo.Output -eq 'true') { return }
+    $account = Invoke-QueueAuthProcess -File gh -Arguments @('api', '--hostname', 'github.com', 'user', '--jq', '.id,.login')
+    $id, $login = $account.Output -split '\r?\n'
+    if ($account.ExitCode -ne 0 -or $id -notmatch '^\d+$' -or -not $login) {
+        Write-Warning "git's email is not a GitHub noreply address and the queue could not look one up; commits may publish it."; return
+    }
+    $address = "$id+$login@users.noreply.github.com"
+    foreach ($role in $private) { Set-QueueGitHubVariable "GIT_${role}_EMAIL" $address }
+    Write-Host "Commits use ${address}: $Repository is public and git is configured with another email."
+}
+
 function Get-QueueRemoteKind {
     param([AllowEmptyString()][string]$Url)
     if ($Url -match '^https?://') { return 'https' }
@@ -297,6 +317,7 @@ function Connect-QueueGitHub {
         finally { Pop-Location }
         if ($user) {
             Assert-QueueRepositoryAccess -Repository $Repository -Write:$Write
+            if ($Write) { Set-QueueCommitEmail -RepoRoot $RepoRoot -Repository $Repository }
             if ($Git) { Assert-QueueGitAuth -RepoRoot $RepoRoot -Push:($Write -and -not $NoPush) }
         }
     }

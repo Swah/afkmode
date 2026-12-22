@@ -50,6 +50,7 @@ MAX_PARTS = 100_000
 MAX_TRACK_BYTES = 512 * 1024 * 1024               # pointer, event and input lines together
 DEFAULT_MAX_GB = 8.0
 BLOCK = 1024 * 1024
+DECK = "afkmode-deck"                             # the recorder of deck.py; its bundles are a Godot game's
 
 
 class BundleError(ValueError):
@@ -284,9 +285,17 @@ def _import_input(src: _Source, manifest: dict, session: Path, t0: float) -> dic
             out.write(input_track.csv_line((wall - t0, device, control, state)))
             devices.add(device)
             rows += 1
-    return {"file": input_track.FILE, "columns": input_track.HEADER, "source": "web recorder",
+    return {"file": input_track.FILE, "columns": input_track.HEADER, "source": _recorder(manifest),
             "key_policy": policy, "devices": sorted(devices), "rows": rows, "unreadable_lines": bad,
             "t": input_track.AFTER_FFMPEG_START}
+
+
+def _is_deck(m: dict) -> bool:
+    return isinstance(m.get("recorder"), dict) and m["recorder"].get("name") == DECK
+
+
+def _recorder(m: dict) -> str:
+    return "Steam Deck recorder" if _is_deck(m) else "web recorder"
 
 
 # --- media ------------------------------------------------------------------------------------------------
@@ -345,12 +354,12 @@ def _identity(name: str | None, path: Path | None, m: dict, commit: str | None, 
     """Project identity from the build the tester played, never from the importer's current checkout."""
     b = m.get("build") if isinstance(m.get("build"), dict) else {}
     commit = commit or (b.get("commit") if isinstance(b.get("commit"), str) else None)
-    info: dict = {"name": name, "path": str(path) if path else None, "engine": "web",
+    info: dict = {"name": name, "path": str(path) if path else None, "engine": "godot" if _is_deck(m) else "web",
                   "branch": branch or (b.get("branch") if isinstance(b.get("branch"), str) else None),
-                  "commit": commit, "dirty": None,
+                  "commit": commit, "dirty": b["dirty"] if isinstance(b.get("dirty"), bool) else None,
                   "build": {"version": build or (str(b["version"]) if b.get("version") is not None else None),
-                            "source": "--build at import" if build else "web build metadata in the bundle"},
-                  "identity_captured": ("from the web build the tester played (bundle metadata and the importer's "
+                            "source": "--build at import" if build else "build metadata in the bundle"},
+                  "identity_captured": ("from the build the tester played (bundle metadata and the importer's "
                                         "--commit/--branch/--build), not from the current checkout")}
     if commit and path and path.exists():
         full = _git(path, "rev-parse", "--verify", "--quiet", f"{commit}^{{commit}}")
@@ -448,9 +457,9 @@ def import_bundle(bundle: Path, cfg: dict, project: str | None = None, commit: s
         tl0 = media.timeline(session / first["file"])
         v0 = tl0["video"][0] if tl0["video"] else {}
         mm = m.get("media") or {}
-        mouse_meta = {"file": mouse.FILE, "source": "web recorder: browser pointer events",
-                      "origin": [0, 0],
-                      "origin_source": "web recorder: pointer positions mapped by the browser onto the recorded "
+        mouse_meta = {"file": mouse.FILE, "source": f"{_recorder(m)}: pointer events", "origin": [0, 0],
+                      "origin_source": "pointer positions in the game window, scaled to the video" if _is_deck(m) else
+                                       "web recorder: pointer positions mapped by the browser onto the recorded "
                                        "canvas frame (video pixels), so resizing or scaling the canvas is accounted for",
                       "t": "seconds since recording.started_at_unix (the tester's clock)"}
         pointer_rows, pointer_bad = _read_lines(src, m, "pointer")
@@ -476,7 +485,7 @@ def import_bundle(bundle: Path, cfg: dict, project: str | None = None, commit: s
                        "unlisted_files_ignored": unlisted[:50]},
             "recording": {"file": "recording.mkv", "started_at": m.get("started_at"), "stopped_at": m.get("ended_at"),
                           "started_at_unix": round(t0, 3), "ended_at_unix": round(ended, 3),
-                          "settings": {"mic_track": 0, "backend": "browser", "mime_type": mm.get("mime_type"),
+                          "settings": {"mic_track": 0, "backend": "steam-deck" if _is_deck(m) else "browser", "mime_type": mm.get("mime_type"),
                                        "fps": mm.get("fps"), "video_bits_per_second": mm.get("video_bits_per_second"),
                                        "audio_bits_per_second": mm.get("audio_bits_per_second"),
                                        "pointer_composited": bool(mm.get("pointer_composited")),
@@ -500,7 +509,7 @@ def import_bundle(bundle: Path, cfg: dict, project: str | None = None, commit: s
         if game_events or (m.get("tracks") or {}).get("events"):
             (session / extensions.EVENTS_FILE).write_text(
                 "".join(json.dumps(e, ensure_ascii=False, default=str) + "\n" for e in aligned), encoding="utf-8")
-            meta["events"] = {"file": extensions.EVENTS_FILE, "count": len(aligned), "sources": ["web recorder"],
+            meta["events"] = {"file": extensions.EVENTS_FILE, "count": len(aligned), "sources": [_recorder(m)],
                               "unreadable_lines": events_bad, "without_timestamp": untimed,
                               "window_unix": [round(t0, 3), round(ended, 3)],
                               "offset_s": "seconds since the recording started, paused time excluded",
