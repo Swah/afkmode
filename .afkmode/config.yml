@@ -2,6 +2,14 @@
 # The project's part only. Accounts, GitHubUser and the engine pin are in your profile, Engine.Checkout in
 # machine.yml (examples/queue-project/.afkmode/config.yml shows where each goes).
 
+# Claude Code session hooks. Permission recovery declines the first two permission prompts in a row and tells
+# the agent to try a simpler command; the next one reaches the owner. It never approves anything.
+hooks:
+  # Queue workers and unattended runs do not run the hooks.
+  opt_out_env: [AGENT_QUEUE_RUN, AGENT_QUEUE_AGENT, AGENT_QUEUE_UNATTENDED]
+  permission_recovery:
+    enabled: true
+
 queue:
   Project:
     Name: afkmode

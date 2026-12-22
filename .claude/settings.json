@@ -1,0 +1,58 @@
+{
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "afkmode",
+            "args": [
+              "hook",
+              "PermissionRequest",
+              "--client",
+              "claude"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "afkmode",
+            "args": [
+              "hook",
+              "PermissionDenied",
+              "--client",
+              "claude"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell|Read|Glob|Grep",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "afkmode",
+            "args": [
+              "hook",
+              "PostToolUse",
+              "--client",
+              "claude"
+            ],
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
