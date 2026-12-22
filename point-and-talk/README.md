@@ -86,6 +86,27 @@ afkmode talk import-bundle playtest.zip --project my-game --commit 0123abcd
 
 `import-bundle` checks the bundle, makes an ordinary session from it and transcribes it locally; frames, `mouse`, events, review and triage work as usual. [web/README.md](web/README.md) has the integration API, the consent text to show testers, the upload hook, the bundle format, supported browsers and measured limits.
 
+## 🕹️ Playtests on a Steam Deck
+
+Play your Godot 4 game on a Steam Deck and talk: the picture, your voice, the buttons you pressed and what the game was doing become a session on your PC. Nothing is uploaded to Steam; the build and the recordings travel over your home network.
+
+Press **both sticks in together** to start recording and again to stop. While it records, **touch the screen to point**: a tap leaves a red ring and a stroke a red line for two seconds, in the video too, and the position is kept with the session. Touches (and the trackpad mouse) do not reach the game during a recording; the sticks and buttons do.
+
+Once: install **SteamOS Devkit Client** from Steam on the PC, turn on Developer Mode on the Deck (Settings > System), choose Settings > Developer > Pair new host there, and click Register in the client. Run any Windows game on the Deck once, so Proton is installed. Then add the recorder to your game:
+
+```
+afkmode talk deck recorder --copy-to path/to/your-game/scripts     # point_and_talk.gd: add it as an autoload
+```
+
+For every build, and after playing:
+
+```
+afkmode talk deck send build/windows --id MyGame --exe my-game.exe --build 0123abcd
+afkmode talk deck fetch --id MyGame --project my-game
+```
+
+The game appears on the Deck under Library > Non-Steam as "Devkit Game: MyGame". [Details](#steam-deck).
+
 ## 🔌 Optional extras
 
 - 📋 **Project review rules:** point `talk.review.adapter` at a markdown file with your project's conventions.
@@ -273,9 +294,18 @@ Review the inventory. Create an empty issue titled `Point and Talk evidence migr
 
 Use a new dry run to verify the result. Open representative issues and comments as an authorized viewer to verify inline media. Resolve directory links and other manual references, including tracked reports, draft packets, wikis, discussions, cross-repository links and commit-pinned URLs. Approve cleanup separately only after the inventory is clear and access is verified. Branch deletion can leave historical objects in GitHub storage. The migration command leaves the branch and history intact.
 
-Other commands mirror what the review needs: `status`, `pause`, `process`, `import` (a video from any screen recorder), `import-bundle` (a [web recorder](web/README.md) bundle), `web-recorder`, `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `input`, `glitches`, `clip`, `thumb`, `triage-page`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
+Other commands mirror what the review needs: `status`, `pause`, `process`, `import` (a video from any screen recorder), `import-bundle` (a [web recorder](web/README.md) bundle), `web-recorder`, `deck` ([Steam Deck](#steam-deck)), `show`, `latest`, `frames`, `range`, `sheet`, `mouse`, `input`, `glitches`, `clip`, `thumb`, `triage-page`, `file-issue`, `migrate-evidence`, `devices`, `fetch-model`, `hotkeys [--stop|--status|--list]`, `doctor`, `setup`, `skill-path`. Run `afkmode talk COMMAND -h`. `afkmode-talk` is the same command as a standalone script.
 
 A session is a folder in `talk.sessions_dir` with `recording.mkv`, `transcript.md` and `transcript.json`, `session.json` (project, branch, commit, build, settings, plugin metadata) and any captured `mouse.csv`, `input.csv`, `annotations.jsonl`, `events.jsonl` and `artifacts/`, and after a triage `findings.json`, `triage.html` and `triage/`. Lookups use seconds on the recording file's timeline, which leaves out paused time.
+
+### Steam Deck
+
+- **In the game:** `deck/point_and_talk.gd` is an autoload that does nothing unless the game was launched with `-- --talk`, which `send` takes care of. Optional hooks: `play_state`, a callable that returns a dictionary of plain values (area, position, health...), logged as a `state` event every two seconds with the frame rate; `note("event_name", {...})` for your own events; `translate`, a callable for the few words it shows. Run `deck recorder --copy-to` again after updating afkmode: the copy in your game does not update itself.
+- **On the Deck:** `send` installs `deck/deck_recorder.py` as the user service `afkmode-talk-recorder`. It captures the whole screen and the default microphone, only while the game asks, and stops when the game goes away. It uses the GStreamer, FFmpeg and hardware encoder that SteamOS ships: about a third of one processor core, and up to 2.7 GB an hour. To remove it, on the Deck: `systemctl --user disable --now afkmode-talk-recorder`.
+- **`send FOLDER`** makes the Deck's copy of the build identical to the folder, checks it, and adds the game to the library with Proton. Saves are kept. `--game-args="..."` passes more arguments to the game.
+- **`fetch`** imports every recording that is not a session yet and transcribes it on the PC. The originals stay on the Deck. `--steam` takes the newest recording made by Steam itself instead (no presses, pointer or events).
+- **`shell`** runs a bash script from standard input on the Deck, for your own tools (reading a log, for example).
+- `--host` takes the Deck's IP address when `steamdeck.local` is not found. For now this covers Windows builds of Godot 4 games, sent from Windows.
 
 ### Configuration
 

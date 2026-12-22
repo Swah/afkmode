@@ -472,6 +472,42 @@ def cmd_web_recorder(cfg, a):
     _print(info)
 
 
+def cmd_deck_recorder(cfg, a):
+    from . import deck
+    script = deck.deck_dir() / "point_and_talk.gd"
+    if not a.copy_to:
+        print(script)
+        return
+    dest = Path(a.copy_to)
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(script, dest / script.name)
+    print(f"Copied to {dest / script.name}")
+
+
+def cmd_deck_send(cfg, a):
+    from . import deck
+    deck.send(deck.Deck(a.host), Path(a.folder), a.id, a.exe, build=a.build, game_args=a.game_args)
+
+
+def cmd_deck_fetch(cfg, a):
+    from . import deck
+    there = deck.Deck(a.host)
+    if a.steam:
+        a.video, a.move, a.track, a.no_process = str(deck.fetch_steam_video(there, a.id, cfg)), True, 0, False
+        return cmd_import(cfg, a)
+    made = deck.fetch(there, a.id, cfg, a.project, note=a.note)
+    if made:
+        print(f"{len(made)} new session(s). Ask your agent to review the latest Point and Talk session.")
+    else:
+        print("No new recording on the Deck. Press both sticks in together in the game to start one, "
+              "and again to stop it.")
+
+
+def cmd_deck_shell(cfg, a):
+    from . import deck
+    print(deck.Deck(a.host).run(sys.stdin.read()))
+
+
 # --- parser -----------------------------------------------------------------------------------------------
 
 def add_commands(sub) -> None:
@@ -681,6 +717,31 @@ def add_commands(sub) -> None:
     sp = sub.add_parser("web-recorder", help="where the browser recorder for web playtests is, its version and hashes")
     sp.add_argument("--copy-to", help="copy point-and-talk-recorder.js into this folder (your game's web files)")
     sp.set_defaults(fn=cmd_web_recorder)
+
+    deck = sub.add_parser("deck", help="Point and Talk in a Godot game on a Steam Deck: send the build, fetch recordings"
+                          ).add_subparsers(dest="deck_cmd", required=True, metavar="COMMAND")
+    sp = deck.add_parser("recorder", help="where the game's part of the recorder is (point_and_talk.gd)")
+    sp.add_argument("--copy-to", help="copy it into this folder of your game")
+    sp.set_defaults(fn=cmd_deck_recorder)
+    to_deck = deck.add_parser("send", help="copy a Windows build to the paired Deck, ready to record")
+    to_deck.add_argument("folder", help="folder holding the exported build; the Deck's copy is made identical to it")
+    to_deck.add_argument("--exe", required=True, help="the program in that folder, such as my-game.exe")
+    to_deck.add_argument("--build", default="", help="commit the build was made from, kept with its recordings "
+                                                     "(add +changes when the tree had uncommitted changes)")
+    to_deck.add_argument("--game-args", default="", help="more arguments for the game, after its `--`, as one string")
+    to_deck.set_defaults(fn=cmd_deck_send)
+    back = deck.add_parser("fetch", help="import and transcribe the recordings that are not sessions yet")
+    back.add_argument("--project", help="project the recordings belong to (default: talk.default_project)")
+    back.add_argument("--note", default="Steam Deck")
+    back.add_argument("--steam", action="store_true", help="take the newest recording made by Steam itself instead "
+                                                           "(no presses, pointer or game events)")
+    back.set_defaults(fn=cmd_deck_fetch)
+    shell = deck.add_parser("shell", help="run the bash script given on standard input on the Deck")
+    shell.set_defaults(fn=cmd_deck_shell)
+    for sp in (to_deck, back):
+        sp.add_argument("--id", required=True, help="the game's name on the Deck: Library > Non-Steam > Devkit Game: ID")
+    for sp in (to_deck, back, shell):
+        sp.add_argument("--host", default="steamdeck.local", help="name or IP address of the Deck")
 
     sub.add_parser("skill-path", help="print the folder of the review skill, to link into an agent's skills folder"
                    ).set_defaults(fn=cmd_skill_path)
