@@ -75,7 +75,7 @@
     # immediately with HTTP 400 model_not_found. `-Model` also accepts short aliases: codex luna|terra|sol|astra,
     # claude opus|sonnet|fable (resolved in AgentQueue.Accounts.ps1).
     Models = @{
-        claude = @{ low = @{ Model = 'claude-sonnet-5-5'; Effort = 'medium' }; high = @{ Model = 'claude-opus-5-5'; Effort = 'high' }; complex = @{ Model = 'claude-opus-5-5'; Effort = 'high' } }
+        claude = @{ low = @{ Model = 'claude-sonnet-5-6'; Effort = 'medium' }; high = @{ Model = 'claude-opus-5-6'; Effort = 'high' }; complex = @{ Model = 'claude-opus-5-6'; Effort = 'high' } }
         codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.2-sol'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' } }
         qwen   = @{ low = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' }; high = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' } }
         # Gemini slugs only (`agy models`); the slug carries the thinking level.
@@ -132,7 +132,7 @@
     FixFreshAboveTokens = 150000
     # Short read-only Claude runs that decide when coded recovery is not enough, and check in on
     # running tasks. Caps stop judgment loops; past them the coded outcome (a label) applies.
-    Judgment = @{ Enabled = $true; Provider = 'claude'; Model = 'claude-sonnet-5-5'; Effort = 'medium'
+    Judgment = @{ Enabled = $true; Provider = 'claude'; Model = 'claude-sonnet-5-6'; Effort = 'medium'
         MaxPerIssue = 4; MaxPerIncident = 2; MaxCheckinsPerIssue = 8; MaxMinutes = 20 }
     # Time budget per implementer run in parallel slots (README.md, "Time budget"),
     # in ACTIVE minutes: only time in the slot's 'agent' phase counts, never gates, reviews,

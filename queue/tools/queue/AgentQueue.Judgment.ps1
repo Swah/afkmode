@@ -201,7 +201,7 @@ function Test-QueueDecision {
 
 function Get-QueueJudgmentSettings {
     param([Parameter(Mandatory)]$Config)
-    $defaults = @{ Enabled = $true; Provider = 'claude'; Model = 'claude-sonnet-5-5'; Effort = 'medium'; MaxPerIssue = 4; MaxPerIncident = 2; MaxMinutes = 20; MaxCheckinsPerIssue = 8 }
+    $defaults = @{ Enabled = $true; Provider = 'claude'; Model = 'claude-sonnet-5-6'; Effort = 'medium'; MaxPerIssue = 4; MaxPerIncident = 2; MaxMinutes = 20; MaxCheckinsPerIssue = 8 }
     $set = Get-QueueConfigValue -Config $Config -Name 'Judgment' -Default @{}
     foreach ($k in @($set.Keys)) { $defaults[$k] = $set[$k] }
     return $defaults
