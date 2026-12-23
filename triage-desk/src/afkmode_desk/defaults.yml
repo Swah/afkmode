@@ -1,0 +1,4 @@
+desk:
+  # The desk (triage UX) `afkmode desk serve` uses when --ui is not given: a shipped desk's name (afkmode desk list)
+  # or a folder of the project's own holding an index.html (relative to the project root).
+  ui: classic

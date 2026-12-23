@@ -27,7 +27,8 @@ IMAGE_DIR = "triage"
 SECTIONS = ("discuss", "queue", "no_action")
 SIZES = ("low", "high", "complex")
 DECISIONS = ("queue", "discuss", "drop")
-DEFAULT_DECISION = {"discuss": "discuss", "queue": "queue", "no_action": "drop"}
+DECISION_KEYS = {"queue": "Q", "discuss": "D", "drop": "X"}
+DEFAULT_DECISION = {"discuss": "queue", "queue": "queue", "no_action": "drop"}
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 FINDING_KEYS = {"id", "section", "title", "kind", "size", "priority", "timestamp", "quote", "issue_image", "full_image",
                 "fix_preview_image", "proposed_fix", "cause", "options", "existing_issue", "depends_on"}
@@ -118,6 +119,8 @@ def _options(value, where: str, problems: list[str], warnings: list[str]) -> lis
                     "recommended": opt.get("recommended") is True})
     if sum(o["recommended"] for o in out) > 1:
         problems.append(f"{where}: at most one option can be recommended")
+    elif out and not any(o["recommended"] for o in out):
+        warnings.append(f"{where}: no option is recommended; the board will leave it unpicked")
     return out
 
 
@@ -258,7 +261,8 @@ def _options_html(f: dict) -> str:
         cards.append(f'<button type="button" class="option" data-option="{_e(o["id"])}" aria-pressed="false">'
                      f'<span class="ohead"><span class="oid">{_e(o["id"])}</span>'
                      f'<span class="olabel">{_e(o["label"])}</span>{rec}</span>{desc}</button>')
-    return f'<div class="options" role="group" aria-label="Options">{"".join(cards)}</div>'
+    return (f'<div class="options" role="group" aria-label="Options">{"".join(cards)}</div>'
+            '<p class="option-status" role="status" hidden>No option picked</p>')
 
 
 def _facts(f: dict) -> str:
@@ -273,7 +277,8 @@ def _facts(f: dict) -> str:
 
 
 def _decide(f: dict) -> str:
-    buttons = "".join(f'<button type="button" class="seg {d}" data-decide="{d}" aria-pressed="false">'
+    buttons = "".join(f'<button type="button" class="seg {d}" data-decide="{d}" aria-pressed="false" '
+                      f'title="{d.capitalize()} ({DECISION_KEYS[d]})">'
                       f'{d.capitalize()}</button>' for d in DECISIONS)
     return f'<div class="decide" role="group" aria-label="Decision for {_e(f["id"])}">{buttons}</div>'
 
@@ -335,9 +340,9 @@ def render(doc: dict) -> str:
     by = {s: [f for f in findings if f["section"] == s] for s in SECTIONS}
     data = {
         "session": doc["session_id"],
-        "key": hashlib.sha256(json.dumps(findings, sort_keys=True).encode()).hexdigest()[:16],
         "findings": [{
-            "id": f["id"], "title": f["title"], "def": DEFAULT_DECISION[f["section"]],
+            "id": f["id"], "key": hashlib.sha256(json.dumps(f, sort_keys=True).encode()).hexdigest()[:16],
+            "title": f["title"], "def": DEFAULT_DECISION[f["section"]],
             "options": [o["id"] for o in f["options"]],
             "rec": next((o["id"] for o in f["options"] if o["recommended"]), None),
             "before": _before(f)["src"] if _before(f) and _before(f)["exists"] else None,
@@ -361,8 +366,9 @@ def render(doc: dict) -> str:
                 f'{body}</section>')
 
     parts = [
-        section("discuss", "Needs discussion", "Design decisions and uncertain fixes. Discuss stays in chat; pick "
-                "an option or set Queue to file it as is.", "".join(_card(f) for f in by["discuss"])),
+        section("discuss", "Needs discussion", "Design decisions and uncertain fixes. They are queued with the "
+                "selected option unless you change it. Choose Discuss to talk about one first.",
+                "".join(_card(f) for f in by["discuss"])),
         section("queue", "Ready to queue", "Filed as proposed unless you change them. Click a row for details.",
                 '<div class="rows">' + "".join(_row(f) for f in by["queue"]) + "</div>",
                 '<button type="button" class="link" data-all="queue">Reset all to Queue</button>'),
@@ -498,10 +504,11 @@ TEMPLATE = """<!doctype html>
 <style>{{STYLE}}</style>
 </head>
 <body>
-<header class="top"><h1>Triage Board</h1><p class="sub">{{SUB}}</p></header>
+<header class="top"><h1>Triage Board</h1><p class="sub">{{SUB}}</p>
+<p class="keys"><kbd>J</kbd> <kbd>K</kbd> next, previous &middot; <kbd>Q</kbd> Queue &middot; <kbd>D</kbd> Discuss &middot; <kbd>X</kbd> Drop &middot; <kbd>1</kbd>&ndash;<kbd>9</kbd> option &middot; <kbd>N</kbd> note, <kbd>Esc</kbd> to leave it<span class="mic-key" hidden> &middot; <kbd>S</kbd> speak</span> &middot; <kbd>E</kbd> details &middot; <kbd>I</kbd> image</p></header>
 <main>{{SECTIONS}}</main>
 <footer class="bar">
-  <div class="counts" aria-live="polite"><b data-count="queue">0</b> Queue &middot; <b data-count="discuss">0</b> Discuss &middot; <b data-count="drop">0</b> Drop</div>
+  <div class="counts" aria-live="polite"><b data-count="queue">0</b> Queue &middot; <b data-count="discuss">0</b> Discuss &middot; <b data-count="drop">0</b> Drop<span class="changed-count" hidden></span></div>
   <span class="status" role="status"></span>
   <button type="button" class="link" data-reset>Reset</button>
   <button type="button" class="submit" data-copy>Copy triage decisions</button>
@@ -538,6 +545,9 @@ body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-ap
 .top{padding:18px 24px 6px;max-width:1180px;margin:0 auto}
 h1{margin:0;font-size:20px}.sub{margin:2px 0 0;color:var(--muted)}
 main{max-width:1180px;margin:0 auto;padding:0 24px}
+.keys{margin:6px 0 0;color:var(--muted);font-size:12px}
+kbd{font:600 11px ui-monospace,Consolas,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--panel)}
+.item{scroll-margin:16px 0 100px}.item:focus{outline:none}.item.current{outline:2px solid var(--accent);outline-offset:2px}
 .sec{margin:18px 0}.sec-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px}
 h2{margin:0;font-size:16px}.count{display:inline-block;min-width:22px;padding:0 6px;border-radius:10px;background:var(--line);
 font-size:12px;text-align:center;color:var(--ink)}.hint{margin:0;color:var(--muted);font-size:13px}
@@ -557,6 +567,8 @@ color:var(--muted);font-size:12px;cursor:default}
 .head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.head h3{margin:0;font-size:16px}
 .fid{font:600 11px ui-monospace,Consolas,monospace;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px}
 .tags{display:flex;gap:4px;flex-wrap:wrap;align-items:center}.head .tags{margin-left:auto}
+.changed-count,.item.changed .fid::after{color:var(--d);font-weight:600}.changed-count{font-size:13px}
+.item.changed .fid::after{content:" changed"}
 .tag{font-size:11px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:0 5px}
 .badge{font-size:11px;color:var(--accent);background:transparent;border:1px solid var(--accent);border-radius:4px;padding:0 5px;cursor:zoom-in}
 .quote{margin:8px 0;padding:2px 0 2px 10px;border-left:3px solid var(--line);color:var(--muted);font-style:italic}
@@ -567,6 +579,7 @@ color:var(--muted);font-size:12px;cursor:default}
 .option{text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit}
 .option:hover{border-color:var(--accent)}
 .option[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--panel)}
+.option-status{margin:0 0 8px;color:var(--muted);font-size:12px}
 .ohead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.oid{font:600 12px ui-monospace,Consolas,monospace;color:var(--accent)}
 .olabel{font-weight:600}.odesc{display:block;margin-top:2px;color:var(--muted);font-size:13px}
 .rec{font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--q);border:1px solid var(--q);border-radius:3px;padding:0 4px}
@@ -629,18 +642,22 @@ SCRIPT = r"""
   const DROP_HINT = "Why drop this? (optional \u2014 archived so future reviews don't repeat it)";
   const data = JSON.parse(document.getElementById('triage-data').textContent);
   const byId = new Map(data.findings.map(f => [f.id, f]));
-  const storeKey = 'afkmode-triage:' + data.session + ':' + data.key;
+  const storeKey = 'afkmode-triage:' + data.session;
   const state = {};
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(storeKey) || '{}') || {}; } catch (e) { saved = {}; }
-  const fresh = f => ({d: f.def, o: f.rec || null, n: ''});
+  // k: the finding's content (its key) that the choices were made on. A finding reworked since then starts over from
+  // its defaults, keeps the note, and stays marked as changed until the owner decides on it again.
+  const fresh = f => ({d: f.def, o: f.rec || null, n: '', k: f.key});
   for (const f of data.findings) {
     const s = saved[f.id] || {};
     const base = fresh(f);
+    const same = s.k === f.key;
     state[f.id] = {
-      d: DECISIONS.includes(s.d) ? s.d : base.d,
-      o: f.options.includes(s.o) ? s.o : base.o,
+      d: same && DECISIONS.includes(s.d) ? s.d : base.d,
+      o: same && f.options.includes(s.o) ? s.o : base.o,
       n: typeof s.n === 'string' ? s.n : base.n,
+      k: typeof s.k === 'string' ? s.k : base.k,
     };
   }
   const items = new Map([...document.querySelectorAll('.item')].map(el => [el.dataset.id, el]));
@@ -650,8 +667,10 @@ SCRIPT = r"""
     const el = items.get(id), s = state[id];
     if (!el) return;
     el.dataset.decision = s.d;
+    el.classList.toggle('changed', s.k !== byId.get(id).key);
     el.querySelectorAll('[data-decide]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.decide === s.d)));
     el.querySelectorAll('[data-option]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.option === s.o)));
+    el.querySelectorAll('.option-status').forEach(status => { status.hidden = Boolean(s.o); });
     const note = el.querySelector('.note');
     if (note && note.value !== s.n) note.value = s.n;
     // Only a queue or discuss item (its default is not drop) asks why it is dropped.
@@ -666,6 +685,10 @@ SCRIPT = r"""
     const c = {queue: 0, discuss: 0, drop: 0};
     for (const id in state) c[state[id].d]++;
     document.querySelectorAll('[data-count]').forEach(b => { b.textContent = c[b.dataset.count]; });
+    const changed = data.findings.filter(f => state[f.id].k !== f.key).length;
+    const line = document.querySelector('.changed-count');
+    line.hidden = !changed;
+    line.textContent = ' (' + changed + ' changed since you decided)';
   }
 
   function payload() {
@@ -780,7 +803,7 @@ SCRIPT = r"""
   }
 
   if (SR && SR.available) speechState().then(s => {
-    if (s !== 'unavailable') document.querySelectorAll('.mic').forEach(b => { b.hidden = false; });
+    if (s !== 'unavailable') document.querySelectorAll('.mic, .mic-key').forEach(b => { b.hidden = false; });
   });
 
   async function copy() {
@@ -836,10 +859,12 @@ SCRIPT = r"""
     const id = el && el.dataset.id;
     if (t.dataset.decide && id) {
       state[id].d = t.dataset.decide;
+      state[id].k = byId.get(id).key;
       render(id); counts(); save();
     } else if (t.dataset.option && id) {
       state[id].o = t.dataset.option;      // an option never changes the Queue / Discuss / Drop decision
-      render(id); save();
+      state[id].k = byId.get(id).key;
+      render(id); counts(); save();
     } else if (t.dataset.lightbox && id) {
       openLightbox(id, t.dataset.lightbox);
     } else if (t.classList.contains('expand') && el) {
@@ -853,8 +878,11 @@ SCRIPT = r"""
     } else if (t.classList.contains('mic') && id) {
       if (mic && mic.id === id) stopMic(); else dictate(id);
     } else if (t.dataset.all) {
-      for (const f of data.findings) if (f.def === 'queue') state[f.id].d = 'queue';
-      data.findings.forEach(f => render(f.id)); counts(); save();
+      document.querySelectorAll('.sec-queue .item[data-id]').forEach(el => {
+        state[el.dataset.id].d = 'queue';
+        render(el.dataset.id);
+      });
+      counts(); save();
     } else if ('reset' in t.dataset) {
       if (!confirm('Reset every decision, option and note to the proposed defaults?')) return;
       stopMic(true);
@@ -872,6 +900,56 @@ SCRIPT = r"""
     const id = ev.target.closest('.item').dataset.id;
     state[id].n = ev.target.value;
     save();
+  });
+
+  // Keyboard. Each key presses the current finding's own button, so it does exactly what a click does.
+  let current = null;
+  const onView = el => !el.closest('details:not([open])');     // not in a collapsed section
+  function select(el, focus) {
+    if (el !== current) {
+      if (current) current.classList.remove('current');
+      current = el;
+      el.classList.add('current');
+    }
+    if (!focus) return;
+    el.tabIndex = -1;
+    el.focus({preventScroll: true});
+    el.scrollIntoView({block: 'nearest'});
+  }
+  function move(step) {
+    const shown = [...items.values()].filter(onView);
+    const at = shown.indexOf(current);
+    const el = at < 0 ? shown[0] : shown[at + step];
+    if (el) select(el, true);
+  }
+  const KEYS = {q: '[data-decide=queue]', d: '[data-decide=discuss]', x: '[data-decide=drop]', s: '.mic:not([hidden])',
+    e: '.expand', i: '[data-lightbox]'};
+  document.addEventListener('focusin', ev => {
+    const el = ev.target.closest('.item');
+    if (el) select(el);
+  });
+  document.addEventListener('keydown', ev => {
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing || lb.open) return;
+    if (ev.target.closest('textarea')) {
+      if (ev.key === 'Escape' && current && current.contains(ev.target)) select(current, true);
+      return;
+    }
+    const key = ev.key.toLowerCase();
+    if (key === 'j' || key === 'k') move(key === 'j' ? 1 : -1);
+    else if (!current || !onView(current)) return;
+    else if (key === 'n') {
+      current.dataset.noteOpen = '1';
+      render(current.dataset.id);
+      current.querySelector('.note').focus();
+    } else {
+      const digit = /^(?:Digit|Numpad)([1-9])$/.exec(ev.code);      // by position: AZERTY types digits with Shift
+      const button = digit ? current.querySelectorAll('[data-option]')[digit[1] - 1]
+        : Object.hasOwn(KEYS, key) && !ev.repeat ? current.querySelector(KEYS[key]) : null;
+      if (!button) return;
+      if (digit && !button.getClientRects().length) current.querySelector('.expand').click();   // show what is picked
+      button.click();
+    }
+    ev.preventDefault();
   });
 
   data.findings.forEach(f => render(f.id));

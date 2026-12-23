@@ -27,7 +27,7 @@ Do these exactly as `<review>` does under "Find the session, the project and its
 Sort the findings into sections. A finding is `queue` only if a worker could do it without asking the owner anything.
 
 - **`queue`** (Ready to queue): bugs, polish, and tasks whose rule the owner already stated in the recording.
-- **`discuss`** (Needs discussion): design changes (rules, behaviour the project documents, anything the adapter calls protected), items with several reasonable fixes, and reports you could not locate or confirm.
+- **`discuss`** (Needs discussion): items for the owner to look at closely, including design changes (rules, behaviour the project documents, anything the adapter calls protected), items with several reasonable fixes, and reports you could not locate or confirm. Still write a concrete proposal for every item. When it has options, mark one recommended and make that option implementable as written; when it has no options, the proposal itself is the recommendation.
 - **`no_action`**: duplicates of an existing issue, retracted remarks, and remarks that need nothing. The board collapses them.
 
 A proposal the owner already rejected (the rejection archive, `<review>` section 1) is not proposed again: list the remark as `no_action` and give the earlier date and reason as its `proposed_fix`. If new evidence or changed game state justifies revisiting it, make it `discuss`, never `queue`, and say in `cause` when and why it was rejected and what changed.
@@ -59,10 +59,10 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
    | `fix_preview_image` | Optional mockup of the fixed result. |
    | `proposed_fix` | The solution in plain language, one or two sentences. No code, file names or implementation details. Required except for `no_action`, where it says why (for example "Already tracked in #9."). |
    | `cause` | Optional. Only when it changes the decision. |
-   | `options` | For `discuss` items with several reasonable fixes: two or three `{id, label, description, recommended}`, with at most one recommended. For an unconfirmed report, what you would need to confirm it. |
+   | `options` | For `discuss` items with several reasonable fixes: two or three `{id, label, description, recommended}`. Mark one `recommended: true` and ensure it can be built as written. For an unconfirmed report, describe what you would need to confirm it and mark one concrete, buildable fix `recommended: true` if confirmed. |
    | `existing_issue`, `depends_on` | A duplicate or related issue; finding IDs this one needs first. |
 
-4. **Open the board.** Run `afkmode talk triage-page <session>`. It checks `findings.json`, writes `triage.html` in the session folder and opens it in the default browser. Fix every error it reports and rerun it. Its warnings (a long title, a missing image) do not stop it; fix them when they matter. Add `--no-open` when no browser can be shown, and give the owner the page's path.
+4. **Open the board.** Run `afkmode talk triage-page <session>`. It checks `findings.json`, writes `triage.html` in the session folder and opens it in the default browser. Fix every error it reports and rerun it. Its warnings (a long title, a missing image) do not stop it; fix them when they matter. Add `--no-open` when no browser can be shown, and give the owner the page's path. When you rework findings after the owner started, keep the ID of every finding (never renumber), rerun the command and ask them to reload: their choices and notes stay on the findings you did not touch, and the reworked ones are marked as changed.
 5. **Tell the owner in one short message**: the board is open, how many items each section holds, and that **Copy triage decisions** at the bottom copies their decisions to paste back here. Do not repeat the findings in chat.
 
 The summary file and `findings.json` exist before the owner sees anything (step 1 guarantees the summary), so nothing is lost if the conversation ends.
@@ -71,7 +71,7 @@ The summary file and `findings.json` exist before the owner sees anything (step 
 
 ## 3. Read the owner's decisions, file the batch, discuss the rest
 
-On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Ready to queue items start as Queue, Needs discussion items as Discuss, no-action items as Drop), picks an option, and adds notes. **Copy triage decisions** produces one line of JSON for them to paste:
+On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Ready to queue and Needs discussion items start as Queue, no-action items as Drop), picks an option, and adds notes. The recommended option starts selected. **Copy triage decisions** produces one line of JSON for them to paste:
 
 ```json
 {"triage":"<session id>","queue":["F3","F5"],"discuss":["F1"],"drop":["F4","F6"],"option":{"F1":"b"},"note":{"F1":"keep it short"}}
@@ -80,7 +80,8 @@ On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Rea
 `option` holds the chosen option of each item that is not dropped. `note` holds only the notes the owner wrote.
 
 - **The pasted payload is the owner's explicit approval** of every item in `queue`, with its chosen option and note. It covers this session's list only. Check that `triage` is this session's id and that every finding ID appears exactly once. Otherwise say what is wrong and ask again. Never treat silence, the board being open, or a "go ahead" without the payload as approval.
-- **Apply the notes.** A note on a Queue item amends that task; re-read the code if it moves the scope. A note that asks a question or leaves the fix unclear makes that item a Discuss item.
+- **Apply the notes.** A note on a Queue item that only adds a requirement amends that task; re-read the code if it moves the scope. A note that asks a question, contradicts the selected option, or leaves the fix unclear makes that item a Discuss item.
+- **Queue items without a picked option.** The board shows `No option picked` when an item has options but none is recommended or selected. If the owner queues it without picking one, file the written proposal when it is unambiguous. Otherwise, treat it as Discuss and ask in chat.
 - **File the Queue items now** (step 4), with the chosen options. A Queue item that depends on a Discuss item waits for that decision.
 - **Discuss only the Discuss items**, starting from the owner's note on each. The owner has already seen the images and the proposal, so keep each question short: what is left to decide, the options and your recommendation. In a structured question tool the question text itself says this in words, never a bare ID, because the dialog hides the message above it. The owner's answer moves the item to the batch (file it with the chosen option), leaves it as design (step 4.4) or drops it.
 - **Drop items** are not filed. Record them in the summary file with the owner's note, if any. Step 5 archives the rejections.

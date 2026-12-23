@@ -1,0 +1,69 @@
+{
+  "schema": "afkmode.desk/1",
+  "id": "S-0003",
+  "title": "S-0003 · triage",
+  "subtitle": "First look at the new jump and the pause menu",
+  "record": "sessions/S-0003/notes.md",
+  "nouns": {"item": "issue", "items": "issues", "set": "session"},
+  "header": [["date", "2026-01-05"], ["build", "my-game 0.4.2, dev"], ["tester", "T01"]],
+  "summary": "Two problems seen in a short session: the jump feels short and the pause menu overlaps the map. See #12 for the earlier jump tuning.",
+  "suggestion": {"why": "Both are small; the jump one repeats G-0007."},
+  "report_command": "afkmode desk report examples/my-game-session/set.json",
+  "verdicts": [
+    {"id": "accept", "label": "Accept", "key": "a", "help": "Keep it and act on it.", "heading": "Accepted"},
+    {"id": "reject", "label": "Reject", "key": "r", "help": "Do not pursue it.", "heading": "Rejected"},
+    {"id": "defer", "label": "Defer", "key": "d", "help": "Keep it for a later review.", "heading": "Deferred"},
+    {"id": "duplicate", "label": "Duplicate", "key": "u", "help": "Link to an earlier issue.", "heading": "Duplicates",
+     "target": {"label": "Duplicate of", "placeholder": "G-0007", "report": "duplicate of", "upper": true}}
+  ],
+  "fields": [
+    {"id": "severity", "label": "Severity", "values": ["major", "minor", "polish"], "edit": true, "list": 2, "chip": "bare", "strong": ["major"]},
+    {"id": "type", "label": "Type", "values": ["bug", "feel", "ux"], "edit": true, "filter": true, "chip": "bare"},
+    {"id": "area", "label": "Area", "values": ["controls", "menus"], "edit": true, "filter": true, "list": 1, "chip": "bare"},
+    {"id": "status", "label": "Status", "chip": "labelled"},
+    {"id": "tracker", "label": "Tracker", "chip": "labelled", "links": true}
+  ],
+  "flags": [
+    {"id": "agent work", "label": "Agent work", "help": "Leave unchecked to direct this yourself.", "primary": true},
+    {"id": "quick win"},
+    {"id": "needs design"}
+  ],
+  "notes": [
+    {"id": "note", "label": "For the record", "placeholder": "Decision, priority or context…", "report": "note"},
+    {"id": "agent", "label": "To the agent", "placeholder": "What to change or check…", "report": "to the agent"}
+  ],
+  "notes_help": "Both notes and the flags go to the agent in the report.",
+  "links": [
+    {"pattern": "(?<![\\w/])[GS]-\\d{4}", "item": true},
+    {"pattern": "(?<![\\w/])#(\\d+)\\b", "url": "https://example.com/my-game/issues/$1"}
+  ],
+  "frames": {"dir": "frames", "grab_name": "{item}-{mm}-{ss}.jpg", "pick": "Keep", "pick_help": "Attach this frame to the issue when it is filed",
+             "report": "frames", "caption_placeholder": "Caption, e.g. 01:12 the landing"},
+  "recording": {},
+  "decisions": "decisions.json",
+  "items": [
+    {"id": "S-0003-1", "title": "The jump lands short of the ledge",
+     "fields": {"type": "feel", "area": "controls", "severity": "major", "status": "new"},
+     "sections": [
+       {"label": "Tester’s words", "text": "I keep falling just before the ledge at 01:12, the jump feels short.", "quote": true},
+       {"label": "Interpretation", "text": "The jump's height dropped since **0.4.1**; see F1-jump-too-short.png and #12. Likely a repeat of G-0007."}
+     ],
+     "frames": [{"file": "F1-jump-too-short.png"}, {"file": "F1-jump-landing.png", "aside": "same finding, not named in the text"}],
+     "related": [{"id": "G-0007", "why": "similar words, S-0001 (0.41)"}],
+     "suggestion": {"verdict": "duplicate", "target": "G-0007", "why": "The same short jump, reported in S-0001."}},
+    {"id": "S-0003-2", "title": "The pause menu overlaps the map",
+     "fields": {"type": "ux", "area": "menus", "severity": "minor", "status": "new"},
+     "sections": [
+       {"label": "Tester’s words", "text": "The menu covers the map, I can't see where I am.", "quote": true},
+       {"label": "Interpretation", "text": "At 02:40 the pause menu opens over the minimap (F2-menu-overlap.png)."}
+     ],
+     "frames": [{"file": "F2-menu-overlap.png"}],
+     "related": [],
+     "suggestion": {"verdict": "accept", "fields": {"severity": "polish"}, "why": "A layout fix."}}
+  ],
+  "pool": {
+    "G-0007": {"id": "G-0007", "title": "Jump height feels low", "group": "S-0001", "where": "sessions/S-0001/notes.md",
+               "fields": {"type": "feel", "area": "controls", "severity": "minor", "status": "accepted", "tracker": "#12"},
+               "sections": [{"label": "Interpretation", "text": "The jump peaks lower than the design's 2 m."}]}
+  }
+}

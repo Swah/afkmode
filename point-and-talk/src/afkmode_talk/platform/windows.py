@@ -9,10 +9,14 @@ from __future__ import annotations
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 from .. import media
+from . import windows_audio
 from .base import Backend, Capture, Notifier, Overlay, Shortcuts
+
+MIC_LOOKS, MIC_RECHECK_S = 5, 30.0          # see WindowsCapture.followed_mic
 
 # --- notifications and sounds ----------------------------------------------------------------------------
 
@@ -174,6 +178,8 @@ def _wallclock_input(fmt: str, spec: str, extra: list[str] | None = None) -> lis
 
 
 class WindowsCapture(Capture):
+    _unlisted = (None, 0, 0.0)                # a default microphone DirectShow lacks: (name, misses, last look)
+
     def build_args(self, cfg: dict, out: Path, t0: float) -> tuple[list[str], dict]:
         cap, aud = cfg["capture"], cfg["audio"]
         fps = int(cap.get("fps") or 30)
@@ -206,11 +212,9 @@ class WindowsCapture(Capture):
             args += _wallclock_input("gdigrab", target, extra)
 
         devices = media.list_dshow_devices()["audio"]
-        mic = aud.get("mic_device") or (devices[0] if devices else None)
+        mic, mic_source, mic_warning = windows_audio.choose(aud.get("mic_device"), devices)
         if not mic:
             raise RuntimeError("No microphone found. Plug one in, or set talk.audio.mic_device.")
-        if devices and mic not in devices:
-            raise RuntimeError(f"Microphone {mic!r} is not connected. Available: {', '.join(devices)}")
         args += _wallclock_input("dshow", f"audio={mic}", ["-audio_buffer_size", "50"])
         system = aud.get("system_device")
         if system:
@@ -236,12 +240,15 @@ class WindowsCapture(Capture):
         settings = {"backend": backend, "monitor": monitor, "window_title": cap.get("window_title"),
                     "region": region, "fps": fps, "draw_mouse": bool(cap.get("draw_mouse", True)),
                     "encoder": encoder, "quality": int(q), "mic_device": mic, "mic_track": 0,
+                    "mic_setting": aud.get("mic_device"), "mic_source": mic_source,
                     "system_device": system, "system_track": 1 if system else None, "container": "mkv",
                     "clock": "wallclock, -copyts", "ffmpeg_t0_unix": round(t0, 3)}
         if monitor_source:
             settings["monitor_source"] = monitor_source
         if str(cap.get("monitor")).strip().lower() == "cursor":
             settings["monitor_setting"] = "cursor"
+        if mic_warning:
+            settings["mic_warning"] = mic_warning
         if output:
             settings["monitor_rect"] = output["rect"]
             settings["monitor_device"] = output["device"]
@@ -258,15 +265,36 @@ class WindowsCapture(Capture):
 
         def microphone():
             devices = media.list_dshow_devices()["audio"]
-            if mic:
-                return mic if mic in devices else fail(f"{mic!r} not connected; available: {devices}")
-            return f"not configured; would use the first device: {devices[0]}" if devices else fail("none found")
+            chosen, source, warning = windows_audio.choose(mic, devices)
+            if not chosen:
+                return fail("none found")
+            if warning:
+                return fail(f"{warning} Available: {devices}")
+            return {"windows-default": f"Windows default device: {chosen} (followed while recording)",
+                    "named": chosen,
+                    "first-listed": f"would use the first device: {chosen}"}[source]
 
         return {
             "ddagrab screen capture": lambda: media.has_filter("ddagrab") or fail("ffmpeg lacks ddagrab; gdigrab is used"),
             "h264_nvenc encoder": lambda: media.has_encoder("h264_nvenc") or fail("not available; libx264 (CPU) is used"),
             "microphone": microphone,
         }
+
+    def followed_mic(self, settings: dict) -> str | None:
+        if str(settings.get("mic_setting") or "").strip().lower() != windows_audio.DEFAULT:
+            return None
+        name = windows_audio.default_capture_name()
+        current = settings.get("mic_device")
+        if not name or (current and windows_audio.match(name, [current])):
+            return None
+        # Listing the devices starts ffmpeg: a default that DirectShow still lacks after a few looks (a new device can
+        # take a moment to appear) is looked up only now and then, not on every poll.
+        missed, misses, looked = self._unlisted
+        if name == missed and misses >= MIC_LOOKS and time.monotonic() - looked < MIC_RECHECK_S:
+            return None
+        found = windows_audio.match(name, media.list_dshow_devices()["audio"])
+        self._unlisted = (None, 0, 0.0) if found else (name, misses + 1 if name == missed else 1, time.monotonic())
+        return found if found and found != settings.get("mic_device") else None
 
     def make_process_dpi_aware(self) -> str:
         from .. import mouse

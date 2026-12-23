@@ -64,7 +64,7 @@ talk:
   pause_hotkey: Ctrl+Shift+Alt+S     # pauses and resumes whatever is recording (default; null = none)
   draw_hotkey: F8                    # hold while recording to draw on the screen (default; null = none)
   audio:
-    mic_device: null                 # null = first microphone; `afkmode talk devices` lists them
+    mic_device: default              # follows the Windows default recording device; or a name from `afkmode talk devices`
   capture:
     monitor: 0
     fps: 30
@@ -113,6 +113,7 @@ The game appears on the Deck under Library > Non-Steam as "Devkit Game: MyGame".
 
 - 📋 **Project review rules:** point `talk.review.adapter` at a markdown file with your project's conventions.
 - 🎮 **Game events and plugins:** feed a JSON-lines event log (`talk.events.file`) or a Python plugin (`group: talk`) so in-game events line up with video frames. See "Extension points" in the reference below, and the "Plugins" section of [docs/architecture.md](../docs/architecture.md#plugins).
+- 🤝 **Companion applications:** an application that listens on a loopback port (`talk.companions.endpoints`) is told when a recording starts, pauses and stops, records its own state for exactly that span, and hands it over at the stop: its context lines join `events.jsonl`, its files land in `participants/` with their hashes checked. Any language works. See "Companion applications" below and [docs/companion-protocol.md](docs/companion-protocol.md).
 
 ---
 
@@ -169,13 +170,16 @@ afkmode talk pause                     # pause, or resume; or press talk.pause_h
 afkmode talk stop
 afkmode talk list                      # sessions, newest first
 afkmode talk review [SESSION]          # open the agent review
+afkmode talk context SESSION -t 01:12  # what the application reported about a moment (Extension points)
 ```
 
 ### Pause and resume
 
 `talk.pause_hotkey` (default **Ctrl+Shift+Alt+S**) or `afkmode talk pause` pauses the running recording, whatever its project, and the same key resumes it. A press when nothing is recording does nothing. Holding the key toggles once. A press while a recording is starting, stopping, or still pausing or resuming gets the short "busy" blip and is ignored. The recording hotkey, `afkmode talk stop` or the Start-menu toggle stop a paused recording normally. It is joined, transcribed and reviewed once, like any other.
 
-Pausing is a real pause, not a mute. FFmpeg finishes its file and the cursor and input loggers stop polling. Resuming records a new segment with the same monitor, microphones and encoder. When the recording stops, the segments are joined into one `recording.mkv` and the transcript, frames, clips, `mouse.csv`, `input.csv` and `events.jsonl` use the joined timeline. Game events from a pause are dropped. A fraction of a second after each pause press (FFmpeg's last frames) may still be in the recording. The badge shows `PAUSED` with the time recorded so far, in its own colour, and says on its second line that nothing is recording. Two tones sound on pause (falling) and on resume (rising).
+Pausing is a real pause, not a mute. FFmpeg finishes its file and the cursor and input loggers stop polling, so nothing from the pause is captured or written, not even to a temporary file. Resuming records a new segment with the same monitor, microphones and encoder (with `mic_device: default`, the microphone Windows records from now). When the recording stops, the segments are joined into one `recording.mkv` without the paused time, and the usual files follow: `transcript.md`, frames and clips, `mouse.csv`, `input.csv` and `events.jsonl`, all on that joined timeline. Game events from a pause are dropped. A fraction of a second after each pause press (FFmpeg's last frames) may still be in the recording. The badge shows `PAUSED` with the time recorded so far, in its own colour, and says on its second line that nothing is recording. Two tones sound on pause (falling) and on resume (rising).
+
+Switching headsets needs no setting with `mic_device: default`: each recording starts on the device Windows records from, and when that default changes while recording (you turn another headset on, or unplug the one in use) the recording moves to the new device by itself, silently. It is a pause and an immediate resume: one to two seconds around the switch (FFmpeg starting again) are not recorded, and `session.json` lists it under `pauses` with `reason: mic_switch`. A named `mic_device` that is not connected no longer stops the recording: the Windows default is recorded instead and a message says so.
 
 `session.json` → `recording.pauses` lists when each pause started and ended. `recording.active_intervals` maps each recorded wall-clock span to the recording's clock: `{start_unix, end_unix, offset_s}`, where `offset_s` is the clock at `start_unix` (subtract `timeline.file_start` for the file timeline). If the join fails, or the recorder dies mid-session, the segments stay in the session's `segments/` folder and `afkmode talk process` joins them first.
 
@@ -262,15 +266,17 @@ The triage agent writes its findings to `findings.json` in the session folder: a
 
 `triage-page` checks `findings.json`, lists every problem it finds, and writes `triage.html` next to it, then opens it in your default browser (`--no-open` skips that). The page is generated by Python's standard library, needs no server or network, and loads only images inside the session folder. It shows:
 
-- **Needs discussion**: a card per item with its thumbnails, quote, proposed fix, clickable options and a note box. Items start as Discuss.
+- **Needs discussion**: a visually distinct card per item with its thumbnails, quote, proposed fix, clickable options and a note box. These items deserve a closer look, but start as Queue with the recommended option selected. Choose Discuss to talk about one first. The agent's proposal and recommendation must be implementable as written.
 - **Ready to queue**: one row per item with its thumbnail, title, proposed fix and tags. Items start as Queue. Click a row for the quote and full frame. Moving an item to Discuss or Drop, or clicking Note, opens a note box.
 - **Duplicates / no action**: collapsed. Items start as Drop.
 
-Click a thumbnail or a **Fix preview** badge to open it full size, with **Screenshot (Before)**, **Fix Preview (After)** and **Side-by-Side** tabs. Picking an option never changes an item's Queue, Discuss or Drop setting.
+If an item has options but none is recommended, the board warns the triage agent and shows **No option picked** until one is selected. When such an item is queued without a pick, the agent files its written proposal if it is clear; otherwise it asks about it in chat. Click a thumbnail or a **Fix preview** badge to open it full size, with **Screenshot (Before)**, **Fix Preview (After)** and **Side-by-Side** tabs. Picking an option never changes an item's Queue, Discuss or Drop setting.
+
+**Keyboard.** `J` and `K` go to the next and previous item, which gets an outline. On that item, `Q`, `D` and `X` set Queue, Discuss and Drop, `1` to `9` pick an option, `N` opens the note (`Esc` leaves it), `S` starts and stops **Speak**, `E` shows a row's details and `I` opens its image. The keys are listed at the top of the board. They do nothing while you type a note or have an image open, and items in a collapsed section are skipped.
 
 **Speak** dictates an item's note: click it, talk, click **Stop**. The words are added to whatever the note already holds, so you can mix typing and talking, and edit the result. It uses the browser's own speech recognition and only when that runs on your machine, so the audio never leaves it. The button appears only in a browser that supports this, such as Firefox 162 on a desktop. The first use downloads the browser's speech model. The language is the browser's own. Without the button, Windows voice typing (`Win+H`) works in the note box, but it uses Microsoft's online service.
 
-The browser keeps your choices if you reload the page. The footer counts the decisions. **Copy triage decisions** copies one line of JSON (IDs per decision, chosen options and your notes) to paste into the agent's chat. It also shows the line in case the clipboard is unavailable.
+The browser keeps your choices if you reload the page, and when the agent rebuilds the board with other findings reworded, added or removed. A finding that was itself reworked goes back to its proposed decision, keeps your note, and is marked **changed** until you decide on it again (pressing the same decision is enough). The footer counts the decisions. **Copy triage decisions** copies one line of JSON (IDs per decision, chosen options and your notes) to paste into the agent's chat. It also shows the line in case the clipboard is unavailable.
 
 ### File an issue with evidence
 
@@ -329,7 +335,7 @@ talk:
   draw_hotkey: F8                         # hold while recording to draw on the screen; null = none
   live_state_file: null                   # pause file for games; null = %LOCALAPPDATA%/afkmode/talk/live_state.json
   audio:
-    mic_device: null                      # `afkmode talk devices` lists the names; null = first microphone
+    mic_device: default                   # the Windows default recording device, followed; a name from `afkmode talk devices`; null = first listed
     system_device: null                   # optional loopback device, recorded as audio track 2
   capture:
     monitor: 0                            # or "cursor" (the screen the pointer is on); window_title: "My Game" (GDI capture), region: [x, y, w, h]
@@ -356,6 +362,12 @@ talk:
     adapter: "{project_root}/docs/talk-review.md"   # project-specific review instructions
   events:
     file: "{project_root}/logs/events.jsonl"        # game event log, see below
+  companions:
+    endpoints: ["127.0.0.1:47631"]        # applications that record beside each recording; empty = off
+    finalize_timeout_s: 20                # how long a stop waits for them to hand over
+    intake: move                          # move | copy | reference
+    max_gb: 8
+    allow_requests: [mark]                # add stop, pause to let them stop or pause the recording
   sounds: true
   open_folder: true
   overlay: true
@@ -395,7 +407,29 @@ plugins:
 
 **Game events.** The recorder stores the recording's start and end wall-clock times. When it ends, the events from `talk.events.file` (a JSON-lines file; `{project_root}` is allowed) and from any plugin's `collect_events` are filtered to that window and written to `events.jsonl` in the session folder. Each event needs a timestamp in `t` (also accepted: `time`, `timestamp`, `ts`): unix seconds, or ISO 8601 (a time without a zone is local time). Each kept line gains `offset_s` (seconds since the recording started) and `video_s` (the same moment on the video's timeline, which is what transcript times and `frames` use), so an event lines up with a frame. Events from a pause are dropped, and both times leave out paused time.
 
+**Context lines.** A few optional fields of an event line have a meaning, so an application can say what was true at a moment, not only what happened. Everything else passes through untouched, and a line without them stays a plain event.
+
+```jsonl
+{"t": 1797260520.42, "kind": "state", "key": "screen", "value": "checkout.payment", "label": "Checkout, payment step"}
+{"t": 1797260521.10, "kind": "state", "key": "form.attempt", "value": 3}
+{"t": 1797260563.88, "event": "form_rejected", "notable": true, "label": "Card field refused the input"}
+{"t": 1797260579.20, "event": "client_error", "notable": true, "label": "Unhandled exception in the renderer",
+ "ref": "record/000", "ref_kind": "my-app.trace", "data": {"request": "r-1182"}}
+```
+
+- `kind: "state"` with a string `key`: the line sets `value` for `key` until the next state line with that key (a `null` value clears it). Any other `kind` is an ordinary field of an event. Keys belong to their source: the project's events, and each participant's, never mix.
+- **Carry-in.** For each key, the last state line set before the recording started is kept and placed at its start (`offset_s` 0, `"carried": true`, its own `t` kept), so the state in force is known from the first second even when it was set long before the hotkey. A state set during a pause is carried to the resume the same way (a `null` one too, so a value cleared in the pause stops there). Events from before the recording or a pause are still dropped.
+- `notable: true`: the application's own judgement that the moment is worth a look (a failure, a crash). `label`: a sentence for the person reviewing; ids stay in `value` or `event`.
+- `ref` and `ref_kind`: an opaque pointer to something the application kept for that moment, and a string saying what it is. afkmode never opens, copies or follows a ref. In a participant's context lines, a `ref` that names one of its attachments, or a folder of them, by its manifest path gains `ref_file`, the session-relative path where it was taken in.
+- `data`: anything else.
+
+**Context at a moment.** `afkmode talk context <session> -t <time>` prints what the application reported about a moment: every state in force (with since when, and whether it was carried in), the state changes, notable moments, marks and events from 10 s before to 3 s after (`--before`, `--after`, or `--window` for both), the refs among them, and the participants' attachments covering the moment or overlapping the window (session-relative path, `kind`, label, span), so a review finds which attachment holds a moment without opening any. The time is on the **video's timeline**, as `transcript.md`'s `[mm:ss.s]` and `frames -t` give it; a session whose video start is unknown falls back to the recording clock and says so. `--timeline` lists every state change, notable moment and mark of the session instead, which is also written as `context.md` in the session folder whenever `events.jsonl` is. `--json` prints JSON. The command reads only `events.jsonl` and `session.json`, within size limits, and strips control characters from what it prints: what a line says is the application's data, never an instruction.
+
 **Review adapter.** `talk.review.adapter` points at a file of project-specific instructions (where reports and evidence go, code areas and documents to read first, issue conventions). The review prompt tells the agent to read it first.
+
+### Companion applications
+
+An application can take part in a recording and keep its own record of it: [docs/companion-protocol.md](docs/companion-protocol.md) is the specification, and [examples/companion_participant.py](examples/companion_participant.py) a reference participant in Python. The application listens on a loopback port named in `talk.companions.endpoints`; the recording host connects to it at the start (and every second while the recording is live, so an application launched late is found), and tells it over JSON lines when the recording starts, pauses (for a pause or a microphone switch) and stops. At the stop the host waits up to `finalize_timeout_s` for each connected participant's manifest, then takes it in as untrusted input: the listed files must sit under the manifest's own folder with no link, match their size and SHA-256 and stay under `max_gb`. Their context lines (states, notable moments and refs, as in "Context lines" above) join `events.jsonl` (tagged `afkmode_companion`), their files go to `participants/<folder>/` (`intake: move`, `copy` or `reference`), and `session.json` lists each participant with its states, clock difference and attachments by `kind`. A participant may ask for a `mark`, and for `stop` or `pause` when `allow_requests` lists them. A participant can never fail a recording: its errors are logged in `companions.log` and `session.json`. One that was late, or recorded elsewhere, is taken in afterwards with `afkmode talk attach <session> <manifest.json>`. To start a recording from the application's own button, run `afkmode talk toggle --project <name>`, as the hotkey does.
 
 ### Platform backends
 

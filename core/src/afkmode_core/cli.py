@@ -15,7 +15,8 @@ from .platform import hidden_subprocess_kwargs
 from .registry import find_project, registry
 
 REPO_URL = "https://github.com/Swah/afkmode"
-TOOL_FOLDERS = {"check": "check", "hooks": "hooks", "talk": "point-and-talk", "point-and-talk": "point-and-talk", "godot": "packs/godot"}
+TOOL_FOLDERS = {"check": "check", "hooks": "hooks", "talk": "point-and-talk", "point-and-talk": "point-and-talk", "godot": "packs/godot",
+                "desk": "triage-desk"}
 
 
 def _command_entry_points():
@@ -105,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=_cmd_version)
 
     p = sub.add_parser("install", help="install afkmode tools with uv")
-    p.add_argument("tools", nargs="+", metavar="TOOL", help="queue, check, hooks, talk, godot")
+    p.add_argument("tools", nargs="+", metavar="TOOL", help="queue, check, hooks, talk, desk, godot")
     p.add_argument("--dry-run", action="store_true", help="print the command instead of running it")
     p.add_argument("--source", default="git", help="'git' (default) or 'path:DIR' (a local checkout)")
     p.set_defaults(func=_cmd_install)

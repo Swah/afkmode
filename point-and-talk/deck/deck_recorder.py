@@ -127,8 +127,9 @@ def talk_folders():
 
 
 def serve(why):
-    folders, looked = [], 0.0
+    folders, looked, asked = [], 0.0, {}
     capture, home, state, message, name, told = None, None, 'ready', '', '', 0.0
+    kept = False
 
     def leave(*_):
         # Told to quit (a new version, the Deck shutting down): keep what was recorded.
@@ -140,13 +141,16 @@ def serve(why):
         now = time.time()
         if capture is None and now - looked > LOOK_EVERY:
             looked, folders = now, talk_folders()
+        # The file is missing for an instant each time the game replaces it: its last words still count.
+        asked = {f: read(f / 'request.json') or asked.get(f, {}) for f in folders}
         # The game that is alive now, if any.
-        asks = {f: r for f in folders if now - float((r := read(f / 'request.json')).get('t', 0)) < GAME_GONE}
+        asks = {f: r for f, r in asked.items() if now - float(r.get('t', 0)) < GAME_GONE}
         if capture is not None:
             ask = asks.get(home, {})
             if not (ask.get('record') and ask.get('id') == name) or not capture.running():
                 failed = not capture.running()
                 message = capture.stop() or ''
+                kept = not message
                 state = 'error' if message or failed else 'saved'
                 message = message or ('' if not failed else capture.why())
                 capture, told = None, 0.0
@@ -157,14 +161,14 @@ def serve(why):
             wanted = str(ask.get('id', ''))
             # A name the game made up itself: never a path to somewhere else.
             if ask.get('record') and wanted != name and re.fullmatch(r'[0-9A-Za-z-]{1,64}', wanted) and (home / wanted).is_dir():
-                name, told = wanted, 0.0
+                name, told, kept = wanted, 0.0, False
                 if why:
                     state, message = 'error', why
                 else:
                     state, message, capture = 'starting', '', Capture(home / wanted, *commands())
         if home in asks and now - told >= 1.0:
             told = now
-            write(home / 'helper.json', {'t': now, 'state': state, 'id': name, 'message': message})
+            write(home / 'helper.json', {'t': now, 'state': state, 'id': name, 'message': message, 'kept': kept})
         time.sleep(TICK)
 
 
