@@ -5,7 +5,7 @@ The foundation behind every afkmode tool: the `afkmode` command, layered YAML co
 ## 📋 Commands
 
 ```
-afkmode install TOOL...            # tools: queue, check, hooks, talk, godot
+afkmode install TOOL...            # tools: queue, check, hooks, talk, desk, godot
 afkmode config [--section NAME]    # print the merged config (add --explain to see which files)
 afkmode projects                   # list registered projects
 afkmode version                    # print the installed version
