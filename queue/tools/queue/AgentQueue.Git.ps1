@@ -946,6 +946,18 @@ function Get-QueuePublicationFailureRoute {
     return 'transport'
 }
 
+function Test-QueuePublicationRetryable {
+    <# Whether publishing the same commit again later can work: its turn never came or was lost, or the
+       connection failed. A refusal (credentials, a hook, the task's scope) or a gate would only repeat. #>
+    param([Parameter(Mandatory)]$Published)
+    if ((Get-QueuePublicationFailureRoute -Published $Published) -ne 'transport') { return $false }
+    $reason = [string]$Published.Reason
+    if ($reason -match '^Publication (?:lease wait exhausted|lease lost|exhausted \d+ attempts)') { return $true }
+    # The engine quotes git after its own words ("Cannot read publication lease: fatal: ..."): put git's part on its own line.
+    $git = $reason -replace ':\s+(?=(?:fatal|error|ssh)\b)', ":`n"
+    return $git -match $script:QueueTransientGitError -and $git -notmatch $script:QueueFinalGitError
+}
+
 # ---- Content trees, snapshots and the gate pass cache ----------------------------------
 
 function Invoke-QueueGitIndexed {

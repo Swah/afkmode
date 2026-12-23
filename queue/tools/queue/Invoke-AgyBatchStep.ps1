@@ -715,6 +715,7 @@ switch ($Command) {
             }
         }
         $pub = Publish-QueueBranch -RepoRoot $wt -Branch $target -RecoveryBranch "agent-recovery/$Issue/$runId" -Verify $verifyBlock -VerifiedSha $localHead -AlwaysVerify:$runCheckGates `
+            -WaitSeconds 120 `
             -Prepare $(if ([bool]$mapSettings.Enabled) { $prepareBlock }) -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) `
             -SecurityMaintenance (Test-QueueSecurityMaintenance -Issue $issueObj -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config))
         if (-not $pub.Ok) {

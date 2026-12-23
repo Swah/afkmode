@@ -1820,8 +1820,16 @@ function Invoke-QueueTask {
                     }
                     # After a publication gate failed in this run, every later candidate is gated again,
                     # even one that is not a new merge: the task's own commit is no longer proof enough.
-                    $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication `
-                        -VerifiedSha $(if ($null -ne $loop.publicationGate) { '' } else { $sha }) -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0) -SecurityMaintenance $publishSecurity
+                    # A turn that never came or a lost connection is tried again here, up to three times in all: the
+                    # commit is finished and preserved, so parking it would only leave the owner to publish it by hand.
+                    foreach ($pause in @(60, 300, 0)) {
+                        $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication `
+                            -VerifiedSha $(if ($null -ne $loop.publicationGate) { '' } else { $sha }) -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0) -SecurityMaintenance $publishSecurity
+                        if ($published.Ok -or $pause -eq 0 -or -not (Test-QueuePublicationRetryable -Published $published)) { break }
+                        & $notes "publication did not go through ($($published.Reason)); trying again in $pause s"
+                        Write-QueueStep -Step 'waiting to publish again' -Detail "in $pause s: $($published.Reason)"
+                        Start-Sleep -Seconds $pause
+                    }
                     if (-not $published.Ok) {
                         $recoveryBranch = $published.Recovery
                         if (-not $recoveryBranch) { throw "Publication failed before preservation: $($published.Reason)" }
