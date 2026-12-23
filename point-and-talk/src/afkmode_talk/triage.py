@@ -28,7 +28,7 @@ SECTIONS = ("discuss", "queue", "no_action")
 SIZES = ("low", "high", "complex")
 DECISIONS = ("queue", "discuss", "drop")
 DECISION_KEYS = {"queue": "Q", "discuss": "D", "drop": "X"}
-DEFAULT_DECISION = {"discuss": "discuss", "queue": "queue", "no_action": "drop"}
+DEFAULT_DECISION = {"discuss": "queue", "queue": "queue", "no_action": "drop"}
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 FINDING_KEYS = {"id", "section", "title", "kind", "size", "priority", "timestamp", "quote", "issue_image", "full_image",
                 "fix_preview_image", "proposed_fix", "cause", "options", "existing_issue", "depends_on"}
@@ -119,6 +119,8 @@ def _options(value, where: str, problems: list[str], warnings: list[str]) -> lis
                     "recommended": opt.get("recommended") is True})
     if sum(o["recommended"] for o in out) > 1:
         problems.append(f"{where}: at most one option can be recommended")
+    elif out and not any(o["recommended"] for o in out):
+        warnings.append(f"{where}: no option is recommended; the board will leave it unpicked")
     return out
 
 
@@ -259,7 +261,8 @@ def _options_html(f: dict) -> str:
         cards.append(f'<button type="button" class="option" data-option="{_e(o["id"])}" aria-pressed="false">'
                      f'<span class="ohead"><span class="oid">{_e(o["id"])}</span>'
                      f'<span class="olabel">{_e(o["label"])}</span>{rec}</span>{desc}</button>')
-    return f'<div class="options" role="group" aria-label="Options">{"".join(cards)}</div>'
+    return (f'<div class="options" role="group" aria-label="Options">{"".join(cards)}</div>'
+            '<p class="option-status" role="status" hidden>No option picked</p>')
 
 
 def _facts(f: dict) -> str:
@@ -363,8 +366,9 @@ def render(doc: dict) -> str:
                 f'{body}</section>')
 
     parts = [
-        section("discuss", "Needs discussion", "Design decisions and uncertain fixes. Discuss stays in chat; pick "
-                "an option or set Queue to file it as is.", "".join(_card(f) for f in by["discuss"])),
+        section("discuss", "Needs discussion", "Design decisions and uncertain fixes. They are queued with the "
+                "selected option unless you change it. Choose Discuss to talk about one first.",
+                "".join(_card(f) for f in by["discuss"])),
         section("queue", "Ready to queue", "Filed as proposed unless you change them. Click a row for details.",
                 '<div class="rows">' + "".join(_row(f) for f in by["queue"]) + "</div>",
                 '<button type="button" class="link" data-all="queue">Reset all to Queue</button>'),
@@ -575,6 +579,7 @@ color:var(--muted);font-size:12px;cursor:default}
 .option{text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit}
 .option:hover{border-color:var(--accent)}
 .option[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--panel)}
+.option-status{margin:0 0 8px;color:var(--muted);font-size:12px}
 .ohead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.oid{font:600 12px ui-monospace,Consolas,monospace;color:var(--accent)}
 .olabel{font-weight:600}.odesc{display:block;margin-top:2px;color:var(--muted);font-size:13px}
 .rec{font-size:10px;text-transform:uppercase;letter-spacing:.04em;color:var(--q);border:1px solid var(--q);border-radius:3px;padding:0 4px}
@@ -665,6 +670,7 @@ SCRIPT = r"""
     el.classList.toggle('changed', s.k !== byId.get(id).key);
     el.querySelectorAll('[data-decide]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.decide === s.d)));
     el.querySelectorAll('[data-option]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.option === s.o)));
+    el.querySelectorAll('.option-status').forEach(status => { status.hidden = Boolean(s.o); });
     const note = el.querySelector('.note');
     if (note && note.value !== s.n) note.value = s.n;
     // Only a queue or discuss item (its default is not drop) asks why it is dropped.
@@ -872,8 +878,11 @@ SCRIPT = r"""
     } else if (t.classList.contains('mic') && id) {
       if (mic && mic.id === id) stopMic(); else dictate(id);
     } else if (t.dataset.all) {
-      for (const f of data.findings) if (f.def === 'queue') state[f.id].d = 'queue';
-      data.findings.forEach(f => render(f.id)); counts(); save();
+      document.querySelectorAll('.sec-queue .item[data-id]').forEach(el => {
+        state[el.dataset.id].d = 'queue';
+        render(el.dataset.id);
+      });
+      counts(); save();
     } else if ('reset' in t.dataset) {
       if (!confirm('Reset every decision, option and note to the proposed defaults?')) return;
       stopMic(true);
