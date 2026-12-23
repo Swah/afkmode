@@ -181,7 +181,7 @@ def send(deck: Deck, folder: Path, game_id: str, exe: str, build: str = "", game
     if check["why"]:
         echo(f"Point and Talk cannot record on this Deck: {check['why']}.")
     else:
-        echo("Point and Talk: press both sticks in together to start recording, and again to stop. "
+        echo("Point and Talk: hold both sticks in for 3 seconds to start recording, and again to stop. "
              "While it records, touch the screen to point at things.")
 
 

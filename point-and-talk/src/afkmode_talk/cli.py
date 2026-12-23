@@ -499,7 +499,7 @@ def cmd_deck_fetch(cfg, a):
     if made:
         print(f"{len(made)} new session(s). Ask your agent to review the latest Point and Talk session.")
     else:
-        print("No new recording on the Deck. Press both sticks in together in the game to start one, "
+        print("No new recording on the Deck. Hold both sticks in for 3 seconds in the game to start one, "
               "and again to stop it.")
 
 

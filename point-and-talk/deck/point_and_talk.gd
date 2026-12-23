@@ -63,6 +63,8 @@ var _id := ""
 var _events: FileAccess
 var _input_log: FileAccess
 var _pointer: FileAccess
+## What the recorder last said.
+var _helper_said := {}
 var _tick_left := 0.0
 var _state_left := 0.0
 var _started := 0.0
@@ -263,7 +265,8 @@ func _tick() -> void:
 				_fail(str(helper.get("message", "")))
 		State.RECORDING:
 			if its != "recording":
-				_fail(str(helper.get("message", "")))
+				_fail(str(helper.get("message", "")), "Recording stopped by itself.\nWhat came before is saved."
+					if its == "saved" or bool(helper.get("kept", false)) else "Recording stopped by itself.")
 		State.SAVING:
 			if its == "saved":
 				_state = State.IDLE
@@ -276,13 +279,13 @@ func _tick() -> void:
 		_badge.visible = true
 
 
-func _fail(why: String) -> void:
+func _fail(why: String, shown := "Could not record") -> void:
 	push_warning("Point and Talk: %s" % (why if not why.is_empty() else "the recorder stopped answering"))
 	_close_logs()
 	_state = State.IDLE
 	_ask()
-	_say(_text("Could not record"))
-	_show_center(_text("Could not record"))
+	_say(_text(shown))
+	_show_center(_text(shown))
 
 
 func _ask() -> void:
@@ -294,9 +297,10 @@ func _ask() -> void:
 func _helper() -> Dictionary:
 	var file := FileAccess.open(HELPER, FileAccess.READ)
 	var said: Variant = JSON.parse_string(file.get_as_text()) if file != null else null
-	if said is Dictionary and _now() - float(said.get("t", 0.0)) < HELPER_FRESH_SECONDS:
-		return said
-	return {}
+	# One failed read means nothing: the file may be being replaced.
+	if said is Dictionary:
+		_helper_said = said
+	return _helper_said if _now() - float(_helper_said.get("t", 0.0)) < HELPER_FRESH_SECONDS else {}
 
 
 func _note_state() -> void:
