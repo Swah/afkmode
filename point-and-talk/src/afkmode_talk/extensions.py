@@ -31,6 +31,7 @@ HOOKS = ("session_start", "collect_events", "session_end")
 TIME_KEYS = ("t", "time", "timestamp", "ts")
 EVENTS_FILE = "events.jsonl"
 ARTIFACTS_DIR = "artifacts"
+MAX_CARRIED_KEYS = 10_000                  # state keys carried into one recorded interval, at most
 
 
 def public_config(cfg: dict) -> dict:
@@ -151,35 +152,82 @@ def read_event_lines(path: Path) -> tuple[list[dict], int]:
     return events, skipped
 
 
+def state_key(event: dict) -> str | None:
+    """The key of a state line (``"kind": "state"`` with a string ``key``), or None for an event. Any other ``kind``
+    is an event's own field and means nothing here."""
+    key = event.get("kind") == "state" and event.get("key")
+    return key if isinstance(key, str) and key else None
+
+
 def align_events(events: Iterable[dict], start_unix: float, end_unix: float, file_start: float | None = None,
                  active_intervals: list[dict] | None = None) -> tuple[list[dict], int]:
-    """Keep the events inside [start_unix, end_unix] and add their position in the recording.
+    """Keep the lines inside [start_unix, end_unix] and add their position in the recording.
 
     ``offset_s`` is seconds since the recording started (the ffmpeg clock zero). ``video_s`` is the same moment on
     the video file's timeline (what transcript times and ``afkmode talk frames`` use): ``offset_s - file_start``,
     added only when the file start is known. With ``active_intervals`` (``recording.active_intervals``, see
-    segments.py) only events inside an interval are kept, and ``offset_s`` is on the recording clock, so paused time
-    is skipped. Returns (aligned events sorted by time, number dropped for lacking a usable timestamp). Events
-    outside the window or in a pause are filtered out silently."""
+    segments.py) only lines inside an interval are kept, and ``offset_s`` is on the recording clock, so paused time
+    is skipped. Events outside the window or in a pause are filtered out silently.
+
+    **State lines carry in.** A state line (``"kind": "state"``, see ``state_key``) holds its ``value`` for its
+    ``key`` until the next state line with that key. For each key, the last state line set before a recorded
+    interval, in the gap just before it (before the recording started, or during a pause), is placed at that
+    interval's start with ``"carried": true`` and its own ``t``, so the state in force is known from the first
+    recorded moment. A ``null`` value clears the key: one set before the recording is left out, one set during a
+    pause is carried, so the value from before the pause stops at the resume.
+
+    Every caller passes the lines of one source at a time (a project's events, one participant's context), so a key
+    belongs to its source. Returns (aligned lines sorted by time, number dropped for lacking a usable timestamp)."""
     from .segments import clock_at
+    intervals = sorted(active_intervals or [{"start_unix": start_unix, "end_unix": end_unix, "offset_s": 0.0}],
+                       key=lambda iv: iv["start_unix"])
     kept: list[tuple[float, dict]] = []
     untimed = 0
+    # gap index -> key -> (t, line): the last state line seen in the gap before interval i (outside every interval)
+    gaps: dict[int, dict[str, tuple[float, dict]]] = {}
     for event in events:
         t = event_time(event)
         if t is None:
             untimed += 1
             continue
-        if active_intervals:
-            offset = clock_at(active_intervals, t)
-        else:
-            offset = t - start_unix if start_unix <= t <= end_unix else None
+        offset = clock_at(intervals, t)
         if offset is not None:
             out = dict(event)
+            out.pop("carried", None)
+            out.pop("ref_file", None)                  # only the participants' intake sets it
             out["offset_s"] = round(offset, 3)
+            out.pop("video_s", None)
             if file_start is not None:
                 out["video_s"] = round(offset - file_start, 3)
             kept.append((t, out))
-    kept.sort(key=lambda pair: pair[0])
+            continue
+        key = state_key(event)
+        if key is None:
+            continue
+        nxt = next((i for i, iv in enumerate(intervals) if t < iv["start_unix"]), None)
+        if nxt is None:
+            continue                                   # after the recording ended
+        if nxt > 0 and t <= intervals[nxt - 1]["end_unix"]:
+            continue                                   # cannot happen (clock_at would have placed it); kept safe
+        gap = gaps.setdefault(nxt, {})
+        if key not in gap and len(gap) >= MAX_CARRIED_KEYS:
+            continue
+        if key not in gap or t >= gap[key][0]:
+            gap[key] = (t, event)
+    for i, by_key in gaps.items():
+        iv = intervals[i]
+        for t, event in by_key.values():
+            if event.get("value") is None and i == 0:
+                continue
+            out = dict(event)
+            out["carried"] = True
+            out.pop("ref_file", None)
+            out["offset_s"] = round(iv["offset_s"], 3)
+            out.pop("video_s", None)
+            if file_start is not None:
+                out["video_s"] = round(iv["offset_s"] - file_start, 3)
+            kept.append((t, out))
+    kept.sort(key=lambda pair: (pair[1]["offset_s"], pair[0]))
     return [e for _, e in kept], untimed
 
 
@@ -227,6 +275,8 @@ def collect_session_events(session: Path, cfg: dict, ext: Extensions, context: d
     aligned, untimed = align_events(events, start, end, file_start, active_intervals)
     lines = "".join(json.dumps(e, ensure_ascii=False, default=str) + "\n" for e in aligned)
     (session / EVENTS_FILE).write_text(lines, encoding="utf-8")
+    from .context import write_timeline
+    write_timeline(session)
     return {"file": EVENTS_FILE, "count": len(aligned), "sources": sources, "unreadable_lines": skipped,
             "without_timestamp": untimed, "window_unix": [round(start, 3), round(end, 3)],
             "offset_s": "seconds since the recording started, paused time excluded",

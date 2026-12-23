@@ -201,6 +201,41 @@ def cmd_import_bundle(cfg, a):
         return 2
 
 
+def cmd_attach(cfg, a):
+    from . import companions, participants
+    session = _session(cfg, a.session)
+    name = ((sessions.read_json(session / "session.json", {}) or {}).get("project") or {}).get("name")
+    settings = companions.settings(cfgmod.load(name) if name else cfg)
+    try:
+        entry = participants.attach(session, Path(a.manifest), settings, mode=a.intake)
+    except participants.ManifestError as exc:
+        print(f"error: the manifest was not taken in: {exc}", file=sys.stderr)
+        return 2
+    _print({k: entry.get(k) for k in ("participant", "folder", "result", "intake", "attachments", "refused",
+                                      "context_files")})
+
+
+def cmd_context(cfg, a):
+    from . import context, frames
+    session = _session(cfg, a.session, a.project)
+    if a.timeline:
+        data = context.timeline(session)
+        text = None if a.json else context.format_timeline(data)
+    else:
+        if a.t is None:
+            raise SystemExit("Give -t TIME (the transcript's [mm:ss.s] or seconds), or --timeline.")
+        before = a.window if a.window is not None else a.before
+        after = a.window if a.window is not None else a.after
+        data = context.at_moment(session, frames.parse_time(a.t), before=before, after=after)
+        text = None if a.json else context.format_moment(data)
+    if text is None:
+        _print(data)
+    else:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(errors="replace")     # a label in any script survives any console code page
+        print(text)
+
+
 def cmd_list(cfg, a):
     rows = []
     for s in sessions.all_sessions(_root(cfg))[::-1]:
@@ -563,6 +598,30 @@ def add_commands(sub) -> None:
     sp.add_argument("--max-gb", type=float, default=8.0, help="refuse bundles larger than this (default 8)")
     sp.add_argument("--no-process", action="store_true", help="import only; transcribe later with `process`")
     sp.set_defaults(fn=cmd_import_bundle)
+
+    sp = sub.add_parser("attach", help="take in a companion application's record after the session ended "
+                                       "(docs/companion-protocol.md)")
+    sp.add_argument("session", help="session id, folder, or latest")
+    sp.add_argument("manifest", help="the participant's manifest.json")
+    sp.add_argument("--intake", choices=["move", "copy", "reference"],
+                    help="what to do with the listed files (default: talk.companions.intake)")
+    sp.set_defaults(fn=cmd_attach)
+
+    sp = sub.add_parser("context", help="what the application reported about a moment: the states in force, "
+                                        "events and notable moments around it, marks, and the attachments covering "
+                                        "it (README, Context lines)")
+    sp.add_argument("session", nargs="?", default="latest", help="session id, folder, or latest")
+    sp.add_argument("--project", help="with latest: the newest session of this project")
+    sp.add_argument("-t", help="the moment, on the video's timeline: seconds or mm:ss.s, exactly as transcript.md "
+                               "[mm:ss.s] and `frames -t` give it (not wall-clock time, not time since the start "
+                               "when the recording was paused)")
+    sp.add_argument("--before", type=float, default=10.0, help="list events this many seconds before -t (default 10)")
+    sp.add_argument("--after", type=float, default=3.0, help="and this many after (default 3)")
+    sp.add_argument("--window", type=float, help="set --before and --after to the same number of seconds")
+    sp.add_argument("--timeline", action="store_true", help="every state change, notable moment and mark of the "
+                                                           "session instead of one moment (as context.md)")
+    sp.add_argument("--json", action="store_true", help="print JSON instead of text")
+    sp.set_defaults(fn=cmd_context)
 
     sp = sub.add_parser("list", help="list sessions, newest first")
     sp.add_argument("--project")

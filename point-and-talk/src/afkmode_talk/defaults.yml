@@ -16,7 +16,8 @@ talk:
     encoder: auto             # auto = h264_nvenc when available, else libx264
     quality: 23               # nvenc -cq / x264 -crf; lower is better quality and bigger files
   audio:
-    mic_device: null          # DirectShow name; null = the first microphone listed (afkmode talk devices)
+    mic_device: null          # default = the Windows default recording device, followed while recording; a DirectShow
+                              # name (afkmode talk devices; if absent, the Windows default is used); null = the first listed
     system_device: null       # optional DirectShow loopback device, recorded as audio track 2
   transcription:
     model: large-v3-turbo     # any faster-whisper model name or a local CTranslate2 model folder
@@ -56,6 +57,14 @@ talk:
     prompt: null              # null = the built-in prompt that invokes the review skill
   events:
     file: null                # JSON-lines game event log (may use {project_root}); see the README
+  # Applications that record their own state for the span of each recording, over a loopback socket
+  # (docs/companion-protocol.md). Empty endpoints = off: no socket, no thread.
+  companions:
+    endpoints: []             # "127.0.0.1:PORT" where an application of this project listens; loopback only
+    finalize_timeout_s: 20    # how long a stop waits for participants to hand over their record
+    intake: move              # move | copy | reference: what happens to the files a participant hands over
+    max_gb: 8                 # the largest hand-over taken from one participant
+    allow_requests: [mark]    # requests a participant may make: mark, stop, pause (pause also allows resume)
   open_folder: true           # open File Explorer on the session (transcript.md selected) when it is ready
   overlay: true               # small on-screen status badge, excluded from the recording
   overlay_position: top-right # top-right, top-left, bottom-right or bottom-left

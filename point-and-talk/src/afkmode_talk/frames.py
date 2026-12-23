@@ -130,6 +130,19 @@ def extract(session: Path, times: list[float], width: int | None = None, fmt: st
     return results
 
 
+def most_used_crop(session: Path) -> str | None:
+    """The crop (W:H:X:Y) the session's extracted frames used most, from their manifest, or None. A tool that
+    grabs more frames of the session (the Triage Desk) uses it so they match the review's evidence."""
+    manifest = session / "frames" / "manifest.jsonl"
+    if not manifest.is_file():
+        return None
+    counts: dict[str, int] = {}
+    for m in re.finditer(r"_crop(\d+)x(\d+)x(\d+)x(\d+)", manifest.read_text(encoding="utf-8", errors="replace")):
+        crop = ":".join(m.groups())
+        counts[crop] = counts.get(crop, 0) + 1
+    return max(counts, key=counts.get) if counts else None
+
+
 def range_times(start: float, end: float, fps: float | None = None, count: int | None = None) -> list[float]:
     if end < start:
         start, end = end, start

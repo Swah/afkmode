@@ -30,6 +30,8 @@ from . import platform as plat
 
 STOP_REQUEST = "stop.request"
 PAUSE_REQUEST = "pause.request"
+MIC_POLL_S = 1.0                             # how often a recording that follows the default microphone checks it
+MIC_GONE_WAIT_S = 4                          # seconds to wait for a new default when the recorded microphone vanished
 # States in which the host process owns the session.
 LIVE_STATES = ("starting", "recording", "pausing", "paused", "resuming", "stopping")
 
@@ -299,13 +301,17 @@ def _log_tail(log_path: Path, offset: int = 0) -> str:
     return "\n".join(text.strip().splitlines()[-6:])
 
 
-def _pinned(cfg: dict, settings: dict) -> dict:
+def _pinned(cfg: dict, settings: dict, mic: str | None = None) -> dict:
     """The settings a resumed segment records with: the capture backend, monitor and microphones the first segment
-    resolved, so `monitor: cursor` is not re-evaluated and every segment can be joined."""
+    resolved, so `monitor: cursor` is not re-evaluated and every segment can be joined. The microphone is ``mic``
+    when given (a switch to the new default device); with `mic_device: default` it is resolved again, so a resume
+    records from the device in use now; otherwise it is the one the last segment recorded."""
     cap = dict(cfg["capture"], backend=settings.get("backend"))
     if settings.get("backend") == "ddagrab":
         cap["monitor"] = settings.get("monitor")
-    aud = dict(cfg["audio"], mic_device=settings.get("mic_device"), system_device=settings.get("system_device"))
+    follows = str(settings.get("mic_setting") or "").strip().lower() == "default"
+    mic = mic or ("default" if follows else settings.get("mic_device"))
+    aud = dict(cfg["audio"], mic_device=mic, system_device=settings.get("system_device"))
     return {**cfg, "capture": cap, "audio": aud}
 
 
@@ -324,10 +330,40 @@ def _save_recording(session: Path, **values) -> None:
     sessions.write_json(session / "session.json", meta)
 
 
+class _NoCompanions:
+    """What the host holds when no companion endpoint is configured: every call does nothing."""
+
+    def set_state(self, *a, **k): pass
+    def wait_finalized(self, *a, **k): pass
+    def close(self, *a, **k): pass
+
+
+def _companions(session: Path, cfg: dict, project: str | None):
+    """The participants' connections (companions.py), or a stand-in that does nothing when none is configured,
+    so a project without endpoints loads no module and runs no thread."""
+    raw = cfg.get("companions")
+    if not (isinstance(raw, dict) and raw.get("endpoints")):
+        return _NoCompanions()
+    try:
+        from . import companions
+        return companions.Manager(session, cfg, project).start()
+    except Exception:
+        (session / "companions-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+        return _NoCompanions()
+
+
 def host(session: Path) -> int:
     """Long-running background process for one recording."""
     project_name = ((sessions.read_json(session / "session.json", {}) or {}).get("project") or {}).get("name")
     cfg = cfgmod.load(project_name)
+    comp = _companions(session, cfg, project_name)
+    try:
+        return _record(session, cfg, comp)
+    finally:
+        comp.close("interrupted")            # a no-op once the session was closed properly
+
+
+def _record(session: Path, cfg: dict, comp) -> int:
     root = Path(cfg["sessions_dir"])
     sounds = cfg.get("sounds", True)
     backend = plat.get_backend()
@@ -347,6 +383,7 @@ def host(session: Path) -> int:
         log.close()
         (root / sessions.ACTIVE_FILE).unlink(missing_ok=True)
         sessions.set_status(session, "failed", error=str(exc))
+        comp.close("discarded", "capture did not start")
         backend.notify.sound("error", sounds)
         backend.notify.message("Point and Talk: recording failed", str(exc), error=True, wait=True)
         return 1
@@ -370,6 +407,7 @@ def host(session: Path) -> int:
         error = "ffmpeg did not start recording:\n" + _log_tail(log_path)
         sessions.set_status(session, "failed", error=error)
         (root / sessions.ACTIVE_FILE).unlink(missing_ok=True)
+        comp.close("discarded", "capture did not start")
         backend.notify.sound("error", sounds)
         backend.notify.message("Point and Talk: recording failed", error, error=True, wait=True)
         return 1
@@ -383,20 +421,39 @@ def host(session: Path) -> int:
     if marker_meta:
         _save_recording(session, annotations=marker_meta)
     sessions.set_status(session, "recording")
+    spans = [{"start_unix": round(t0, 3), "end_unix": None}]   # the participants' intervals (companions.py)
+    comp.set_state("recording", t0=t0, intervals=spans)
     backend.notify.sound("start", sounds)
+    if settings.get("mic_warning"):
+        backend.notify.message("Point and Talk: microphone", settings["mic_warning"])
 
     # Pause stops ffmpeg and the cursor log; resume starts a new segment on the same settings (segments.py).
     stop_file, pause_file = session / STOP_REQUEST, session / PAUSE_REQUEST
     done: list[dict] = []                    # finished segments, once the recording has been paused
-    seg = {"file": out.name, "t0_unix": round(t0, 3)}
+    seg = {"file": out.name, "t0_unix": round(t0, 3), "mic_device": settings.get("mic_device")}
     pauses: list[dict] = []
     live_at, active_s = time.time(), 0.0
     failure = None
+    # With `mic_device: default` a change of the system's default recording device (or ffmpeg ending because its
+    # microphone went away) switches microphones: a pause and an immediate resume on the new device, with no beep.
+    next_mic_check = time.time() + MIC_POLL_S
     while not stop_file.exists():
-        if proc is not None and proc.poll() is not None:
+        ended = proc is not None and proc.poll() is not None
+        switch_to = None
+        if proc is not None and (ended or time.time() >= next_mic_check):
+            next_mic_check = time.time() + MIC_POLL_S
+            for _ in range(MIC_GONE_WAIT_S if ended else 1):   # an unplugged default takes a moment to move on
+                try:
+                    switch_to = backend.capture.followed_mic(settings)
+                except Exception:
+                    switch_to = None
+                if switch_to or not ended:
+                    break
+                time.sleep(1.0)
+        if ended and not switch_to:
             break                            # ffmpeg ended by itself
-        request = _take_request(pause_file)
-        if request == "pause" and proc is not None:
+        request = "switch" if switch_to else _take_request(pause_file)
+        if request in ("pause", "switch") and proc is not None:
             if marker:
                 marker.pause()               # first: a drawing in progress ends inside the recorded time
             sessions.set_status(session, "pausing", active_s=round(active_s, 3))
@@ -414,27 +471,40 @@ def host(session: Path) -> int:
                 first.parent.mkdir(exist_ok=True)
                 os.replace(out, first)
                 seg["file"] = first.relative_to(session).as_posix()
-            done.append(segments.describe(session, seg))
-            pauses.append({"paused_at_unix": round(paused_at, 3), "resumed_at_unix": None})
+            if request != "switch":
+                done.append(segments.describe(session, seg))
+            elif seg["file"] != out.name and (session / seg["file"]).exists():
+                try:
+                    done.append(segments.describe(session, seg))
+                except Exception:            # the microphone vanished mid-write: drop what cannot be read
+                    pass
+            pause = {"paused_at_unix": round(paused_at, 3), "resumed_at_unix": None}
+            if request == "switch":
+                pause.update(reason="mic_switch", from_mic=settings.get("mic_device"), to_mic=switch_to)
+            pauses.append(pause)
+            spans[-1]["end_unix"] = round(paused_at, 3)
+            comp.set_state("paused", "device" if request == "switch" else "user", intervals=spans)
             _save_recording(session, segments=done, pauses=pauses)
-            if not stopped or seg["ffmpeg_exit_code"] != 0:
+            if request == "pause" and (not stopped or seg["ffmpeg_exit_code"] != 0):
                 failure = f"ffmpeg did not stop cleanly when pausing (exit code {seg['ffmpeg_exit_code']})"
                 break
-            sessions.set_status(session, "paused", active_s=round(active_s, 3))
-            backend.notify.sound("pause", sounds)
-        elif request == "resume" and proc is None:
+            if request == "pause":
+                sessions.set_status(session, "paused", active_s=round(active_s, 3))
+                backend.notify.sound("pause", sounds)
+        if request in ("resume", "switch") and proc is None:
             sessions.set_status(session, "resuming", active_s=round(active_s, 3))
             path = segments.segment_path(session, len(done) + 1)
             offset = log_path.stat().st_size if log_path.exists() else 0
             t0_seg = time.time()
             try:
-                seg_args, _ = build_ffmpeg_args(_pinned(cfg, settings), path, t0_seg)
+                seg_args, seg_settings = build_ffmpeg_args(_pinned(cfg, settings, switch_to), path, t0_seg)
                 proc = subprocess.Popen(seg_args, stdin=subprocess.PIPE, stdout=log, stderr=log,
                                         creationflags=media.CREATE_NO_WINDOW)
             except Exception as exc:
                 failure = f"Could not resume the recording: {exc}"
                 break
-            seg = {"file": path.relative_to(session).as_posix(), "t0_unix": round(t0_seg, 3)}
+            seg = {"file": path.relative_to(session).as_posix(), "t0_unix": round(t0_seg, 3),
+                   "mic_device": seg_settings.get("mic_device")}
             _save_recording(session, segments=done + [seg])   # findable by `process` if this host dies
             if not _wait_live(proc, log_path, offset):
                 if proc.poll() is None:
@@ -446,8 +516,17 @@ def host(session: Path) -> int:
                 failure = "ffmpeg did not start again after the pause:\n" + _log_tail(log_path, offset)
                 break
             live_at = time.time()
+            spans.append({"start_unix": round(t0_seg, 3), "end_unix": None})
+            comp.set_state("recording", intervals=spans)
             pauses[-1]["resumed_at_unix"] = round(live_at, 3)
             _save_recording(session, pauses=pauses)
+            if seg_settings.get("mic_device") != settings.get("mic_device"):
+                source = "windows-default" if request == "switch" else seg_settings.get("mic_source")
+                settings.update(mic_device=seg_settings.get("mic_device"), mic_source=source)
+                meta = sessions.read_json(session / "session.json", {})
+                meta["recording"]["settings"].update(mic_device=settings["mic_device"],
+                                                     mic_source=settings["mic_source"])
+                sessions.write_json(session / "session.json", meta)   # the badge shows the microphone now recorded
             if mouse_log:
                 mouse_log.resume()
             if input_log:
@@ -455,7 +534,8 @@ def host(session: Path) -> int:
             if marker:
                 marker.resume()
             sessions.set_status(session, "recording", active_s=round(active_s, 3))
-            backend.notify.sound("resume", sounds)
+            if request == "resume":
+                backend.notify.sound("resume", sounds)
         time.sleep(0.25)
 
     marker_stats = marker.stop() if marker else None
@@ -463,6 +543,9 @@ def host(session: Path) -> int:
     input_stats = input_log.stop() if input_log else None
     ended_unix = time.time()
     clean = failure is None
+    if spans[-1]["end_unix"] is None:
+        spans[-1]["end_unix"] = round(ended_unix, 3)
+    comp.set_state("stopping", intervals=spans)
     if proc is not None:
         if proc.poll() is None:
             sessions.set_status(session, "stopping")
@@ -517,17 +600,21 @@ def host(session: Path) -> int:
         meta["recording"]["annotations"].update(marker_stats)
     sessions.write_json(session / "session.json", meta)
 
+    _take_in_participants(session, cfg, comp, ended_unix)
     _run_end_hooks(session, cfg, meta, t0, ended_unix)
+    _merge_participant_context(session, comp)
 
     if failure or not clean or returncode not in (0, None):
         error = failure or (f"ffmpeg ended unexpectedly (exit code {returncode}); the partial recording is kept. "
                             "See ffmpeg.log.")
         sessions.set_status(session, "interrupted", error=error)
+        comp.close("interrupted", "the recording ended on an error")
         backend.notify.sound("error", sounds)
         backend.notify.message("Point and Talk: recording interrupted",
                                f"{error}\n\nWhat was recorded is kept in\n{session}", error=True)
     else:
         sessions.set_status(session, "recorded")
+        comp.close("ended")
         backend.notify.sound("stop", sounds)
 
     if cfg.get("auto_process", True) and out.exists():
@@ -575,3 +662,29 @@ def _run_end_hooks(session: Path, cfg: dict, meta: dict, started_unix: float, en
         extensions.finish_session(session, cfg, ext, ctx, file_start, active_intervals)
     except Exception:
         (session / "hooks-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+
+
+def _take_in_participants(session: Path, cfg: dict, comp, ended_unix: float) -> None:
+    """Wait for the participants to hand over (counted from the stop), then take in their manifests and list them
+    in session.json. Never fails the recording: an error is written beside the session."""
+    if isinstance(comp, _NoCompanions):
+        return
+    try:
+        from . import companions, participants
+        s = companions.settings(cfg)
+        comp.wait_finalized(ended_unix + s["finalize_timeout_s"])
+        entries, summary = comp.report()
+        participants.store(session, participants.take_in_all(session, s, entries), summary)
+    except Exception:
+        (session / "companions-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
+
+
+def _merge_participant_context(session: Path, comp) -> None:
+    """After the end hooks wrote events.jsonl: add the participants' context lines and the marks to it."""
+    if isinstance(comp, _NoCompanions):
+        return
+    try:
+        from . import participants
+        participants.merge_context(session)
+    except Exception:
+        (session / "companions-error.txt").write_text(traceback.format_exc(), encoding="utf-8")
