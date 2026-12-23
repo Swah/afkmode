@@ -1,14 +1,20 @@
 extends Node
-## Point and Talk inside a Godot 4 game, for a machine its own recorder cannot run on (the Steam
-## Deck): starts and stops a recording from the pad, shows it on screen, lets a finger point at
-## things, and logs what the player pressed and what the game was doing. The picture and the voice
-## come from afkmode's deck_recorder.py, which runs beside the game; the two talk through files in
-## `user://talk/`.
+## Point and Talk inside a Godot game (4.5 or later): logs what the game was doing during a
+## recording (`note`, `play_state`, `facts`, `snapshot`, errors), for the review.
+##
+## On a PC, Point and Talk records the picture, the voice and the presses itself. This listens on
+## the loopback port in the project setting `point_and_talk/link_port`, in debug builds only, and
+## hands over its log when the recording stops (afkmode's point-and-talk/docs/companion-protocol.md).
+##
+## On a machine that recorder cannot run on (the Steam Deck), this also starts and stops a recording
+## from the pad, shows it on screen, lets a finger point at things and logs what the player pressed.
+## The picture and the voice come from afkmode's deck_recorder.py, which runs beside the game; the
+## two talk through files in `user://talk/`.
 ##
 ## A copy of afkmode's point-and-talk/deck/point_and_talk.gd (`afkmode talk deck recorder
 ## --copy-to DIR`): change it there. Add it as an autoload.
 ##
-## Off unless the game was launched with `-- --talk` (`afkmode talk deck send` does), or
+## The Deck part is off unless the game was launched with `-- --talk` (`afkmode talk deck send` does), or
 ## `--talk=<commit>` to name the build in the session. Everything stays on this machine until
 ## `afkmode talk deck fetch`.
 
@@ -28,6 +34,9 @@ const HELPER_FRESH_SECONDS := 5.0
 const START_SECONDS := 10.0
 const STATE_SECONDS := 2.0
 const POINTER_SECONDS := 0.05
+const FACTS_SECONDS := 0.1
+## At least this long between two snapshots, unless one is asked for at once.
+const SNAPSHOT_SECONDS := 10.0
 const NOTICE_SECONDS := 4.0
 const CENTER_NOTICE_SECONDS := 2.0
 const BADGE_SIZE := 20
@@ -47,13 +56,29 @@ const PAD_NAMES := {
 const KEY_NAMES := ["Up", "Down", "Left", "Right", "Space", "Enter", "Escape", "Tab", "Shift", "Ctrl", "Alt"]
 const STICK_DIRECTIONS := ["right", "up-right", "up", "up-left", "left", "down-left", "down", "down-right"]
 
+const LINK_SETTING := "point_and_talk/link_port"
+const LINK_SCHEMA := "afkmode.talk.companion/1"
+const LINK_FOLDER := FOLDER + "/link"
+const LINK_MAX_LINE := 65536
+## Another copy of the game may hold the port: try again this often.
+const LINK_RETRY_SECONDS := 5.0
+## Logs handed over are copied by the recorder; this many stay here, for `afkmode talk attach`.
+const LINK_KEPT := 5
+
 enum State { IDLE, STARTING, RECORDING, SAVING }
 
 ## Launched for recording at all.
 var active := false
 ## The game's own answer to "what is happening now", a Dictionary of plain values. Logged as a
-## `state` event every STATE_SECONDS, with the frame rate. Optional.
+## `state` event every STATE_SECONDS, with the frame rate. For what changes all the time. Optional.
 var play_state := Callable()
+## What stays true for a while (the open panel, the selected thing), a Dictionary of plain values.
+## Looked at every FACTS_SECONDS; each key is logged as a state line when its value changes. Optional.
+var facts := Callable()
+## The whole saved game: {"label" (a few words), "save" (a Dictionary to reopen it from), "mark" (a
+## number that stays the same while nothing worth a new snapshot changed)}, or {}. Taken at the
+## start and the end, and after `snapshot_due`. Optional.
+var snapshot := Callable()
 ## Translates the few words shown on screen (English in, String out). Optional: tr() without it.
 var translate := Callable()
 
@@ -91,6 +116,18 @@ var _chord_elapsed := 0.0
 var _chord_triggered := false
 var _chord_will_start := false
 var _chord_buttons := {}
+var _facts_left := 0.0
+## Each fact's value as last logged, as JSON.
+var _facts_said := {}
+var _snapshot_wanted := false
+var _snapshot_left := 0.0
+var _snapshot_mark := 0
+var _errors: ErrorLog
+var _link_port := 0
+var _link: TCPServer
+var _link_retry_left := 0.0
+var _takes: Array[Take] = []
+var _take_count := 0
 
 
 func _ready() -> void:
@@ -99,47 +136,152 @@ func _ready() -> void:
 		if arg == "--talk" or arg.begins_with("--talk="):
 			active = not OS.has_feature("web")
 			_build = arg.trim_prefix("--talk").trim_prefix("=")
-	if not active:
+	_link_port = _wanted_link_port()
+	if not active and _link_port == 0:
 		return
 	process_mode = Node.PROCESS_MODE_ALWAYS
+	_frame_at = Time.get_ticks_usec()
+	set_process(true)
+	if not active:
+		return
 	DirAccess.make_dir_recursive_absolute(FOLDER)
 	_build_overlay()
 	# The window's own signal: every event, before any screen can keep it for itself.
 	get_window().window_input.connect(_observe)
-	_frame_at = Time.get_ticks_usec()
-	set_process(true)
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_EXIT_TREE and active and _state != State.IDLE:
+	if what != NOTIFICATION_EXIT_TREE:
+		return
+	if active and _state != State.IDLE:
 		_close_logs()
 		_write_json(REQUEST, {"t": _now(), "record": false, "id": _id})
+	for take in _takes:
+		_hand_over(take)
+		take.peer.disconnect_from_host()
+	_takes.clear()
+	_watch_errors(false)
 
 
-## Something happened in the game, for the session's timeline. A no-op unless recording.
+## Something happened in the game, for the session's timeline. A no-op unless recording. In `data`,
+## `label` is a sentence for the review and `"notable": true` says the moment is worth a look.
 func note(event_name: String, data := {}) -> void:
-	if _events == null:
+	if not is_logging():
 		return
-	var line := {"t": _now(), "event": event_name}
+	var line := {"event": event_name}
 	line.merge(data)
-	_events.store_line(JSON.stringify(line))
+	_log(line)
+
+
+func is_logging() -> bool:
+	return _events != null or _takes.any(func(take: Take) -> bool: return take.writing)
+
+
+## The saved game changed: logs a new snapshot within SNAPSHOT_SECONDS, or at the next frame.
+func snapshot_due(at_once := false) -> void:
+	_snapshot_wanted = true
+	if at_once:
+		_snapshot_left = 0.0
+
+
+func _log(line: Dictionary) -> void:
+	if not line.has("t"):
+		line["t"] = _now()
+	var text := JSON.stringify(line)
+	if _events != null:
+		_events.store_line(text)
+	for take in _takes:
+		if take.writing:
+			take.file.store_line(text)
+
+
+## A recording begins or resumes: everything that is true now, so the review knows it from the
+## first second.
+func _log_everything() -> void:
+	_watch_errors(true)
+	_log({"kind": "state", "key": "setup", "value": {"build": _build,
+		"version": str(ProjectSettings.get_setting("application/config/version", "")),
+		"engine": Engine.get_version_info()["string"], "debug": OS.is_debug_build(), "os": OS.get_distribution_name(),
+		"renderer": RenderingServer.get_current_rendering_method(), "gpu": RenderingServer.get_video_adapter_name(),
+		"window": [get_window().size.x, get_window().size.y], "pads": Input.get_connected_joypads().map(Input.get_joy_name)}})
+	_facts_said.clear()
+	_log_facts()
+	_log_snapshot(true)
+	_note_state()
+
+
+func _log_facts() -> void:
+	var now := {}
+	var scene := get_tree().current_scene
+	if scene != null:
+		now["scene"] = scene.scene_file_path.get_file().get_basename()
+	if facts.is_valid():
+		now.merge(facts.call())
+	for key: String in _facts_said:
+		if not now.has(key):
+			now[key] = null
+	for key: String in now:
+		var text := JSON.stringify(now[key])
+		if _facts_said.get(key, "null") != text:
+			_facts_said[key] = text
+			_log({"kind": "state", "key": key, "value": now[key]})
+
+
+func _log_snapshot(always := false, t := 0.0) -> void:
+	_snapshot_wanted = false
+	var taken: Dictionary = snapshot.call() if snapshot.is_valid() else {}
+	if taken.is_empty() or (not always and int(taken["mark"]) == _snapshot_mark):
+		return
+	_snapshot_mark = int(taken["mark"])
+	_snapshot_left = SNAPSHOT_SECONDS
+	_log({"t": t if t > 0.0 else _now(), "kind": "state", "key": "save", "value": taken["label"], "save": taken["save"]})
+
+
+func _watch_errors(on: bool) -> void:
+	if on and _errors == null:
+		_errors = ErrorLog.new()
+		OS.add_logger(_errors)
+	elif not on and _errors != null:
+		OS.remove_logger(_errors)
+		_errors = null
+
+
+## Per frame while a recording is logged.
+func _tick_log(real_delta: float) -> void:
+	_state_left -= real_delta
+	if _state_left <= 0.0:
+		_state_left = STATE_SECONDS
+		_note_state()
+	_facts_left -= real_delta
+	if _facts_left <= 0.0:
+		_facts_left = FACTS_SECONDS
+		_log_facts()
+	_snapshot_left -= real_delta
+	if _snapshot_wanted and _snapshot_left <= 0.0:
+		_log_snapshot()
+	if _errors != null:
+		for error: Dictionary in _errors.take_new():
+			_log(error)
 
 
 func _process(_delta: float) -> void:
 	var frame := Time.get_ticks_usec()
 	var real_delta := (frame - _frame_at) / 1000000.0
 	_frame_at = frame
+	if _link_port > 0:
+		_tick_link(real_delta)
+	if _state == State.RECORDING or _takes.any(func(take: Take) -> bool: return take.writing):
+		_tick_log(real_delta)
+	elif _state == State.IDLE and _errors != null:
+		_watch_errors(false)
+	if not active:
+		return
 	_update_chord(real_delta)
 	_tick_left -= real_delta
 	if _tick_left <= 0.0:
 		_tick_left = TICK_SECONDS
 		_tick()
-	if _state == State.RECORDING:
-		_state_left -= real_delta
-		if _state_left <= 0.0:
-			_state_left = STATE_SECONDS
-			_note_state()
-	elif _notice_left > 0.0:
+	if _state != State.RECORDING and _notice_left > 0.0:
 		_notice_left -= real_delta
 		if _notice_left <= 0.0:
 			_badge.visible = false
@@ -230,7 +372,6 @@ func _start() -> void:
 	_sticks.clear()
 	_started = _now()
 	_state = State.STARTING
-	_state_left = 0.0
 	var size := get_window().size
 	_write_json(folder.path_join("game.json"), {"id": _id, "started": _started, "build": _build,
 		"width": size.x, "height": size.y, "device": OS.get_processor_name()})
@@ -239,6 +380,7 @@ func _start() -> void:
 
 func _stop() -> void:
 	_show_center(_text("Recording ended"))
+	_log_snapshot(true)
 	_note_state()
 	_close_logs()
 	_state = State.SAVING
@@ -261,6 +403,7 @@ func _tick() -> void:
 			if its == "recording":
 				_state = State.RECORDING
 				note("recording_started", {"build": _build})
+				_log_everything()
 			elif its == "error" or _now() - _started > START_SECONDS:
 				_fail(str(helper.get("message", "")))
 		State.RECORDING:
@@ -422,6 +565,145 @@ func _close_logs() -> void:
 	_marks.lift()
 
 
+# --- the link with Point and Talk on a PC -----------------------------------------------------
+
+## `-- --talk-link=PORT`, else the project setting in a debug build someone plays: a headless
+## check must not take the port from the game being recorded. 0 for no link.
+func _wanted_link_port() -> int:
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--talk-link="):
+			return int(arg.trim_prefix("--talk-link="))
+	if not OS.is_debug_build() or OS.has_feature("web") or DisplayServer.get_name() == "headless":
+		return 0
+	return int(ProjectSettings.get_setting(LINK_SETTING, 0))
+
+
+func _tick_link(real_delta: float) -> void:
+	if _link == null:
+		_link_retry_left -= real_delta
+		if _link_retry_left > 0.0:
+			return
+		_link_retry_left = LINK_RETRY_SECONDS
+		var server := TCPServer.new()
+		if server.listen(_link_port, "127.0.0.1") != OK:
+			return
+		_link = server
+	while _link.is_connection_available():
+		_take_count += 1
+		var take := Take.new()
+		take.peer = _link.take_connection()
+		take.id = "game-%d-%d" % [OS.get_process_id(), _take_count]
+		_takes.append(take)
+	for take in _takes.duplicate():
+		for line: String in take.read_lines():
+			var said: Variant = JSON.parse_string(line)
+			if said is Dictionary and said.get("schema", "") == LINK_SCHEMA:
+				_hear(take, said)
+		if take.peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
+			# The recorder went away: what was logged waits for `afkmode talk attach`.
+			_hand_over(take)
+			_takes.erase(take)
+		elif take.file != null:
+			take.flush_left -= real_delta
+			if take.flush_left <= 0.0:
+				take.flush_left = TICK_SECONDS
+				take.file.flush()
+
+
+func _hear(take: Take, said: Dictionary) -> void:
+	match str(said.get("type", "")):
+		"hello":
+			take.session = str(said.get("session_id", ""))
+			_tell(take, "join", {"participant": take.id, "session_id": take.session,
+				"name": str(ProjectSettings.get_setting("application/config/name", "")),
+				"build": {"version": str(ProjectSettings.get_setting("application/config/version", ""))}})
+		"ping":
+			_tell(take, "pong", {"n": int(said.get("n", 0)), "t_unix": _now()})
+		"state":
+			_follow(take, str(said.get("state", "")), int(said.get("seq", 0)), said.get("intervals", []))
+
+
+func _follow(take: Take, state: String, ack: int, intervals: Variant) -> void:
+	match state:
+		"starting", "recording":
+			if take.handed_over or take.writing:
+				return
+			if take.file == null and not _open_take(take):
+				_tell(take, "status", {"ack_seq": ack, "state": "failed", "detail": "could not write the log"})
+				return
+			take.writing = true
+			_log_everything()
+			_tell(take, "status", {"ack_seq": ack, "state": "recording"})
+		"paused":
+			take.writing = false
+			_tell(take, "status", {"ack_seq": ack, "state": "paused"})
+		"stopping":
+			_tell(take, "status", {"ack_seq": ack, "state": "finalizing"})
+			if take.writing and intervals is Array and not (intervals as Array).is_empty():
+				var last: Variant = intervals[-1]
+				if last is Dictionary and last.get("end_unix") is float:
+					# Capture has just ended, and later lines are dropped: the last state goes a
+					# moment before its end.
+					_log_snapshot(true, float(last["end_unix"]) - TICK_SECONDS)
+			if take.file == null and not take.handed_over:
+				_tell(take, "finalized", {"manifest": null, "error": "nothing was logged"})
+			_hand_over(take)
+		"discarded":
+			take.close()
+			take.handed_over = true
+			if not take.folder.is_empty():
+				_remove_take(take.folder)
+
+
+func _tell(take: Take, kind: String, fields: Dictionary) -> void:
+	var line := {"schema": LINK_SCHEMA, "type": kind}
+	line.merge(fields)
+	take.peer.put_data((JSON.stringify(line) + "\n").to_utf8_buffer())
+
+
+## Opens a log in a folder of our own naming, with a manifest already beside it: after a crash
+## `afkmode talk attach` can still take it in.
+func _open_take(take: Take) -> bool:
+	DirAccess.make_dir_recursive_absolute(LINK_FOLDER)
+	var older := DirAccess.get_directories_at(LINK_FOLDER)
+	older.sort()
+	for i in older.size() - LINK_KEPT + 1:
+		_remove_take(LINK_FOLDER.path_join(older[i]))
+	take.folder = LINK_FOLDER.path_join("%d-%s" % [int(_now()), take.id])
+	DirAccess.make_dir_recursive_absolute(take.folder)
+	take.file = FileAccess.open(take.folder.path_join("events.jsonl"), FileAccess.WRITE)
+	if take.file == null:
+		return false
+	_write_manifest(take, false)
+	return true
+
+
+func _write_manifest(take: Take, complete: bool) -> void:
+	_write_json(take.folder.path_join("manifest.json"), {"schema": LINK_SCHEMA, "participant": take.id,
+		"session_id": take.session, "context": ["events.jsonl"], "attachments": [], "complete": complete,
+		"notes": [] if complete else ["the game or the recorder went away before the recording ended"]})
+
+
+func _hand_over(take: Take) -> void:
+	if take.handed_over or take.file == null:
+		return
+	take.handed_over = true
+	take.close()
+	var connected := take.peer.get_status() == StreamPeerTCP.STATUS_CONNECTED
+	_write_manifest(take, connected)
+	if connected:
+		_tell(take, "finalized", {"error": null,
+			"manifest": ProjectSettings.globalize_path(take.folder.path_join("manifest.json"))})
+
+
+## Only the two files a take holds, then its folder, which goes only when empty.
+func _remove_take(folder: String) -> void:
+	for file_name: String in ["events.jsonl", "manifest.json"]:
+		if FileAccess.file_exists(folder.path_join(file_name)):
+			DirAccess.remove_absolute(folder.path_join(file_name))
+	DirAccess.remove_absolute(folder)
+
+
 func _build_overlay() -> void:
 	var layer := CanvasLayer.new()
 	layer.layer = 120
@@ -526,6 +808,73 @@ func _write_json(path: String, data: Dictionary) -> void:
 
 func _now() -> float:
 	return Time.get_unix_time_from_system()
+
+
+## One recording on the PC, as its recorder told it over one connection.
+class Take extends RefCounted:
+	var peer: StreamPeerTCP
+	var id := ""
+	var session := ""
+	var folder := ""
+	var file: FileAccess
+	var writing := false
+	var handed_over := false
+	var flush_left := 0.0
+	var _unread := PackedByteArray()
+
+	func read_lines() -> PackedStringArray:
+		var lines := PackedStringArray()
+		peer.poll()
+		var waiting := peer.get_available_bytes() if peer.get_status() == StreamPeerTCP.STATUS_CONNECTED else 0
+		if waiting > 0:
+			_unread.append_array(peer.get_data(waiting)[1])
+		var end := _unread.find(10)
+		while end >= 0:
+			lines.append(_unread.slice(0, end).get_string_from_utf8())
+			_unread = _unread.slice(end + 1)
+			end = _unread.find(10)
+		if _unread.size() > LINK_MAX_LINE:
+			_unread.clear()
+		return lines
+
+	func close() -> void:
+		writing = false
+		file = null
+
+
+## The engine's errors and warnings, from any thread. A repeated one is told again at its 10th,
+## 100th... time.
+class ErrorLog extends Logger:
+	const MAX_WAITING := 50
+	const MAX_FRAMES := 12
+	var _lock := Mutex.new()
+	var _new: Array[Dictionary] = []
+	var _seen := {}
+
+	func _log_error(function: String, file: String, line: int, code: String, rationale: String,
+			_editor_notify: bool, error_type: int, script_backtraces: Array[ScriptBacktrace]) -> void:
+		var message := rationale if not rationale.is_empty() else code
+		var stack: Array[String] = []
+		for trace in script_backtraces:
+			if trace != null:
+				for i in mini(trace.get_frame_count(), MAX_FRAMES):
+					stack.append("%s:%d %s" % [trace.get_frame_file(i), trace.get_frame_line(i), trace.get_frame_function(i)])
+		var at := stack[0] if not stack.is_empty() else "%s:%d %s" % [file, line, function]
+		_lock.lock()
+		var count := int(_seen.get(message + at, 0)) + 1
+		_seen[message + at] = count
+		if _new.size() < MAX_WAITING and count in [1, 10, 100, 1000, 10000]:
+			var warning := error_type == ERROR_TYPE_WARNING
+			_new.append({"t": Time.get_unix_time_from_system(), "event": "warning" if warning else "error",
+				"label": message, "at": at, "stack": stack, "count": count, "notable": not warning})
+		_lock.unlock()
+
+	func take_new() -> Array[Dictionary]:
+		_lock.lock()
+		var found := _new
+		_new = []
+		_lock.unlock()
+		return found
 
 
 class HoldRing extends Control:
