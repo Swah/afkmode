@@ -272,9 +272,11 @@ The triage agent writes its findings to `findings.json` in the session folder: a
 
 Click a thumbnail or a **Fix preview** badge to open it full size, with **Screenshot (Before)**, **Fix Preview (After)** and **Side-by-Side** tabs. Picking an option never changes an item's Queue, Discuss or Drop setting.
 
+**Keyboard.** `J` and `K` go to the next and previous item, which gets an outline. On that item, `Q`, `D` and `X` set Queue, Discuss and Drop, `1` to `9` pick an option, `N` opens the note (`Esc` leaves it), `S` starts and stops **Speak**, `E` shows a row's details and `I` opens its image. The keys are listed at the top of the board. They do nothing while you type a note or have an image open, and items in a collapsed section are skipped.
+
 **Speak** dictates an item's note: click it, talk, click **Stop**. The words are added to whatever the note already holds, so you can mix typing and talking, and edit the result. It uses the browser's own speech recognition and only when that runs on your machine, so the audio never leaves it. The button appears only in a browser that supports this, such as Firefox 162 on a desktop. The first use downloads the browser's speech model. The language is the browser's own. Without the button, Windows voice typing (`Win+H`) works in the note box, but it uses Microsoft's online service.
 
-The browser keeps your choices if you reload the page. The footer counts the decisions. **Copy triage decisions** copies one line of JSON (IDs per decision, chosen options and your notes) to paste into the agent's chat. It also shows the line in case the clipboard is unavailable.
+The browser keeps your choices if you reload the page, and when the agent rebuilds the board with other findings reworded, added or removed. A finding that was itself reworked goes back to its proposed decision, keeps your note, and is marked **changed** until you decide on it again (pressing the same decision is enough). The footer counts the decisions. **Copy triage decisions** copies one line of JSON (IDs per decision, chosen options and your notes) to paste into the agent's chat. It also shows the line in case the clipboard is unavailable.
 
 ### File an issue with evidence
 
