@@ -28,6 +28,7 @@ $RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 # The binding and the branch allowlist come from there too, never from the recovery checkout, which holds the
 # task's own commit (and so whatever it changed in the settings).
 $bindingConfig = Get-QueueConfig
+$script:QueueGateConcurrency = Get-QueueGateConcurrency -Config $bindingConfig
 $queueRepository = Connect-QueueBoundGitHub -Config $bindingConfig -GitHubUser $GitHubUser -RepoRoot $RepoRoot -Write -Git
 try {   # until the end of the script
 $lockPath = Join-Path (Get-QueueRunRoot $RepoRoot) 'queue-host.lock'
@@ -74,7 +75,7 @@ try {
         $gates = @(Set-QueueCheckBaseline -Gates $gates -Baseline (New-QueueCheckBaseline -Mode base -Base $upstream -Head 'HEAD'))
         foreach ($gate in $gates) {
             $index++
-            $outcome = Invoke-QueueGate -RepoRoot $RepoRoot -Gate $gate -LogPath (Join-Path $logs "gate-$candidate-$index") -RunId $run -ProcessLogPath (Join-Path $logs 'processes.log')
+            $outcome = Invoke-QueueGate -Publication -RepoRoot $RepoRoot -Gate $gate -LogPath (Join-Path $logs "gate-$candidate-$index") -RunId $run -ProcessLogPath (Join-Path $logs 'processes.log')
             if (-not $outcome.Passed) { throw "Recovery gate '$($gate.Name)' failed: $($outcome.Detail)" }
         }
     }

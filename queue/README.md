@@ -327,7 +327,9 @@ A task can name its own account with `account: provider:name`; see "Pinning a ta
 
 ### Parallel slots
 
-Tasks run at once, each in its own worktree (`.agent-scratch\worktrees\<issue>`, or under `WorktreesRoot`); `Parallel` sets how many (default 5; `/parallel:<n>` overrides it, `/set:parallel:<n>` changes a running watcher), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
+Tasks run at once, each in its own worktree (`.agent-scratch\worktrees\<issue>`, or under `WorktreesRoot`). `Parallel` sets how many (default 5, `/parallel:<n>` overrides it, `/set:parallel:<n>` changes a running watcher). Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
+
+`queue.GateConcurrency` defaults to **1** across Windows sessions, projects and workers on the machine. Set it to 2 or more in the machine settings if the host can sustain concurrent imports and project checks. Use the same value for every watcher since each competes for the first N named slots. `MaxConcurrentGates` takes precedence when set. Coding and review turns stay parallel. Waiting publication gates get first chance at the next free slot. A gate can wait up to four hours for a slot before its own execution timeout starts at launch.
 
 ### Live settings
 

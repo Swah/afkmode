@@ -1771,7 +1771,7 @@ function Invoke-QueueTask {
                             $i++
                             $name = [string]$gate.Name
                             $outcome = Invoke-QueueGateCached -RepoRoot $work -Gate $gate -LogPath (Join-Path $taskRoot "publication-$candidate-gate-$i") -RunId $runId -ProcessLogPath $processLog `
-                                -Plan $publishPlan -IssueNumber $IssueNumber -Label "integrated candidate $($candidate.Substring(0, [Math]::Min(10, $candidate.Length)))"
+                                -Publication -Plan $publishPlan -IssueNumber $IssueNumber -Label "integrated candidate $($candidate.Substring(0, [Math]::Min(10, $candidate.Length)))"
                             $script:QueueCostTask.data.gates += [bool]$outcome.Passed
                             if ($null -ne $outcome.PSObject.Properties['Reused']) { Write-Host ("Integrated publication gate '{0}': {1}" -f $name, $outcome.Detail) }
                             # Typed, so the host keeps the gate's kind and class (source / infra / stall).

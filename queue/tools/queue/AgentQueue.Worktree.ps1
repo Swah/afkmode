@@ -1,12 +1,6 @@
 Set-StrictMode -Version Latest
 
-# Parallel slots: one git worktree per claimed task, queue-owned junctions for the configured linked folders, and a
-# host-wide limit on concurrent gate runs. Used only by the parallel host (-Parallel 2+); the
-# single-slot queue keeps working in its own checkout.
-
-# Host gate runs allowed at once on this machine, across every slot of every watcher. 0 = no limit
-# (the single-slot queue). Invoke-QueueSlot.ps1 sets it from GateConcurrency.
-$script:QueueGateConcurrency = 0
+# Parallel slots use one git worktree per claimed task and queue-owned junctions for linked folders.
 
 function Get-QueueTaskWorktreePath {
     <# <worktrees root>\<issue> (Get-QueueWorktreesRoot): a bare number, so it never collides with hand-made
@@ -605,50 +599,4 @@ function Remove-QueueStaleKeptWorktrees {
         catch { $done += ("#{0}: kept worktree not removed ({1}): {2}" -f $n, $why, $_.Exception.Message) }
     }
     return $done
-}
-
-# ---- Gate semaphore ---------------------------------------------------------------------------
-
-function Get-QueueGateConcurrency {
-    <# GateConcurrency from the config (GodotGateLimit, its earlier name, still read), default 2. #>
-    param([Parameter(Mandatory)]$Config)
-    foreach ($name in 'GateConcurrency', 'GodotGateLimit') {
-        $value = Get-QueueConfigValue -Config $Config -Name $name -Default $null
-        if ($null -ne $value) { return [int]$value }
-    }
-    return 2
-}
-
-function Enter-QueueGateSlot {
-    <# One of $script:QueueGateConcurrency host-wide named mutexes. A mutex whose holder crashed is
-       abandoned and simply taken. Returns the held mutex, or $null when there is no limit. #>
-    param([int]$TimeoutMinutes = 240, [string]$Note = '')
-    $limit = [int]$script:QueueGateConcurrency
-    if ($limit -le 0) { return $null }
-    $namespace = 'AgentQueueHostGate'
-    $until = (Get-Date).AddMinutes($TimeoutMinutes)
-    $announced = $false
-    while ($true) {
-        for ($i = 0; $i -lt $limit; $i++) {
-            $mutex = New-Object Threading.Mutex($false, "Local\$namespace-$i")
-            $held = $false
-            try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
-            if ($held) { return $mutex }
-            $mutex.Dispose()
-        }
-        if (-not $announced) {
-            Write-Host ("Waiting for a gate slot ({0} at a time on this machine){1}." -f $limit, $(if ($Note) { ": $Note" } else { '' }))
-            Write-QueueStep -Step 'waiting for a gate slot' -Detail ("{0} at a time on this machine{1}" -f $limit, $(if ($Note) { "; $Note" } else { '' }))
-            $announced = $true
-        }
-        if ((Get-Date) -ge $until) { throw "No gate slot freed up within $TimeoutMinutes minutes." }
-        Start-Sleep -Seconds 3
-    }
-}
-
-function Exit-QueueGateSlot {
-    param($Mutex)
-    if ($null -eq $Mutex) { return }
-    try { $Mutex.ReleaseMutex() } catch { }
-    $Mutex.Dispose()
 }

@@ -1,5 +1,6 @@
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentQueue.Godot.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.GateSlots.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Publication.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.HostArtifact.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Antigravity.ps1')
@@ -606,7 +607,7 @@ function Invoke-QueueGate {
        so when it ends, passes, fails or times out, whatever it started is stopped too: windows
        are asked to close, then what is left is ended. ProcessLogPath records each one. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)]$Gate, [Parameter(Mandatory)][string]$LogPath,
-        [string]$RunId = '', [string]$ProcessLogPath = '', [int]$CloseGraceSeconds = 5, [string]$Label = '', [switch]$NoGateSlot, [switch]$CheckFallback)
+        [string]$RunId = '', [string]$ProcessLogPath = '', [int]$CloseGraceSeconds = 5, [string]$Label = '', [switch]$NoGateSlot, [switch]$CheckFallback, [switch]$Publication)
     # A project check is built here, not read from configuration: the program, the arguments and the baseline
     # (AgentQueue.Checks.ps1). Its launch is approved by shape below instead of by the game-launch patterns.
     $isCheck = Test-QueueCheckGate $Gate
@@ -687,16 +688,15 @@ function Invoke-QueueGate {
     $timedOut = $false
     $exitCode = -1
     $clock = New-Object Diagnostics.Stopwatch
-    # Parallel slots: at most GateConcurrency gate runs (import, preflight) at once on this
-    # machine, whatever -Parallel is (AgentQueue.Worktree.ps1). The single-slot queue has no limit.
     $gateSlot = $null
-    # NoGateSlot: the caller holds a semaphore of its own (the map proof, AgentQueue.HostArtifact.ps1).
-    if (-not $NoGateSlot -and (Get-Command Enter-QueueGateSlot -ErrorAction SilentlyContinue)) {
-        $gateSlot = Enter-QueueGateSlot -Note "$gateName in $RepoRoot"
-    }
-    # The step from here on is the gate itself (a wait for a gate slot was its own step).
-    Write-QueueStep -Step 'gating' -Detail $(if ($Label) { "$gateName ($Label)" } else { $gateName })
     try {
+        # The engine's offline credential check launches a gate inside the parent gate.
+        # Reuse that slot or a single-slot host would wait on itself.
+        $parentMarker = ConvertFrom-QueueRunMarker -Value $env:AGENT_QUEUE_RUN
+        if (-not $NoGateSlot -and ($null -eq $parentMarker -or $parentMarker.Role -notlike 'gate:*')) {
+            $gateSlot = Enter-QueueGateSlot -Publication:$Publication -Note "$gateName in $RepoRoot"
+        }
+        Write-QueueStep -Step 'gating' -Detail $(if ($Label) { "$gateName ($Label)" } else { $gateName })
         $outFile = [IO.File]::Open($stdout, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
         $errFile = [IO.File]::Open($stderr, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite)
         if (-not $process.Start()) { throw "Failed to start $command" }
@@ -715,22 +715,26 @@ function Invoke-QueueGate {
         else { $timedOut = $true }
     }
     finally {
-        # Passed, failed, timed out or interrupted: nothing the gate started outlives it.
         try {
-            $phase = if ($timedOut) { "gate '$gateName' timed out" } else { "gate '$gateName' ended" }
-            $null = Invoke-QueueProcessSweep -ExactMarker $marker -Job $job -NoAudit -Phase $phase `
-                -LogPath $ProcessLogPath -GraceSeconds $CloseGraceSeconds -OwnedPrefix $RepoRoot
+            # Passed, failed, timed out or interrupted: nothing the gate started outlives it.
+            if ($clock.IsRunning) {
+                $clock.Stop()
+                try {
+                    $phase = if ($timedOut) { "gate '$gateName' timed out" } else { "gate '$gateName' ended" }
+                    $null = Invoke-QueueProcessSweep -ExactMarker $marker -Job $job -NoAudit -Phase $phase `
+                        -LogPath $ProcessLogPath -GraceSeconds $CloseGraceSeconds -OwnedPrefix $RepoRoot
+                }
+                catch { Write-Warning "Could not clean up after gate '$gateName': $($_.Exception.Message)" }
+                try { if (-not $process.HasExited) { $process.Kill() } } catch { }
+            }
+            if ($copies.Count -gt 0) { try { $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$copies, 10000) } catch { } }
+            foreach ($file in @($outFile, $errFile)) { if ($null -ne $file) { try { $file.Dispose() } catch { } } }
+            $job.Release()
+            $job.Dispose()
+            $process.Dispose()
         }
-        catch { Write-Warning "Could not clean up after gate '$gateName': $($_.Exception.Message)" }
-        try { if (-not $process.HasExited) { $process.Kill() } } catch { }
-        if ($copies.Count -gt 0) { try { $null = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]$copies, 10000) } catch { } }
-        foreach ($file in @($outFile, $errFile)) { if ($null -ne $file) { try { $file.Dispose() } catch { } } }
-        $job.Release()
-        $job.Dispose()
-        $process.Dispose()
-        if (Get-Command Exit-QueueGateSlot -ErrorAction SilentlyContinue) { Exit-QueueGateSlot -Mutex $gateSlot }
+        finally { Exit-QueueGateSlot -Mutex $gateSlot }
     }
-    $clock.Stop()
     $seconds = [int]$clock.Elapsed.TotalSeconds
     $tail = ''
     if (Test-Path -LiteralPath $stdout) { $tail = ((Get-Content -LiteralPath $stdout -Tail 25) -join "`n") }
@@ -751,7 +755,7 @@ function Invoke-QueueGate {
             foreach ($key in @($Gate.Keys)) { $second[$key] = $Gate[$key] }
             $second['CheckBaseline'] = New-QueueCheckBaseline -Mode base -Base ([string]$baseline['Base']) -Note 'the session snapshot was unavailable'
             return (Invoke-QueueGate -RepoRoot $RepoRoot -Gate $second -LogPath ($LogPath + '-base') -RunId $RunId -ProcessLogPath $ProcessLogPath `
-                    -CloseGraceSeconds $CloseGraceSeconds -Label $Label -NoGateSlot:$NoGateSlot -CheckFallback)
+                    -CloseGraceSeconds $CloseGraceSeconds -Label $Label -Publication:$Publication -NoGateSlot:$NoGateSlot -CheckFallback)
         }
         return $checkOutcome
     }
@@ -1292,7 +1296,7 @@ function Invoke-QueueGateCached {
        and a pass is recorded under the input key the plan computed before the round. No plan: the
        gate simply runs. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)]$Gate, [Parameter(Mandatory)][string]$LogPath,
-        [string]$RunId = '', [string]$ProcessLogPath = '', $Plan = $null, [int]$IssueNumber = 0, [string]$Label = '')
+        [string]$RunId = '', [string]$ProcessLogPath = '', $Plan = $null, [int]$IssueNumber = 0, [string]$Label = '', [switch]$Publication)
     $name = [string]$Gate.Name
     if ($null -ne $Plan -and $Plan.Passes.ContainsKey($name)) {
         $pass = $Plan.Passes[$name]
@@ -1301,7 +1305,7 @@ function Invoke-QueueGateCached {
         $outcome | Add-Member -NotePropertyName Reused -NotePropertyValue $pass
         return $outcome
     }
-    $outcome = Invoke-QueueGate -RepoRoot $RepoRoot -Gate $Gate -LogPath $LogPath -RunId $RunId -ProcessLogPath $ProcessLogPath -Label $Label
+    $outcome = Invoke-QueueGate -RepoRoot $RepoRoot -Gate $Gate -LogPath $LogPath -RunId $RunId -ProcessLogPath $ProcessLogPath -Label $Label -Publication:$Publication
     $key = if ($null -ne $Plan -and $Plan.Keys.ContainsKey($name)) { [string]$Plan.Keys[$name] } else { '' }
     if ($outcome.Passed -and $key -and $Plan.StateRoot) {
         try { Add-QueueGatePass -StateRoot $Plan.StateRoot -Key $key -Entry @{ gate = $name; tree = [string]$Plan.Tree; at = (Get-Date).ToString('o'); run = $RunId; issue = $IssueNumber; seconds = [int]$outcome.Seconds } }

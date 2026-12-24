@@ -99,7 +99,7 @@
     WorktreesRoot  = ''
     # Host gate runs at once on this machine, across all slots, whatever Parallel is (four parallel
     # suites once took 45 minutes each).
-    GateConcurrency = 2
+    GateConcurrency = 1
     # The read-only local dashboard (README.md, "Dashboard"): every project's runs and complete logs at
     # http://127.0.0.1:<Port>/. AutoStart: a parallel watcher starts it hidden when it is not running.
     # OpenOnStart: that watcher start also opens the page in the default browser, once (never per task);

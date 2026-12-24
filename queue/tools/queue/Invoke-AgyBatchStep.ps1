@@ -39,6 +39,7 @@ foreach ($modulePath in @(Get-QueueModulePaths -Profile 'batch')) { . $modulePat
 $repoRoot = if ($Root) { [IO.Path]::GetFullPath($Root) } else { Get-QueueRepoRoot }
 $configRoot = if (Test-Path -LiteralPath (Join-Path $repoRoot '.afkmode\config.yml') -PathType Leaf) { $repoRoot } else { Get-QueueRepoRoot }
 $config = Get-QueueConfig -RepoRoot $configRoot
+$script:QueueGateConcurrency = Get-QueueGateConcurrency -Config $config
 $script:AgyValidationVerbNames = @(Get-AgyValidationVerbNames -Config $config)
 if (@('init', 'status', 'next', 'claim', 'gate', 'publish', 'park', 'cleanup', 'summary') + $script:AgyValidationVerbNames -cnotcontains $Command) {
     throw "Unknown command '$Command'. Commands: init, status, next, claim, gate, publish, park, cleanup, summary$(if ($script:AgyValidationVerbNames.Count) { ', ' + ($script:AgyValidationVerbNames -join ', ') })."
@@ -221,7 +222,7 @@ function Remove-BatchWorktreeSafe {
 }
 
 function Invoke-BatchGatesForDir {
-    param([string]$Dir, [string]$BaseSha, [string]$RunId, [int]$IssueNumber, [string]$Where, [switch]$OnlyChecks, [string]$Head = '', [switch]$SkipCheckGates)
+    param([string]$Dir, [string]$BaseSha, [string]$RunId, [int]$IssueNumber, [string]$Where, [switch]$OnlyChecks, [string]$Head = '', [switch]$SkipCheckGates, [switch]$Publication)
     foreach ($modulePath in @(Get-QueueModulePaths -Profile 'process')) { . $modulePath }
     $changed = @(Get-QueueChangedPaths -RepoRoot $Dir -Base $BaseSha -Head $Head)
     $selection = Select-QueueGates -Config $config -ChangedPaths $changed -SkipCheckGates:$SkipCheckGates
@@ -245,8 +246,8 @@ function Invoke-BatchGatesForDir {
     $failedOutcome = $null
     $failedName = ''
     foreach ($gate in $selected) {
-        $res = if ($null -ne $checkPlan -and @($selectedChecks | Where-Object { [string]$_.Name -ceq [string]$gate.Name }).Count -gt 0) { Invoke-QueueGateCached -RepoRoot $Dir -Gate $gate -LogPath (Join-Path $logDir ([string]$gate.Name)) -RunId $RunId -Plan $checkPlan -IssueNumber $IssueNumber }
-            else { Invoke-QueueGate -RepoRoot $Dir -Gate $gate -LogPath (Join-Path $logDir ([string]$gate.Name)) -RunId $RunId }
+        $res = if ($null -ne $checkPlan -and @($selectedChecks | Where-Object { [string]$_.Name -ceq [string]$gate.Name }).Count -gt 0) { Invoke-QueueGateCached -Publication:$Publication -RepoRoot $Dir -Gate $gate -LogPath (Join-Path $logDir ([string]$gate.Name)) -RunId $RunId -Plan $checkPlan -IssueNumber $IssueNumber }
+            else { Invoke-QueueGate -Publication:$Publication -RepoRoot $Dir -Gate $gate -LogPath (Join-Path $logDir ([string]$gate.Name)) -RunId $RunId }
         $ok = [bool]$res.Passed
         $kind = Get-QueueGateKind -Outcome $res
         $snippet = if ($ok) { '' } else {
@@ -689,13 +690,13 @@ switch ($Command) {
         $verifyBlock = {
             param([string]$UpstreamSha, [string]$CandidateSha)
             if (Test-QueueCandidateNeedsGates -RepoRoot $wt -Upstream $UpstreamSha -Head $CandidateSha) {
-                $g = Invoke-BatchGatesForDir -Dir $wt -BaseSha $UpstreamSha -Head 'HEAD' -RunId $runId -IssueNumber $Issue -Where "agy-merge-$BatchId" -SkipCheckGates:(-not $runCheckGates)
+                $g = Invoke-BatchGatesForDir -Publication -Dir $wt -BaseSha $UpstreamSha -Head 'HEAD' -RunId $runId -IssueNumber $Issue -Where "agy-merge-$BatchId" -SkipCheckGates:(-not $runCheckGates)
                 # Typed, so a source failure and a machine failure stay distinct (README.md, "Gate classes at publication").
                 if (-not $g.Passed) { throw (New-QueuePublicationGateError -Gate $g.GateName -Outcome $g.Outcome -Upstream $UpstreamSha -Candidate $CandidateSha) }
             }
             elseif ($runCheckGates) {
                 # A fast-forward of the task's commits: the project's checks still judge it against the upstream (Base..HEAD).
-                $g = Invoke-BatchGatesForDir -Dir $wt -BaseSha $UpstreamSha -Head 'HEAD' -RunId $runId -IssueNumber $Issue -Where "agy-check-$BatchId" -OnlyChecks
+                $g = Invoke-BatchGatesForDir -Publication -Dir $wt -BaseSha $UpstreamSha -Head 'HEAD' -RunId $runId -IssueNumber $Issue -Where "agy-check-$BatchId" -OnlyChecks
                 if (-not $g.Passed) { throw (New-QueuePublicationGateError -Gate $g.GateName -Outcome $g.Outcome -Upstream $UpstreamSha -Candidate $CandidateSha) }
             }
         }
