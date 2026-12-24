@@ -467,9 +467,11 @@ switch ($Command) {
         $branch = "agy/issue-$Issue-$shortRun"
         $scratch = Join-Path (Join-Path $repoRoot '.agent-scratch') ("agy-batch-$BatchId-$Issue")
         $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $wt)
-        $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'add', '-q', '-B', $branch, $wt, "origin/$target")
-        $null = Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('config', 'core.longpaths', 'true')
-        try { Sync-QueueLfsObjects -RepoRoot $wt -Branch $target } catch { Write-Warning "LFS sync skipped: $($_.Exception.Message)" }
+        Invoke-QueueCheckout -Action {
+            $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'add', '-q', '-B', $branch, $wt, "origin/$target")
+            $null = Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('config', 'core.longpaths', 'true')
+            try { Sync-QueueLfsObjects -RepoRoot $wt -Branch $target } catch { Write-Warning "LFS sync skipped: $($_.Exception.Message)" }
+        }
         $null = Initialize-QueueWorktreeLinks -RepoRoot $repoRoot -Worktree $wt
         $null = New-Item -ItemType Directory -Force -Path $scratch
         $gdignore = Join-Path $scratch '.gdignore'

@@ -66,6 +66,8 @@ Click a run to read its slot trace from line one. Use the file selector for prov
 The viewer loads chunks, renders visible lines and searches loaded text. **Follow** tracks new output until you scroll back.
 **Raw** and **Download** serve the original bytes. Bookmark the page to reopen the same run and file.
 
+Watchers on the same PC create worktrees one at a time, including any Git LFS fetch. A slot shows `waiting for another checkout`, then `syncing` when its turn starts. If no checkout finishes for 30 minutes, waiting slots proceed anyway. Agents still run in parallel.
+
 Retries and normal worktree cleanup keep `.agent-run/slots/<issue>-<run>.log`, `.agent-run/task-<issue>-<run>/` and the queue ledger. The hourly sweep can retire unneeded task folders after seven days.
 Only `slots/<issue>.json` describes the current slot. Missing or never-recorded logs cannot be recovered.
 Legacy serial runs may have only provider output. A missing process marks a stale slot interrupted. Missing outcomes are shown as unknown.
