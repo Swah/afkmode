@@ -148,6 +148,8 @@ function New-QueueTaskWorktree {
         if ($ancestry.ExitCode -ne 0) { throw "Deferred review base $ReviewBase no longer belongs to $start." }
         $start = $ReviewBase
     }
+    # Fetch and concurrent slots can consume space since the host picked this issue.
+    Assert-QueueDiskSpace -RepoRoot $RepoRoot -Config (Get-QueueConfig -RepoRoot $RepoRoot) -Worktree
     $null = Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'add', '-q', '-B', $branch, $path, $start)
     $null = Invoke-QueueGitChecked -RepoRoot $path -Arguments @('config', 'core.longpaths', 'true')
     Sync-QueueLfsObjects -RepoRoot $path -Branch $Target

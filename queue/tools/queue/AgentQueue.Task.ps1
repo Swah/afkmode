@@ -4,6 +4,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentQueue.Findings.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Completion.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Browser.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.Disk.ps1')
 
 # One task from claim to outcome. The host does every git and GitHub mutation; the agent only edits files.
 
@@ -638,6 +639,13 @@ function Invoke-QueueTask {
     if ($DeadlineUtc -ne [datetime]::MinValue -and (Test-QueueScheduleDeadline $DeadlineUtc)) { return $deadlineOutcome }
     $work = $RepoRoot
     $resumed = $null
+    try { Assert-QueueDiskSpace -RepoRoot $RepoRoot -Config $Config -Worktree:$Worktree }
+    catch {
+        $reason = $_.Exception.Message
+        $retry = (Get-Date).AddMinutes(1)
+        & $notStarted $reason 'wait' $retry
+        return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $retry; Reason = $reason; SkipWorktreeCleanup = $true }
+    }
     try {
         $null = Assert-QueueGitLfsReady -RepoRoot $RepoRoot
         if ($Worktree) {
@@ -693,6 +701,14 @@ function Invoke-QueueTask {
         & $notStarted 'the issue was taken or changed before this watcher could claim it' 'withdrawn' ((Get-Date).AddSeconds(30))
         & $dropWorktree
         return [pscustomobject]@{ Outcome = 'wait'; RetryAt = (Get-Date).AddSeconds(30); Reason = "#$IssueNumber was taken or changed before this watcher could claim it." }
+    }
+    # Checkout and LFS downloads may themselves have consumed the remaining headroom.
+    try { Assert-QueueDiskSpace -RepoRoot $RepoRoot -Config $Config -Worktree:$Worktree }
+    catch {
+        $reason = $_.Exception.Message
+        $retry = (Get-Date).AddMinutes(1)
+        & $notStarted $reason 'wait' $retry
+        return [pscustomobject]@{ Outcome = 'wait'; RetryAt = $retry; Reason = $reason }
     }
     $claimText = if ($reviewResume) { 'Claimed by the local agent queue to resume independent review.' }
     else { "Claimed by the local agent queue: ``$($account.Provider)`` / ``$($account.Name)`` / ``$(if ($model.Model) { $model.Model } else { 'cli default' })``." }

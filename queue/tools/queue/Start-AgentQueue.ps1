@@ -260,9 +260,17 @@ if ($DryRun) {
         $sleep = $PollSeconds
         try {
             # Also catches tasks closed elsewhere, including while this watcher is idle.
-            if (-not $NoPublish -and [DateTime]::UtcNow -ge $nextBranchCleanup) {
-                Remove-QueueObsoleteRecoveryBranches -RepoRoot $repoRoot -Repository $Repository
+            if ([DateTime]::UtcNow -ge $nextBranchCleanup) {
+                if (-not $NoPublish) { Remove-QueueObsoleteRecoveryBranches -RepoRoot $repoRoot -Repository $Repository }
+                Remove-QueueStaleRunLogs -RepoRoot $repoRoot
                 $nextBranchCleanup = [DateTime]::UtcNow.AddHours(1)
+            }
+            try { Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config }
+            catch {
+                Write-Warning "New claims paused. $($_.Exception.Message) Retrying in $PollSeconds seconds."
+                if ($Once) { break }
+                Wait-QueueScheduleTick -Seconds $PollSeconds -DeadlineUtc $deadlineUtc -WakePath $wakePath
+                continue
             }
             Invoke-QueueAddonMaintenance -StateRoot $runRoot -Repository $Repository -Config $config -Idle:$wasIdle -NoPublish:$NoPublish
             $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent -RunnerAccount $Account -Deferred $pinWaits
