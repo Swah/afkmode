@@ -76,7 +76,7 @@
     # claude opus|sonnet|fable (resolved in AgentQueue.Accounts.ps1).
     Models = @{
         claude = @{ low = @{ Model = 'claude-sonnet-5-6'; Effort = 'medium' }; high = @{ Model = 'claude-opus-5-6'; Effort = 'high' }; complex = @{ Model = 'claude-opus-5-6'; Effort = 'high' } }
-        codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.2-sol'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' } }
+        codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' } }
         qwen   = @{ low = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' }; high = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' } }
         # Gemini slugs only (`agy models`); the slug carries the thinking level.
         antigravity = @{ low = @{ Model = 'gemini-4-hydrogen-medium'; Effort = 'none' }; high = @{ Model = 'gemini-4-neon-high'; Effort = 'none' } }
