@@ -118,6 +118,54 @@ function Remove-QueueWorktreeLinks {
     return $removed
 }
 
+function Invoke-QueueCheckout {
+    <# Runs Action (one full checkout) while no other queue checkout runs on this machine. The lock only
+       spares the disk: when it cannot be opened or the wait runs out, Action runs without it. #>
+    param([Parameter(Mandatory)][scriptblock]$Action, [string]$SyncDetail = '')
+    # All repositories and Windows sessions share the disk. Wake every waiter on each
+    # handoff so a busy queue gets a fresh timeout per checkout ahead of it.
+    $mutex = $null
+    $completed = $null
+    $held = $false
+    try {
+        try {
+            $mutex = [Threading.Mutex]::new($false, 'Global\AgentQueueCheckout')
+            $completed = [Threading.EventWaitHandle]::new($false, 'ManualReset', 'Global\AgentQueueCheckoutCompleted')
+        }
+        catch [UnauthorizedAccessException] {
+            # Created by an elevated watcher or another Windows user.
+            Write-Warning 'The checkout lock belongs to another user or an elevated process. Continuing without it.'
+            & $Action
+            return
+        }
+        try { $held = $mutex.WaitOne(0) }
+        catch [Threading.AbandonedMutexException] { $held = $true }
+        if (-not $held) {
+            if ($SyncDetail) { Write-QueueStep -Step 'waiting for another checkout' -Detail $SyncDetail }
+            $handles = [Threading.WaitHandle[]]@($mutex, $completed)
+            do {
+                try { $result = [Threading.WaitHandle]::WaitAny($handles, [TimeSpan]::FromMinutes(30)) }
+                catch [Threading.AbandonedMutexException] { $result = 0 }
+            } while ($result -eq 1)
+            $held = $result -eq 0
+            if (-not $held) { Write-Warning 'No checkout completed in 30 minutes. Continuing without the checkout lock.' }
+            if ($SyncDetail) { Write-QueueStep -Step 'syncing' -Detail $SyncDetail }
+        }
+        & $Action
+    }
+    finally {
+        if ($held) {
+            try {
+                $null = $completed.Set()
+                $null = $completed.Reset()
+            }
+            finally { $mutex.ReleaseMutex() }
+        }
+        if ($completed) { $completed.Dispose() }
+        if ($mutex) { $mutex.Dispose() }
+    }
+}
+
 function New-QueueTaskWorktree {
     <# The worktree of one claimed task: queue/issue-<n> made (or reset) from origin/<target>, so no
        branch is checked out twice and the target branch is never checked out at all. #>
@@ -148,11 +196,13 @@ function New-QueueTaskWorktree {
         if ($ancestry.ExitCode -ne 0) { throw "Deferred review base $ReviewBase no longer belongs to $start." }
         $start = $ReviewBase
     }
-    # Fetch and concurrent slots can consume space since the host picked this issue.
-    Assert-QueueDiskSpace -RepoRoot $RepoRoot -Config (Get-QueueConfig -RepoRoot $RepoRoot) -Worktree
-    $null = Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'add', '-q', '-B', $branch, $path, $start)
-    $null = Invoke-QueueGitChecked -RepoRoot $path -Arguments @('config', 'core.longpaths', 'true')
-    Sync-QueueLfsObjects -RepoRoot $path -Branch $Target
+    Invoke-QueueCheckout -SyncDetail "worktree of #$IssueNumber from origin/$Target" -Action {
+        # Earlier checkouts may have consumed space while we waited.
+        Assert-QueueDiskSpace -RepoRoot $RepoRoot -Config (Get-QueueConfig -RepoRoot $RepoRoot) -Worktree
+        $null = Invoke-QueueGitChecked -RepoRoot $RepoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'add', '-q', '-B', $branch, $path, $start)
+        $null = Invoke-QueueGitChecked -RepoRoot $path -Arguments @('config', 'core.longpaths', 'true')
+        Sync-QueueLfsObjects -RepoRoot $path -Branch $Target
+    }
     $links = @(Initialize-QueueWorktreeLinks -RepoRoot $RepoRoot -Worktree $path)
     return [pscustomobject]@{ Path = $path; Branch = $branch; BaseSha = (Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD')); Links = $links }
 }

@@ -105,6 +105,11 @@ function Write-QueueStep {
 function Invoke-Native {
     <# Runs a native command; returns ExitCode and merged Output. Never throws on a non-zero exit. #>
     param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @(), [string]$WorkingDirectory = '')
+    # Both tools emit UTF-8 even when a slot inherits an OEM console. Use explicit stream
+    # decoding and a Unicode argument string without changing the watcher's console code page.
+    if ([IO.Path]::GetFileName($File) -in @('git', 'git.exe', 'gh', 'gh.exe')) {
+        return (Invoke-QueueQuotedNative -File $File -Arguments $Arguments -WorkingDirectory $WorkingDirectory)
+    }
     # Windows PowerShell 5.1 (and Legacy argument passing) does not escape a double quote inside an argument:
     # gh received an issue title with quotes as loose words. Such a call is started with C runtime quoting instead.
     $mode = Get-Variable -Name PSNativeCommandArgumentPassing -ValueOnly -ErrorAction SilentlyContinue
@@ -180,7 +185,8 @@ function Invoke-QueueQuotedNative {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         $process.WaitForExit()
-        $output = (($stdout.Result.TrimEnd(), $stderr.Result.TrimEnd()) | Where-Object { $_ }) -join "`n"
+        # Lines end in LF, as in Invoke-Native.
+        $output = ((($stdout.Result.TrimEnd(), $stderr.Result.TrimEnd()) | Where-Object { $_ }) -join "`n").Replace("`r`n", "`n")
         return [pscustomobject]@{ ExitCode = $process.ExitCode; Output = (Protect-QueueGitHubText $output.Trim()) }
     }
     finally { $process.Dispose() }

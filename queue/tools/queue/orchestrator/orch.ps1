@@ -154,7 +154,10 @@ function Invoke-Claim {
     if (-not (Test-Path -LiteralPath $wt)) {
         $exists = (Invoke-QueueGit -RepoRoot $repoRoot -Arguments @('rev-parse', '--verify', '--quiet', "refs/heads/$branch")).ExitCode -eq 0
         $add = if ($exists) { @('worktree', 'add', $wt, $branch) } else { @('worktree', 'add', '-b', $branch, $wt, "origin/$target") }
-        $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments $add
+        Invoke-QueueCheckout -Action {
+            Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
+            $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments $add
+        }
     }
     Initialize-Links -Dir $wt
     $agentRun = Join-Path $wt '.agent-run'
@@ -454,9 +457,11 @@ function Invoke-Publish {
     $pub = Join-Path $wtRoot 'orch-publish'
     Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
     $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('fetch', 'origin')
-    Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
-    if (-not (Test-Path -LiteralPath $pub)) { $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('worktree', 'add', '--detach', $pub, "origin/$target") }
-    else { $null = Invoke-QueueGitChecked -RepoRoot $pub -Arguments @('checkout', '-q', '--detach', "origin/$target") }
+    Invoke-QueueCheckout -Action {
+        Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
+        if (-not (Test-Path -LiteralPath $pub)) { $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('worktree', 'add', '--detach', $pub, "origin/$target") }
+        else { $null = Invoke-QueueGitChecked -RepoRoot $pub -Arguments @('checkout', '-q', '--detach', "origin/$target") }
+    }
     Initialize-Links -Dir $pub
     $targetSha = (Invoke-QueueGitChecked -RepoRoot $pub -Arguments @('rev-parse', 'HEAD')).Trim()
     $merge = Invoke-QueueGit -RepoRoot $pub -Arguments @('merge', '--no-edit', $taskSha)

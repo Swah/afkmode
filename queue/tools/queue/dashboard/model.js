@@ -377,7 +377,9 @@ function scanProject(project, { days = 3, now = Date.now(), costs = new Map() } 
     }
     const notes = [...c.notes];
     if (!trace) notes.push('readable slot trace unavailable on disk');
-    if (!taskDir) notes.push('task folder unavailable on disk');
+    // The slot creates its task folder once the claim is won, after it chose an account and checked out its worktree.
+    const beforeClaim = c.state === 'running' && ['reserved', 'account'].includes(record.phase);
+    if (!taskDir && !beforeClaim) notes.push('task folder unavailable on disk');
     const title = record?.title || l?.end?.title || l?.interrupted?.title || d.title || '';
     if (!title) notes.push('title not recorded locally');
     if (c.state === 'running' && watcherFile && watcherUpdated && now - watcherUpdated > 180000) notes.push('the watcher has not updated watcher.json for over 3 minutes');
