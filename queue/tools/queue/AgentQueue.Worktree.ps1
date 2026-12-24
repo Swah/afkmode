@@ -1,22 +1,14 @@
 Set-StrictMode -Version Latest
 
-# Parallel slots: one git worktree per claimed task, queue-owned junctions for the configured linked folders, and a
-# host-wide limit on concurrent gate runs. Used only by the parallel host (-Parallel 2+); the
-# single-slot queue keeps working in its own checkout.
-
-# Host gate runs allowed at once on this machine, across every slot of every watcher. 0 = no limit
-# (the single-slot queue). Invoke-QueueSlot.ps1 sets it from GateConcurrency.
-$script:QueueGateConcurrency = 0
-
-function Get-QueueWorktreesRoot {
-    param([Parameter(Mandatory)][string]$RepoRoot)
-    return (Join-Path $RepoRoot '.agent-scratch\worktrees')
-}
+# Parallel slots use one git worktree per claimed task and queue-owned junctions for linked folders.
 
 function Get-QueueTaskWorktreePath {
-    <# .agent-scratch\worktrees\<issue>: a bare number, so it never collides with hand-made
-       issue-<n> worktrees of an interactive session. #>
+    <# <worktrees root>\<issue> (Get-QueueWorktreesRoot): a bare number, so it never collides with hand-made
+       issue-<n> worktrees of an interactive session. A worktree already in the default folder stays the issue's
+       until it is removed, so setting WorktreesRoot never strands running or kept work. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber)
+    $default = Join-Path (Get-QueueDefaultWorktreesRoot -RepoRoot $RepoRoot) ([string]$IssueNumber)
+    if (Test-Path -LiteralPath $default) { return $default }
     return (Join-Path (Get-QueueWorktreesRoot -RepoRoot $RepoRoot) ([string]$IssueNumber))
 }
 
@@ -143,12 +135,13 @@ function New-QueueTaskWorktree {
         if ($dirty.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace([string]$dirty.Output) -and $inTarget.ExitCode -eq 0) {
             $dropped = Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $Target
             if ($dropped.removed) { Write-Warning "Removed the empty leftover worktree of #$IssueNumber at $path." }
+            $path = Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber
         }
     }
     if (Test-Path -LiteralPath $path) {
         throw "A worktree for #$IssueNumber already exists at $path; the slot recovery must preserve and remove it first."
     }
-    New-Item -ItemType Directory -Force -Path (Get-QueueWorktreesRoot -RepoRoot $RepoRoot) | Out-Null
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
     $start = "origin/$Target"
     if ($ReviewBase) {
         $ancestry = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('merge-base', '--is-ancestor', $ReviewBase, $start)
@@ -554,11 +547,12 @@ function Remove-QueueStaleKeptWorktrees {
        returns the issue (labels, state). Slots in Busy are never touched. Returns what it did. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [int[]]$Busy = @(), [scriptblock]$IssueState = $null, [string]$Target = 'main', [switch]$NoPublish, [datetime]$Now = (Get-Date))
     $done = @()
-    $root = Get-QueueWorktreesRoot -RepoRoot $RepoRoot
-    if (-not (Test-Path -LiteralPath $root)) { return $done }
-    foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' })) {
+    $roots = @(Get-QueueWorktreesRoots -RepoRoot $RepoRoot | Where-Object { Test-Path -LiteralPath $_ })
+    if ($roots.Count -eq 0) { return $done }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $roots -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' })) {
         $n = [int]$dir.Name
         if ($Busy -contains $n) { continue }
+        if ($dir.FullName -ine (Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $n)) { continue }
         $kept = Read-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $dir.FullName)
         if ($null -eq $kept) {
             # A folder git does not know is not the queue's to remove (Get-QueueKeptWorktreeState says so at the next claim).
@@ -605,50 +599,4 @@ function Remove-QueueStaleKeptWorktrees {
         catch { $done += ("#{0}: kept worktree not removed ({1}): {2}" -f $n, $why, $_.Exception.Message) }
     }
     return $done
-}
-
-# ---- Gate semaphore ---------------------------------------------------------------------------
-
-function Get-QueueGateConcurrency {
-    <# GateConcurrency from the config (GodotGateLimit, its earlier name, still read), default 2. #>
-    param([Parameter(Mandatory)]$Config)
-    foreach ($name in 'GateConcurrency', 'GodotGateLimit') {
-        $value = Get-QueueConfigValue -Config $Config -Name $name -Default $null
-        if ($null -ne $value) { return [int]$value }
-    }
-    return 2
-}
-
-function Enter-QueueGateSlot {
-    <# One of $script:QueueGateConcurrency host-wide named mutexes. A mutex whose holder crashed is
-       abandoned and simply taken. Returns the held mutex, or $null when there is no limit. #>
-    param([int]$TimeoutMinutes = 240, [string]$Note = '')
-    $limit = [int]$script:QueueGateConcurrency
-    if ($limit -le 0) { return $null }
-    $namespace = 'AgentQueueHostGate'
-    $until = (Get-Date).AddMinutes($TimeoutMinutes)
-    $announced = $false
-    while ($true) {
-        for ($i = 0; $i -lt $limit; $i++) {
-            $mutex = New-Object Threading.Mutex($false, "Local\$namespace-$i")
-            $held = $false
-            try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
-            if ($held) { return $mutex }
-            $mutex.Dispose()
-        }
-        if (-not $announced) {
-            Write-Host ("Waiting for a gate slot ({0} at a time on this machine){1}." -f $limit, $(if ($Note) { ": $Note" } else { '' }))
-            Write-QueueStep -Step 'waiting for a gate slot' -Detail ("{0} at a time on this machine{1}" -f $limit, $(if ($Note) { "; $Note" } else { '' }))
-            $announced = $true
-        }
-        if ((Get-Date) -ge $until) { throw "No gate slot freed up within $TimeoutMinutes minutes." }
-        Start-Sleep -Seconds 3
-    }
-}
-
-function Exit-QueueGateSlot {
-    param($Mutex)
-    if ($null -eq $Mutex) { return }
-    try { $Mutex.ReleaseMutex() } catch { }
-    $Mutex.Dispose()
 }

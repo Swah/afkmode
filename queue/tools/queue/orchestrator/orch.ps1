@@ -24,7 +24,7 @@ param(
     [string]$Repository = '',
     # GitHub account to act as (default: GitHubUser of the queue settings).
     [string]$GitHubUser = '',
-    # The checkout whose .agent-run\ and .agent-scratch\worktrees\ hold the queue state. Default: this script's checkout.
+    # The checkout whose .agent-run\ and task worktrees hold the queue state. Default: this script's checkout.
     [string]$Root = ''
 )
 
@@ -40,9 +40,10 @@ foreach ($module in 'Common', 'Accounts', 'Quota', 'Git', 'Worktree', 'Godot', '
 
 $repoRoot = if ($Root) { [IO.Path]::GetFullPath($Root) } else { Get-QueueRepoRoot }
 $config = Get-QueueConfig -RepoRoot $repoRoot
+$script:QueueGateConcurrency = Get-QueueGateConcurrency -Config $config
 $runRoot = Get-QueueRunRoot -RepoRoot $repoRoot          # shared with the code queue: account state
 $orchRoot = Join-Path $runRoot 'orchestrator'
-$wtRoot = Join-Path $repoRoot '.agent-scratch\worktrees'
+$wtRoot = Get-QueueWorktreesRoot -RepoRoot $repoRoot
 New-Item -ItemType Directory -Force -Path $orchRoot, $wtRoot | Out-Null
 $Repository = Connect-QueueBoundGitHub -Config $config -GitHubUser $GitHubUser -Repository $Repository -RepoRoot $repoRoot `
     -Write:($Command -in @('claim', 'run', 'publish', 'park')) -Git:($Command -in @('claim', 'sync', 'publish', 'park'))
@@ -50,7 +51,12 @@ $doneLabels = @('agent:ready', 'agent:running', 'agent:done', 'agent:blocked', '
 
 function Out-Line { param($Value) $Value | ConvertTo-Json -Compress -Depth 8 }
 function Get-Prop { param($Object, [string]$Name) if ($null -ne $Object -and $Object.PSObject.Properties.Name -contains $Name) { return $Object.$Name } return $null }
-function Get-Worktree { param([int]$Number) Join-Path $wtRoot "issue-$Number" }
+function Get-Worktree {
+    param([int]$Number)
+    $default = Join-Path (Get-QueueDefaultWorktreesRoot -RepoRoot $repoRoot) "issue-$Number"   # started before WorktreesRoot was set
+    if (Test-Path -LiteralPath $default) { return $default }
+    return (Join-Path $wtRoot "issue-$Number")
+}
 function Get-TaskBranch { param([int]$Number) "orch/issue-$Number" }
 function Get-Stamp { (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 4) }
 function Assert-Issue { if ($Issue -le 0) { throw "$Command needs -Issue <number>." } }
@@ -332,7 +338,7 @@ function Invoke-Watch {
 
 function Invoke-Gates {
     <# Runs the gates this change needs in Dir, strictly: any failure fails (no base-commit comparison). #>
-    param([string]$Dir, [string]$BaseSha, [string]$Label, [switch]$OnlyChecks)
+    param([string]$Dir, [string]$BaseSha, [string]$Label, [switch]$OnlyChecks, [switch]$Publication)
     $logDir = Join-Path $orchRoot ("gates\{0}-{1}" -f $Label, (Get-Stamp))
     New-Item -ItemType Directory -Force -Path $logDir | Out-Null
     # Only the gates this change needs: a queue-tooling or docs change skips the game gates.
@@ -344,7 +350,7 @@ function Invoke-Gates {
     $report = @()
     $passed = $true
     foreach ($gate in $selected) {
-        $res = Invoke-QueueGate -RepoRoot $Dir -Gate $gate -LogPath (Join-Path $logDir ([string]$gate.Name)) -RunId ('orch-gate-' + (Get-Stamp))
+        $res = Invoke-QueueGate -Publication:$Publication -RepoRoot $Dir -Gate $gate -LogPath (Join-Path $logDir ([string]$gate.Name)) -RunId ('orch-gate-' + (Get-Stamp))
         $ok = [bool]$res.Passed
         $report += [ordered]@{ name = [string]$gate.Name; passed = $ok; kind = (Get-QueueGateKind -Outcome $res); exit = $res.ExitCode; seconds = $res.Seconds
             detail = $(if ($ok) { '' } else { ([string]$res.Detail).Substring(0, [math]::Min(400, ([string]$res.Detail).Length)) }) }
@@ -464,13 +470,13 @@ function Invoke-Publish {
     # A candidate with a merge the target lacks (this publish merge, or a sync merge inside the task) is
     # a tree no gate has seen: it is gated before the push whatever the task's test flag says.
     if ($head -ne $taskSha -or (Test-QueueCandidateNeedsGates -RepoRoot $pub -Upstream $targetSha -Head $head)) {
-        $g = Invoke-Gates -Dir $pub -BaseSha $targetSha -Label "merge-$Issue"
+        $g = Invoke-Gates -Publication -Dir $pub -BaseSha $targetSha -Label "merge-$Issue"
         if (-not $g.passed) { Out-Line ([ordered]@{ issue = $Issue; status = 'merged-gate-failed'; gates = $g.gates; logs = $g.logs }); return }
         $gateNote = 'merged tree re-gated: passed'
     }
     elseif (@(Get-QueueCheckGates -Config $config).Count -gt 0) {
         # A fast-forward of the task tree: the project's checks still judge it against the target it lands on.
-        $g = Invoke-Gates -Dir $pub -BaseSha $targetSha -Label "check-$Issue" -OnlyChecks
+        $g = Invoke-Gates -Publication -Dir $pub -BaseSha $targetSha -Label "check-$Issue" -OnlyChecks
         if (-not $g.passed) { Out-Line ([ordered]@{ issue = $Issue; status = 'merged-gate-failed'; gates = $g.gates; logs = $g.logs }); return }
         $gateNote = 'project checks on the fast-forward: passed'
     }

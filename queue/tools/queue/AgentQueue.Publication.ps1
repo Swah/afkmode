@@ -34,9 +34,11 @@ function Get-QueuePublicationToken {
 }
 
 function Enter-QueuePublicationLease {
-    param([string]$RepoRoot, [string]$Ref, [string]$Owner, [int]$WaitSeconds = 120, [int]$LeaseSeconds = 2700)
+    <# Publications to one branch take turns, a few minutes each. The default wait is long enough for every
+       other slot to go first: the agent has already finished, so only the slot waits. #>
+    param([string]$RepoRoot, [string]$Ref, [string]$Owner, [int]$WaitSeconds = 1800, [int]$LeaseSeconds = 2700)
     $until = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
-    $told = $false
+    $told = ''
     do {
         $old = Get-QueuePublicationToken $RepoRoot $Ref
         if ($null -eq $old -or $old.Expires -le [DateTime]::UtcNow) {
@@ -55,11 +57,13 @@ function Enter-QueuePublicationLease {
             Write-Host "Publication lease acquisition raced: $($push.Output)"
         }
         else {
-            Write-Host "Publication lease waiting owner=$($old.Owner) expires=$($old.Expires.ToUniversalTime().ToString('o'))"
-            if (-not $told -and (Get-Command Write-QueueStep -ErrorAction SilentlyContinue)) { Write-QueueStep -Step 'waiting for the publication lease' -Detail "held by $($old.Owner) until $($old.Expires.ToString('HH:mm:ss')) UTC; at most ${WaitSeconds}s"; $told = $true }
+            # Said once per holder, not at every look.
+            $news = $told -cne $old.Owner
+            if ($news) { Write-Host "Publication lease waiting owner=$($old.Owner) expires=$($old.Expires.ToUniversalTime().ToString('o'))"; $told = $old.Owner }
+            if ($news -and (Get-Command Write-QueueStep -ErrorAction SilentlyContinue)) { Write-QueueStep -Step 'waiting for the publication lease' -Detail "held by $($old.Owner) until $($old.Expires.ToString('HH:mm:ss')) UTC; at most ${WaitSeconds}s in all" }
         }
         if ([DateTime]::UtcNow -ge $until) { break }
-        Start-Sleep -Milliseconds 1000
+        Start-Sleep -Seconds 5
     } while ($true)
     throw "Publication lease wait exhausted (${WaitSeconds}s); retry publication of the preserved commit, without another implementation run."
 }
@@ -153,7 +157,7 @@ function Get-QueueForbiddenPaths {
 function Publish-QueueBranch {
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][string]$Branch,
         [int]$Attempts = 3, [string]$RecoveryBranch = '', [Parameter(Mandatory)][scriptblock]$Verify,
-        [int]$WaitSeconds = 120, [int]$LeaseSeconds = 2700, [string]$VerifiedSha = '',
+        [int]$WaitSeconds = 1800, [int]$LeaseSeconds = 2700, [string]$VerifiedSha = '',
         [scriptblock]$Prepare = $null, [string[]]$GeneratedPaths = @(), [switch]$AlwaysVerify,
         # The issue authorizes security maintenance (Test-QueueSecurityMaintenance). Without it, a candidate that changes
         # the queue's protected security policy is refused before any verifier, preparation or push (AgentQueue.Security.ps1),

@@ -76,7 +76,7 @@
     # claude opus|sonnet|fable (resolved in AgentQueue.Accounts.ps1).
     Models = @{
         claude = @{ low = @{ Model = 'claude-sonnet-5-6'; Effort = 'medium' }; high = @{ Model = 'claude-opus-5-6'; Effort = 'high' }; complex = @{ Model = 'claude-opus-5-6'; Effort = 'high' } }
-        codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.2-sol'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' } }
+        codex  = @{ low = @{ Model = 'gpt-6-luna'; Effort = 'xhigh' };         high = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' }; complex = @{ Model = 'gpt-6.3-astra'; Effort = 'medium' } }
         qwen   = @{ low = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' }; high = @{ Model = 'qwen3-coder-next:q4_K_M'; Effort = 'none' } }
         # Gemini slugs only (`agy models`); the slug carries the thinking level.
         antigravity = @{ low = @{ Model = 'gemini-4-hydrogen-medium'; Effort = 'none' }; high = @{ Model = 'gemini-4-neon-high'; Effort = 'none' } }
@@ -90,13 +90,16 @@
     QuotaRecheckMinutes = 5
 
     # ---- Parallel slots (README.md, "Parallel slots") ------------------------------
-    # Tasks at once, each in .agent-scratch\worktrees\<issue>. START_AGENT_QUEUE.cmd /parallel:<n>
+    # Tasks at once, each in its own worktree (WorktreesRoot). START_AGENT_QUEUE.cmd /parallel:<n>
     # overrides it; 1 is one supervised worktree slot when RunBudget is enabled (the default).
     # With RunBudget.Enabled=false, 1 retains the legacy in-checkout serial path.
     Parallel       = 5
+    # Where new task worktrees go: an absolute folder, for example on a larger drive. Each project gets its own
+    # subfolder there, named after its checkout folder. Empty: .agent-scratch\worktrees in the checkout.
+    WorktreesRoot  = ''
     # Host gate runs at once on this machine, across all slots, whatever Parallel is (four parallel
     # suites once took 45 minutes each).
-    GateConcurrency = 2
+    GateConcurrency = 1
     # The read-only local dashboard (README.md, "Dashboard"): every project's runs and complete logs at
     # http://127.0.0.1:<Port>/. AutoStart: a parallel watcher starts it hidden when it is not running.
     # OpenOnStart: that watcher start also opens the page in the default browser, once (never per task);

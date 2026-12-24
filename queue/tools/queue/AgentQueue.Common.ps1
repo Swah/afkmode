@@ -238,6 +238,38 @@ function Get-QueueConfig {
     return (Merge-QueueSettings -Base $config -Over (Get-QueueResolvedSection -ProjectRoot $RepoRoot))
 }
 
+function Get-QueueDefaultWorktreesRoot {
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    return (Join-Path $RepoRoot '.agent-scratch\worktrees')
+}
+
+$script:QueueWorktreesRoots = @{}
+function Get-QueueWorktreesRoot {
+    <# Where this checkout's new task worktrees go: <WorktreesRoot>\<checkout folder name>, or
+       .agent-scratch\worktrees in the checkout when the setting is empty. The folder name keeps projects that
+       share one WorktreesRoot apart (a worktree is named by its issue number alone). A path through a link is
+       refused: git records the real path, so the queue would not recognise its own worktrees. #>
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    $checkout = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
+    $setting = [string](Get-QueueConfig -RepoRoot $RepoRoot)['WorktreesRoot']
+    if ([string]::IsNullOrWhiteSpace($setting)) { return (Get-QueueDefaultWorktreesRoot -RepoRoot $RepoRoot) }
+    $key = "$checkout|$setting"
+    if ($script:QueueWorktreesRoots.ContainsKey($key)) { return $script:QueueWorktreesRoots[$key] }
+    $path = Join-Path ([IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($setting))) (Split-Path -Leaf $checkout)
+    for ($dir = New-Object IO.DirectoryInfo($path); $null -ne $dir; $dir = $dir.Parent) {
+        if ($null -ne $dir.Parent -and $dir.Exists -and ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "queue.WorktreesRoot goes through a link ($($dir.FullName)). Set it to the real folder." }
+    }
+    $script:QueueWorktreesRoots[$key] = $path
+    return $path
+}
+
+function Get-QueueWorktreesRoots {
+    <# Every folder that may hold this checkout's task worktrees: the configured one, and the default one, where
+       tasks started before WorktreesRoot was set still are. #>
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    return @(@((Get-QueueWorktreesRoot -RepoRoot $RepoRoot), (Get-QueueDefaultWorktreesRoot -RepoRoot $RepoRoot)) | Select-Object -Unique)
+}
+
 $script:QueuePatternCache = $null
 function Get-QueuePatternSetting {
     <# One value of the `Patterns` setting, or $Default when it is not set (never throws: a missing config

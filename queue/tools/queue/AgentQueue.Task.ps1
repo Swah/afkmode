@@ -444,7 +444,7 @@ function Invoke-QueueTask {
     <# Runs one claimed-or-claimable issue to an outcome: done | blocked | released | wait.
        With the default parameters this is the single-slot queue: the task runs in RepoRoot on the
        target branch, once. The parallel host adds:
-         -Worktree      the task gets .agent-scratch\worktrees\<n> on queue/issue-<n>; shared state
+         -Worktree      the task gets its own worktree (Get-QueueWorktreesRoot) on queue/issue-<n>; shared state
                         (accounts, baselines, logs, notes) stays in StateRoot (the main checkout's .agent-run)
          -Review        an independent reviewer from another model family after the gates
          -MaxFixRounds  rounds that send the implementer back (resumed session) with an empty-report,
@@ -1771,7 +1771,7 @@ function Invoke-QueueTask {
                             $i++
                             $name = [string]$gate.Name
                             $outcome = Invoke-QueueGateCached -RepoRoot $work -Gate $gate -LogPath (Join-Path $taskRoot "publication-$candidate-gate-$i") -RunId $runId -ProcessLogPath $processLog `
-                                -Plan $publishPlan -IssueNumber $IssueNumber -Label "integrated candidate $($candidate.Substring(0, [Math]::Min(10, $candidate.Length)))"
+                                -Publication -Plan $publishPlan -IssueNumber $IssueNumber -Label "integrated candidate $($candidate.Substring(0, [Math]::Min(10, $candidate.Length)))"
                             $script:QueueCostTask.data.gates += [bool]$outcome.Passed
                             if ($null -ne $outcome.PSObject.Properties['Reused']) { Write-Host ("Integrated publication gate '{0}': {1}" -f $name, $outcome.Detail) }
                             # Typed, so the host keeps the gate's kind and class (source / infra / stall).
@@ -1820,8 +1820,16 @@ function Invoke-QueueTask {
                     }
                     # After a publication gate failed in this run, every later candidate is gated again,
                     # even one that is not a new merge: the task's own commit is no longer proof enough.
-                    $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication `
-                        -VerifiedSha $(if ($null -ne $loop.publicationGate) { '' } else { $sha }) -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0) -SecurityMaintenance $publishSecurity
+                    # A turn that never came or a lost connection is tried again here, up to three times in all: the
+                    # commit is finished and preserved, so parking it would only leave the owner to publish it by hand.
+                    foreach ($pause in @(60, 300, 0)) {
+                        $published = Publish-QueueBranch -RepoRoot $work -Branch $target -RecoveryBranch "agent-recovery/$IssueNumber/$runId" -Verify $verifyPublication `
+                            -VerifiedSha $(if ($null -ne $loop.publicationGate) { '' } else { $sha }) -Prepare $prepareMapProof -GeneratedPaths @(@([string]$mapSettings.Artifact) | Where-Object { $_ }) -AlwaysVerify:($checkGates.Count -gt 0) -SecurityMaintenance $publishSecurity
+                        if ($published.Ok -or $pause -eq 0 -or -not (Test-QueuePublicationRetryable -Published $published)) { break }
+                        & $notes "publication did not go through ($($published.Reason)); trying again in $pause s"
+                        Write-QueueStep -Step 'waiting to publish again' -Detail "in $pause s: $($published.Reason)"
+                        Start-Sleep -Seconds $pause
+                    }
                     if (-not $published.Ok) {
                         $recoveryBranch = $published.Recovery
                         if (-not $recoveryBranch) { throw "Publication failed before preservation: $($published.Reason)" }

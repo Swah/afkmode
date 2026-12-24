@@ -77,6 +77,7 @@ if (-not $DryRun -and -not (Get-QueueFakeGitHubRoot) -and [string]::IsNullOrWhit
 $repoRoot = Get-QueueRepoRoot
 Set-Location $repoRoot
 $config = Get-QueueConfig -RepoRoot $repoRoot
+$script:QueueGateConcurrency = Get-QueueGateConcurrency -Config $config
 $config['Drain'] = [bool]$Drain
 $runRoot = Get-QueueRunRoot -RepoRoot $repoRoot
 if ($Parallel -le 0) { $Parallel = [int](Get-QueueConfigValue -Config $config -Name 'Parallel' -Default 1) }

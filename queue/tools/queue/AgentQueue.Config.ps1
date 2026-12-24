@@ -237,6 +237,10 @@ function Test-QueueSettings {
             $null = Get-QueueWeeklyUsageTarget -Entry $entry -Label $label
         }
     }
+    if ($Section.ContainsKey('WorktreesRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Section['WorktreesRoot'])) {
+        $text = [Environment]::ExpandEnvironmentVariables([string]$Section['WorktreesRoot'])
+        if ($text -notmatch '^([A-Za-z]:[\\/]|\\\\)') { throw "queue.WorktreesRoot must be an absolute folder (a drive letter and a path), not '$text'." }
+    }
     $freeText = @('RepairScope', 'PreflightHint', 'Notes')
     foreach ($item in @(Get-QueueSettingStrings -Value $Section -Path 'queue')) {
         $pattern = if ($freeText -contains $item.Leaf) { '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' } else { '[\x00-\x1f\x7f]' }
