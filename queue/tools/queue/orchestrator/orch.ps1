@@ -24,7 +24,7 @@ param(
     [string]$Repository = '',
     # GitHub account to act as (default: GitHubUser of the queue settings).
     [string]$GitHubUser = '',
-    # The checkout whose .agent-run\ and .agent-scratch\worktrees\ hold the queue state. Default: this script's checkout.
+    # The checkout whose .agent-run\ and task worktrees hold the queue state. Default: this script's checkout.
     [string]$Root = ''
 )
 
@@ -42,7 +42,7 @@ $repoRoot = if ($Root) { [IO.Path]::GetFullPath($Root) } else { Get-QueueRepoRoo
 $config = Get-QueueConfig -RepoRoot $repoRoot
 $runRoot = Get-QueueRunRoot -RepoRoot $repoRoot          # shared with the code queue: account state
 $orchRoot = Join-Path $runRoot 'orchestrator'
-$wtRoot = Join-Path $repoRoot '.agent-scratch\worktrees'
+$wtRoot = Get-QueueWorktreesRoot -RepoRoot $repoRoot
 New-Item -ItemType Directory -Force -Path $orchRoot, $wtRoot | Out-Null
 $Repository = Connect-QueueBoundGitHub -Config $config -GitHubUser $GitHubUser -Repository $Repository -RepoRoot $repoRoot `
     -Write:($Command -in @('claim', 'run', 'publish', 'park')) -Git:($Command -in @('claim', 'sync', 'publish', 'park'))
@@ -50,7 +50,12 @@ $doneLabels = @('agent:ready', 'agent:running', 'agent:done', 'agent:blocked', '
 
 function Out-Line { param($Value) $Value | ConvertTo-Json -Compress -Depth 8 }
 function Get-Prop { param($Object, [string]$Name) if ($null -ne $Object -and $Object.PSObject.Properties.Name -contains $Name) { return $Object.$Name } return $null }
-function Get-Worktree { param([int]$Number) Join-Path $wtRoot "issue-$Number" }
+function Get-Worktree {
+    param([int]$Number)
+    $default = Join-Path (Get-QueueDefaultWorktreesRoot -RepoRoot $repoRoot) "issue-$Number"   # started before WorktreesRoot was set
+    if (Test-Path -LiteralPath $default) { return $default }
+    return (Join-Path $wtRoot "issue-$Number")
+}
 function Get-TaskBranch { param([int]$Number) "orch/issue-$Number" }
 function Get-Stamp { (Get-Date -Format 'yyyyMMdd-HHmmss') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 4) }
 function Assert-Issue { if ($Issue -le 0) { throw "$Command needs -Issue <number>." } }

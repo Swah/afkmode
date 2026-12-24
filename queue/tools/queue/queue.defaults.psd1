@@ -90,10 +90,13 @@
     QuotaRecheckMinutes = 5
 
     # ---- Parallel slots (README.md, "Parallel slots") ------------------------------
-    # Tasks at once, each in .agent-scratch\worktrees\<issue>. START_AGENT_QUEUE.cmd /parallel:<n>
+    # Tasks at once, each in its own worktree (WorktreesRoot). START_AGENT_QUEUE.cmd /parallel:<n>
     # overrides it; 1 is one supervised worktree slot when RunBudget is enabled (the default).
     # With RunBudget.Enabled=false, 1 retains the legacy in-checkout serial path.
     Parallel       = 5
+    # Where new task worktrees go: an absolute folder, for example on a larger drive. Each project gets its own
+    # subfolder there, named after its checkout folder. Empty: .agent-scratch\worktrees in the checkout.
+    WorktreesRoot  = ''
     # Host gate runs at once on this machine, across all slots, whatever Parallel is (four parallel
     # suites once took 45 minutes each).
     GateConcurrency = 2

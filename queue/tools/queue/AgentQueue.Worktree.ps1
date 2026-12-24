@@ -8,15 +8,13 @@ Set-StrictMode -Version Latest
 # (the single-slot queue). Invoke-QueueSlot.ps1 sets it from GateConcurrency.
 $script:QueueGateConcurrency = 0
 
-function Get-QueueWorktreesRoot {
-    param([Parameter(Mandatory)][string]$RepoRoot)
-    return (Join-Path $RepoRoot '.agent-scratch\worktrees')
-}
-
 function Get-QueueTaskWorktreePath {
-    <# .agent-scratch\worktrees\<issue>: a bare number, so it never collides with hand-made
-       issue-<n> worktrees of an interactive session. #>
+    <# <worktrees root>\<issue> (Get-QueueWorktreesRoot): a bare number, so it never collides with hand-made
+       issue-<n> worktrees of an interactive session. A worktree already in the default folder stays the issue's
+       until it is removed, so setting WorktreesRoot never strands running or kept work. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber)
+    $default = Join-Path (Get-QueueDefaultWorktreesRoot -RepoRoot $RepoRoot) ([string]$IssueNumber)
+    if (Test-Path -LiteralPath $default) { return $default }
     return (Join-Path (Get-QueueWorktreesRoot -RepoRoot $RepoRoot) ([string]$IssueNumber))
 }
 
@@ -143,12 +141,13 @@ function New-QueueTaskWorktree {
         if ($dirty.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace([string]$dirty.Output) -and $inTarget.ExitCode -eq 0) {
             $dropped = Remove-QueueTaskWorktree -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $Target
             if ($dropped.removed) { Write-Warning "Removed the empty leftover worktree of #$IssueNumber at $path." }
+            $path = Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber
         }
     }
     if (Test-Path -LiteralPath $path) {
         throw "A worktree for #$IssueNumber already exists at $path; the slot recovery must preserve and remove it first."
     }
-    New-Item -ItemType Directory -Force -Path (Get-QueueWorktreesRoot -RepoRoot $RepoRoot) | Out-Null
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path) | Out-Null
     $start = "origin/$Target"
     if ($ReviewBase) {
         $ancestry = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('merge-base', '--is-ancestor', $ReviewBase, $start)
@@ -554,11 +553,12 @@ function Remove-QueueStaleKeptWorktrees {
        returns the issue (labels, state). Slots in Busy are never touched. Returns what it did. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [int[]]$Busy = @(), [scriptblock]$IssueState = $null, [string]$Target = 'main', [switch]$NoPublish, [datetime]$Now = (Get-Date))
     $done = @()
-    $root = Get-QueueWorktreesRoot -RepoRoot $RepoRoot
-    if (-not (Test-Path -LiteralPath $root)) { return $done }
-    foreach ($dir in @(Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' })) {
+    $roots = @(Get-QueueWorktreesRoots -RepoRoot $RepoRoot | Where-Object { Test-Path -LiteralPath $_ })
+    if ($roots.Count -eq 0) { return $done }
+    foreach ($dir in @(Get-ChildItem -LiteralPath $roots -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' })) {
         $n = [int]$dir.Name
         if ($Busy -contains $n) { continue }
+        if ($dir.FullName -ine (Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $n)) { continue }
         $kept = Read-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $dir.FullName)
         if ($null -eq $kept) {
             # A folder git does not know is not the queue's to remove (Get-QueueKeptWorktreeState says so at the next claim).

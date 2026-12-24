@@ -458,7 +458,7 @@ switch ($Command) {
 
         Set-BatchIssueState -Number $Issue -Label 'agent:running'
 
-        $wt = Join-Path (Join-Path $repoRoot '.agent-scratch\worktrees') ("agy-$Issue-$shortRun")
+        $wt = Join-Path (Get-QueueWorktreesRoot -RepoRoot $repoRoot) ("agy-$Issue-$shortRun")
         $branch = "agy/issue-$Issue-$shortRun"
         $scratch = Join-Path (Join-Path $repoRoot '.agent-scratch') ("agy-batch-$BatchId-$Issue")
         $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('fetch', 'origin', $target)

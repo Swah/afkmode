@@ -444,7 +444,7 @@ function Invoke-QueueTask {
     <# Runs one claimed-or-claimable issue to an outcome: done | blocked | released | wait.
        With the default parameters this is the single-slot queue: the task runs in RepoRoot on the
        target branch, once. The parallel host adds:
-         -Worktree      the task gets .agent-scratch\worktrees\<n> on queue/issue-<n>; shared state
+         -Worktree      the task gets its own worktree (Get-QueueWorktreesRoot) on queue/issue-<n>; shared state
                         (accounts, baselines, logs, notes) stays in StateRoot (the main checkout's .agent-run)
          -Review        an independent reviewer from another model family after the gates
          -MaxFixRounds  rounds that send the implementer back (resumed session) with an empty-report,

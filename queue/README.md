@@ -226,6 +226,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Models`, `AutoOrder`, `HeadroomFloor`, `MandatoryReservePercent`, `Parallel`, `Judgment`, `Review`, `GeminiReview`, `RunBudget` and others | Engine settings; see the comments in `queue.defaults.psd1`. |
 | `Dashboard` | `Port` (8765), `AutoStart` (true), `OpenOnStart` (true) and `TraceTabs` (false) of the local dashboard; see "Dashboard". |
 | `BrowserBroker` | Opt-in host-run headless browser for the project's web export: `Enabled` (false; the project's choice), `ExportRoot` (project-relative folder), `Browser` and optional `BrowserSha256` (the approved browser, in `machine.yml`), `IdleMinutes`, `LifetimeMinutes`, `StartSeconds`, `MaxScreenshots`, `MaxFileMegabytes`, and an optional host-side export the worker can request: `ExportCommand`, `ExportArguments`, `ExportTimeoutMinutes` (10). See [docs/browser-broker.md](../docs/browser-broker.md). |
+| `WorktreesRoot` | Where new task worktrees go, for example on a larger drive: an absolute folder that is not a link, in single quotes (`'<drive>:\<folder>'`). Each project gets its own subfolder, named after its checkout folder (`<WorktreesRoot>\MyGame\123`). Empty by default: `.agent-scratch\worktrees` in the checkout. A drive letter belongs to one computer, so set it for one project in its git-ignored `.afkmode/local.yml`, or for every project in `machine.yml`; `.afkmode/config.yml` works too. Restart the watcher to apply it. Tasks already in the default folder finish there; to move from one custom folder to another, let the queue finish first. |
 | `WorktreeRetentionDays`, `EvidenceUpload` | How long a blocked, failed or owner-stopped run's worktree is retained (days, default 7; 0 = none) and whether evidence images are also attached to GitHub (`none`, the default, or `release`). See "Worktree lifecycle and review evidence". |
 | `UsageReadDisableMcpServers` | Names of tool servers (MCP) switched off while a Codex account's usage is read, besides those its own `config.toml` lists. Empty by default. |
 | `Patterns` | What the engine recognises in the project's own tooling; see "Patterns" below. |
@@ -326,7 +327,7 @@ A task can name its own account with `account: provider:name`; see "Pinning a ta
 
 ### Parallel slots
 
-Tasks run at once, each in `.agent-scratch\worktrees\<issue>`; `Parallel` sets how many (default 5; `/parallel:<n>` overrides it, `/set:parallel:<n>` changes a running watcher), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
+Tasks run at once, each in its own worktree (`.agent-scratch\worktrees\<issue>`, or under `WorktreesRoot`); `Parallel` sets how many (default 5; `/parallel:<n>` overrides it, `/set:parallel:<n>` changes a running watcher), and `GateConcurrency` limits how many gate suites run at once on the machine. Worktrees are fresh checkouts of the project branch, so git-ignored material is absent by construction.
 
 ### Live settings
 

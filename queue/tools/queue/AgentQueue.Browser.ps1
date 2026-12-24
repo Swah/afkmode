@@ -62,8 +62,9 @@ function Get-QueueBrowserBrokerSettings {
     $browser = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($browser))
     if (-not (Test-Path -LiteralPath $browser -PathType Leaf)) { throw 'queue.BrowserBroker.Browser (machine.yml) names a file that does not exist on this machine.' }
     if ([IO.Path]::GetFileName($browser) -notmatch '^(chrome|msedge|chrome-headless-shell)\.exe$') { throw "queue.BrowserBroker.Browser must be chrome.exe, msedge.exe or chrome-headless-shell.exe, not $([IO.Path]::GetFileName($browser))." }
-    # Task worktrees live under the host checkout (.agent-scratch\worktrees), so this covers them all.
-    foreach ($root in @($Work, $Checkout) | Where-Object { $_ }) {
+    # Every task's worktree, not only this one: they may live outside the host checkout (WorktreesRoot).
+    $worktrees = if ($Checkout) { Get-QueueWorktreesRoot -RepoRoot $Checkout } else { '' }
+    foreach ($root in @($Work, $Checkout, $worktrees) | Where-Object { $_ }) {
         $full = [IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
         if ($browser.StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) { throw 'queue.BrowserBroker.Browser must be outside the project checkout and its worktrees.' }
     }

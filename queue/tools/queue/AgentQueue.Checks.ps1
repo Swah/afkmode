@@ -169,7 +169,7 @@ function Get-QueueCheckHostDirectory {
 function Resolve-QueueCheckProgram {
     <# The check runner's full path: Gate.Command (an absolute path, or a bare name found on PATH; default afkmode).
        Returns @{ Path; Problem }. The leaf must be afkmode(.exe|.ps1), the name must not be a relative path, and the
-       program must lie outside the task worktree and outside the host checkout (and so every LinkedFolders target
+       program must lie outside every task worktree and outside the host checkout (and so every LinkedFolders target
        under it): a worker edits those, so a program found there would be the worker's own. #>
     param([Parameter(Mandatory)]$Gate, [Parameter(Mandatory)][string]$RepoRoot)
     $name = [string](Get-QueueCheckGateSetting -Gate $Gate -Name 'Command' -Default 'afkmode')
@@ -195,10 +195,10 @@ function Resolve-QueueCheckProgram {
     }
     $roots = @([IO.Path]::GetFullPath($RepoRoot))
     $hostRoot = Get-QueueCheckHostRoot -RepoRoot $RepoRoot
-    if ($hostRoot) { $roots += [IO.Path]::GetFullPath($hostRoot) }
+    if ($hostRoot) { $roots += [IO.Path]::GetFullPath($hostRoot); $roots += Get-QueueWorktreesRoot -RepoRoot $hostRoot }
     foreach ($root in $roots) {
         if ($full.StartsWith($root.TrimEnd('\', '/') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-            return @{ Path = ''; Problem = "The check runner resolves to $full, inside the task worktree or the host checkout; the host never runs a program a worker can edit or reach through a linked folder." }
+            return @{ Path = ''; Problem = "The check runner resolves to $full, inside a task worktree or the host checkout; the host never runs a program a worker can edit or reach through a linked folder." }
         }
     }
     return @{ Path = $full; Problem = '' }
