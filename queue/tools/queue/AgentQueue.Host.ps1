@@ -591,6 +591,7 @@ function Invoke-QueueParallelHost {
     $watcherStarted = Get-Date        # holds whose repair closed later wait for a restart
     $lastLaunch = Get-Date
     $nextIdleHint = [datetime]::MinValue
+    $diskPause = $false
     $nextCleanup = [datetime]::MinValue
     Set-QueueWorktreeRetention -Config $Config
     foreach ($r in @(Resume-QueueEvents -StateRoot $stateRoot -Repository $Repository)) { Write-Host ("Recovered decision {0}: {1}" -f $r.id, $r.outcome) }
@@ -799,8 +800,37 @@ function Invoke-QueueParallelHost {
                 catch { Write-Warning "Reading the live settings failed (the watcher keeps its current ones): $($_.Exception.Message)" }
             }
 
-            # ---- Stop-now with completion: each handed-over task goes to an agent of another runtime.
             $paused = Test-Path -LiteralPath $pauseFile
+            # Sweep before checking space so cleanup can lift a pause. Keep supervising live slots.
+            $pickDue = -not $stopping -and (Get-Date) -ge $nextPick -and -not ($Once -and $launchedAny)
+            if (-not $paused -and (($handoverQueue.Count -gt 0 -and (-not $diskPause -or (Get-Date) -ge $nextPick)) -or
+                ($pickDue -and $running.Count -lt $Parallel))) {
+                if ((Get-Date) -ge $nextCleanup) {
+                    try {
+                        if (-not $NoPublish) { Remove-QueueObsoleteRecoveryBranches -RepoRoot $RepoRoot -Repository $Repository }
+                        # a kept worktree nobody came back for (closed, blocked, older than a day), and an idle leftover without a keep record.
+                        foreach ($line in @(Remove-QueueStaleKeptWorktrees -RepoRoot $RepoRoot -Busy $running -Target $StartBranch -NoPublish:$NoPublish -IssueState { param($i) Get-QueueIssue -Repository $Repository -Number $i })) { Write-Host ("{0:HH:mm:ss} {1}" -f (Get-Date), $line) }
+                        # project-check sessions of tasks that ended long ago and kept no worktree.
+                        try { $null = Remove-QueueCheckBaselines -StateRoot $stateRoot -OlderThan (Get-Date).AddDays(-3) } catch { Write-Warning "Check baseline sweep failed: $($_.Exception.Message)" }
+                    }
+                    catch { Write-Warning "Worktree cleanup deferred. $($_.Exception.Message)" }
+                    Remove-QueueStaleRunLogs -RepoRoot $RepoRoot -Busy $running
+                    $nextCleanup = (Get-Date).AddHours(1)
+                }
+                try {
+                    Assert-QueueDiskSpace -RepoRoot $RepoRoot -Config $Config -Worktree
+                    if ($diskPause) { Write-Host 'Disk space recovered. Resuming queue claims.' }
+                    $diskPause = $false
+                }
+                catch {
+                    Write-Warning "New claims paused. $($_.Exception.Message) Retrying in $PollSeconds seconds."
+                    $diskPause = $true
+                    $nextPick = (Get-Date).AddSeconds($PollSeconds)
+                    if ($Once -and -not $launchedAny) { break }
+                }
+            }
+            $paused = $paused -or $diskPause
+            # ---- Stop-now with completion: each handed-over task goes to an agent of another runtime.
             if ($handoverQueue.Count -gt 0 -and -not $paused) {
                 try {
                     $rows = @(Get-QueueReadyRows -Repository $Repository -Config $Config -RunnerAgent 'auto')
@@ -821,17 +851,9 @@ function Invoke-QueueParallelHost {
             }
 
             # ---- New work.
-            if (-not $stopping -and -not $paused -and $running.Count -lt $Parallel -and (Get-Date) -ge $nextPick -and -not ($Once -and $launchedAny)) {
+            if ($pickDue -and -not $paused -and $running.Count -lt $Parallel) {
                 try {
                     Invoke-QueueAddonMaintenance -StateRoot $stateRoot -Repository $Repository -Config $Config -Idle:($running.Count -eq 0) -NoPublish:$NoPublish
-                    if ((Get-Date) -ge $nextCleanup) {
-                        if (-not $NoPublish) { Remove-QueueObsoleteRecoveryBranches -RepoRoot $RepoRoot -Repository $Repository }
-                        # a kept worktree nobody came back for (closed, blocked, older than a day), and an idle leftover without a keep record.
-                        foreach ($line in @(Remove-QueueStaleKeptWorktrees -RepoRoot $RepoRoot -Busy $running -Target $StartBranch -NoPublish:$NoPublish -IssueState { param($i) Get-QueueIssue -Repository $Repository -Number $i })) { Write-Host ("{0:HH:mm:ss} {1}" -f (Get-Date), $line) }
-                        # project-check sessions of tasks that ended long ago and kept no worktree.
-                        try { $null = Remove-QueueCheckBaselines -StateRoot $stateRoot -OlderThan (Get-Date).AddDays(-3) } catch { Write-Warning "Check baseline sweep failed: $($_.Exception.Message)" }
-                        $nextCleanup = (Get-Date).AddHours(1)
-                    }
                     if (-not $engineMarked -and ((Get-Date) - $watcherStarted).TotalSeconds -ge 60) { Set-QueueEngineMark -Name 'last-good'; $engineMarked = $true }
                     foreach ($released in @(Update-QueueHolds -StateRoot $stateRoot -Repository $Repository -WatcherStarted $watcherStarted)) { Write-Host "Hold released: #$released (its repair landed)." }
                     $rows = @(Get-QueueReadyRows -Repository $Repository -Config $Config -RunnerAgent $Agent -RunnerAccount $Account)

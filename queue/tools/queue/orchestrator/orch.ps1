@@ -138,6 +138,7 @@ function Invoke-Ready {
 # ---- claim: worktree, restored work, task packet, claim comment ---------------------------------
 
 function Invoke-Claim {
+    Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
     Assert-Issue
     $issueObj = Get-QueueIssue -Repository $Repository -Number $Issue
     $authorization = Get-QueueTaskAuthorizationProblem -Issue $issueObj -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config
@@ -177,6 +178,7 @@ function Invoke-Claim {
         -RestoredConflicts $conflicts -TrustedLogins @(Get-QueueTrustedLogins -Repository $Repository -Config $config) -Config $config
     [IO.File]::WriteAllText((Join-Path $agentRun 'current-task.md'), $packet, [Text.UTF8Encoding]::new($false))
     $runId = 'orch-' + (Get-Stamp)
+    Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
     Add-QueueIssueComment -Repository $Repository -Number $Issue -Body ("<!-- $($script:QueueMarkerPrefix)-claim run=$runId -->`nClaimed by the agent-run queue (orchestrator session) in worktree branch ``$branch`` from ``$target`` ($($baseSha.Substring(0, 7)))." +
         $(if ($restored) { " Restored preserved work from ``$preserved``." } else { '' }))
     Set-IssueState -Number $Issue -Label 'agent:running'
@@ -450,7 +452,9 @@ function Invoke-Publish {
 
     # Integrate in a detached publish worktree, so no branch is ever checked out twice.
     $pub = Join-Path $wtRoot 'orch-publish'
+    Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
     $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('fetch', 'origin')
+    Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
     if (-not (Test-Path -LiteralPath $pub)) { $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('worktree', 'add', '--detach', $pub, "origin/$target") }
     else { $null = Invoke-QueueGitChecked -RepoRoot $pub -Arguments @('checkout', '-q', '--detach', "origin/$target") }
     Initialize-Links -Dir $pub

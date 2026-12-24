@@ -415,6 +415,7 @@ switch ($Command) {
         if ([string]$item.status -ne 'pending') {
             throw "Issue #$Issue has status '$($item.status)' in batch '$BatchId' and cannot be claimed."
         }
+        Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
         $check = Get-BatchEligibility -Manifest $manifest -Number $Issue
         if (-not $check.Eligible) {
             $item.status = 'skipped'
@@ -428,6 +429,9 @@ switch ($Command) {
         $issueObj = $check.Issue
         $body = [string]$issueObj.body
         $target = Get-BatchTargetBranch -Body $body
+        # Finish the fetch and recheck space while a pause can still leave the item pending.
+        $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('fetch', 'origin', $target)
+        Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config -Worktree
         $runId = 'agy-' + (New-QueueRunId)
         $shortRun = $runId.Substring($runId.Length - 6)
         $claimBody = "<!-- $($script:QueueMarkerPrefix)-claim run=$runId -->`nClaimed by Antigravity user-selected batch (``$BatchId``)."
@@ -462,7 +466,6 @@ switch ($Command) {
         $wt = Join-Path (Get-QueueWorktreesRoot -RepoRoot $repoRoot) ("agy-$Issue-$shortRun")
         $branch = "agy/issue-$Issue-$shortRun"
         $scratch = Join-Path (Join-Path $repoRoot '.agent-scratch') ("agy-batch-$BatchId-$Issue")
-        $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('fetch', 'origin', $target)
         $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $wt)
         $null = Invoke-QueueGitChecked -RepoRoot $repoRoot -Arguments @('-c', 'core.longpaths=true', 'worktree', 'add', '-q', '-B', $branch, $wt, "origin/$target")
         $null = Invoke-QueueGitChecked -RepoRoot $wt -Arguments @('config', 'core.longpaths', 'true')

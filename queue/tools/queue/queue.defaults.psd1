@@ -97,6 +97,8 @@
     # Where new task worktrees go: an absolute folder, for example on a larger drive. Each project gets its own
     # subfolder there, named after its checkout folder. Empty: .agent-scratch\worktrees in the checkout.
     WorktreesRoot  = ''
+    # Pause new claims below this much free space on either drive. Zero disables the guard.
+    MinFreeDiskGB = 20
     # Host gate runs at once on this machine, across all slots, whatever Parallel is (four parallel
     # suites once took 45 minutes each).
     GateConcurrency = 1
