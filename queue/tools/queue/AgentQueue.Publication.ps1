@@ -4,7 +4,9 @@ Set-StrictMode -Version Latest
 # push of a sibling commit; Git's ref transaction chooses one winner, across machines.
 function New-QueuePublicationToken {
     param([string]$RepoRoot, [string]$Parent = '', [string]$Owner, [int]$Seconds = 2700)
-    $tree = Invoke-QueueGitChecked $RepoRoot @('rev-parse', 'HEAD^{tree}')
+    # Only the message and the parent matter. A first token shares no history with the project, so any file in it
+    # would be uploaded again in full: it is empty, and a later one repeats its parent's tree, which is on the remote.
+    $tree = Invoke-QueueGitChecked $RepoRoot $(if ($Parent) { @('rev-parse', "$Parent^{tree}") } else { @('hash-object', '-w', '-t', 'tree', '/dev/null') })
     $message = @{ owner = $Owner; expires = [DateTime]::UtcNow.AddSeconds($Seconds).ToString('o') } | ConvertTo-Json -Compress
     # Windows PowerShell's native argument marshalling strips embedded JSON quotes.
     $message = 'queue-lease-v1:' + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($message))
