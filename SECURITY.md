@@ -46,6 +46,17 @@ private projects and personal credentials. Do not grant untrusted contributors
 triage or write access. Login-based authorization also assumes trusted usernames
 remain under the control of their intended owners.
 
+## Cloud execution
+
+With `Cloud.Execution` set to `cloud`, a task's text and the repository's content
+go to a session in the provider's cloud, under your subscription. The queue's own
+credentials never do. The token that starts Claude sessions is encrypted for your
+Windows user, can only start that one scheduled task, and is sent only to
+Anthropic. A `GH_TOKEN` you add to a cloud environment can be read by the agent
+there: use a fine-grained token for that one repository. Work in progress is
+pushed to `agent-recovery/*` in the repository, which anyone who can read the
+repository can see.
+
 ## Protected security policy
 
 A queued task cannot publish a change to the queue's authorization settings

@@ -832,17 +832,29 @@ function Invoke-QueueTask {
             }
         }
 
+        # Where the implementer runs (AgentQueue.Cloud.ps1). A deferred review never starts one here; if it
+        # sends the work back, that round runs locally.
+        $planCloud = { Resolve-QueueCloudPlan -Config $Config -Account $account -Body $body -Difficulty $difficulty -Worktree ([bool]$Worktree) -NoPublish:$NoPublish }
+        $cloud = if ($reviewResume) { $null } else { & $planCloud }
+        $execution = if ($null -ne $cloud -and $cloud.Use) { 'cloud' } else { 'local' }
+        if ($execution -eq 'cloud') { & $notes 'the implementer runs in a cloud session' }
+        elseif ($null -ne $cloud -and $cloud.Why) { Write-Host "Running locally: $($cloud.Why)."; & $notes "wanted in the cloud but running locally: $($cloud.Why)" }
+
         # The session: only a kept worktree carries one, and only the same account can resume it (a
         # CLI session lives in that account's home, for this worktree's path).
         $resumeSession = ''
         if ($resumedInPlace) {
             $k = $resumed.Kept
-            $kSession = [string]$k.session
+            # A record without execution_mode was kept by a local run.
+            $kMode = [string](Get-QueueResultField $k 'execution_mode')
+            if (-not $kMode) { $kMode = 'local' }
+            $kSession = if ($kMode -eq 'cloud') { [string](Get-QueueResultField $k 'cloud_session_id') } else { [string]$k.session }
             $kContext = [long]0; try { $kContext = [long]$k.context } catch { }
             $freshLimit = [long](Get-QueueConfigValue -Config $Config -Name 'FixFreshAboveTokens' -Default 150000)
             if ($account.Provider -notin @('claude', 'codex')) { $reuse.session_why = "the queue does not resume $($account.Provider) sessions" }
             elseif (-not $kSession) { $reuse.session_why = 'the kept run reported no session id' }
             elseif (-not [bool]$k.resumable) { $reuse.session_why = "the kept run ended without a usable result ($([string]$k.reason)); a fresh session reads the restored work instead" }
+            elseif ($kMode -ne $execution) { $reuse.session_why = "the kept session ran $(if ($kMode -eq 'cloud') { 'in the cloud' } else { 'locally' }); this run is $execution" }
             elseif ([string]$k.account -ne [string]$account.Key) { $reuse.session_why = "the kept session ran on $([string]$k.account); this run is on $($account.Key), and a CLI session cannot move between accounts" }
             elseif ([string]$k.model -ne [string]$model.Model) { $reuse.session_why = "the kept session used model $([string]$k.model); this run uses $($model.Model)" }
             elseif ($kContext -ge $freshLimit) { $reuse.session_why = "the kept session's context ($kContext tokens) is past FixFreshAboveTokens ($freshLimit)" }
@@ -921,7 +933,8 @@ function Invoke-QueueTask {
         # Live refinements: owner comments written from now on reach the running agent (Claude and
         # Codex hooks; Qwen has none, so its comments wait for a later claim). The packet's issue
         # snapshot is the baseline, so nothing in the packet is delivered again.
-        if (-not $reviewResume -and $account.Provider -in @('claude', 'codex')) {
+        # A cloud session has no hook of this host: comments wait for a later claim there too.
+        if (-not $reviewResume -and $execution -eq 'local' -and $account.Provider -in @('claude', 'codex')) {
             try {
                 $refinementState = Get-QueueRefinementStatePath -RunRoot $stateRoot -RunId $runId
                 $token = New-QueueRefinementChannel -StatePath $refinementState -RunId $runId -IssueNumber $IssueNumber `
@@ -948,11 +961,13 @@ function Invoke-QueueTask {
         $freshAbove = [long](Get-QueueConfigValue -Config $Config -Name 'FixFreshAboveTokens' -Default 150000)
         # gateMemo: the last gate run of this task (tree fingerprint, lines, results, first failure),
         # so a round that changed no file does not pay for the same gates again.
-        $loop = @{ fixes = 0; judged = 0; session = ''; context = [long]0; prompt = $prompt; resume = ''; event = ''; reviewRetry = 0; attempt = 0; reviewed = 0; reviewSnap = ''; priorFindings = @(); gateMemo = $null; sessionWhy = ''; publicationGate = $null; permissionCorrections = 0; checkFixes = 0; checkBaseline = $null; headState = $null }
+        $loop = @{ fixes = 0; judged = 0; session = ''; context = [long]0; prompt = $prompt; freshPrompt = $prompt; resume = ''; event = ''; reviewRetry = 0; attempt = 0; reviewed = 0; reviewSnap = ''; priorFindings = @(); gateMemo = $null; sessionWhy = ''; publicationGate = $null; permissionCorrections = 0; checkFixes = 0; checkBaseline = $null; headState = $null }
         if ($resumeSession) {
             # the released run's own session goes on, in its own worktree, on the same account.
             $loop.session = $resumeSession
             $loop.resume = $resumeSession
+            # A hosted session may have expired; the fresh one that replaces it gets the earlier notes.
+            if ($execution -eq 'cloud') { $loop.freshPrompt = "$prompt`n" + (New-QueueEarlierRunsBrief -StateRoot $stateRoot -IssueNumber $IssueNumber -RunId $runId -Work $work) }
             $loop.prompt = "The queue host resumes your session on this task (issue #$IssueNumber). Your previous run was released ($([string]$resumed.Kept.reason)) and this run continues in the same worktree" +
                 $(if ($resumed.BaseMoved) { "; the target branch moved meanwhile, so your edits were merged onto the new base$(if (@($restoredConflicts).Count) { ' (these files keep conflict markers to resolve: ' + (@($restoredConflicts) -join ', ') + ')' })" } elseif (@($restoredConflicts).Count) { ', on the same base (these files still keep conflict markers from an earlier merge onto it, to resolve: ' + (@($restoredConflicts) -join ', ') + ')' } else { ', on the same base' }) +
                 ". The task packet in ``.agent-run/current-task.md`` was rewritten for this run: re-read its header (time budget, new owner comments) and any queue brief at its end.`n`n" +
@@ -999,14 +1014,15 @@ function Invoke-QueueTask {
                 elseif ($account.Provider -notin @('claude', 'codex')) { "fresh session: the queue does not resume $($account.Provider) sessions" }
                 elseif (-not $loop.session) { 'fresh session: the previous round reported no session id' }
                 else { "fresh session: the context ($($loop.context) tokens) is past FixFreshAboveTokens ($freshAbove)" }
+            $loop.freshPrompt = $basePrompt + "`n`nThe task packet is in ``.agent-run/current-task.md``.`n`n" +
+                (New-QueueFreshSeed -Work $work -BaseSha $baseSha -Target $target -Notes (Get-QueueTaskNotes -StateRoot $stateRoot -IssueNumber $IssueNumber) -Brief $Brief)
             if ($resumable) {
                 $loop.resume = $loop.session
                 $loop.prompt = "The queue host sends you back to this task (issue #$IssueNumber).`n`n$Brief`n`nReturn the complete result JSON again for the whole task."
             }
             else {
                 $loop.resume = ''
-                $loop.prompt = $basePrompt + "`n`nThe task packet is in ``.agent-run/current-task.md``.`n`n" +
-                    (New-QueueFreshSeed -Work $work -BaseSha $baseSha -Target $target -Notes (Get-QueueTaskNotes -StateRoot $stateRoot -IssueNumber $IssueNumber) -Brief $Brief)
+                $loop.prompt = $loop.freshPrompt
             }
         }
         # Parks the task with its work preserved: the coded outcomes of every failure below.
@@ -1050,7 +1066,7 @@ function Invoke-QueueTask {
                     Write-QueueStep -Step 'keeping the worktree' -Detail $Why
                     $kept = Save-QueueKeptWorktree -Worktree $work -IssueNumber $IssueNumber -RunId $runId -Target $target -BaseSha $baseSha -Reason $Why `
                         -Account $account -Model ([string]$model.Model) -Session ([string]$loop.session) -Context ([long]$loop.context) -Resumable $Resumable `
-                        -Authoritative:([bool]$preserved) -NoPublish:$NoPublish
+                        -Authoritative:([bool]$preserved) -NoPublish:$NoPublish -ExecutionMode $execution
                     $script:QueueTaskKeptWorktree = $true
                     & $notes ("worktree kept for the next claim ({0}); its work is on '{1}'" -f $Why, $kept)
                     return $kept
@@ -1099,7 +1115,7 @@ function Invoke-QueueTask {
                         -ModelOverride $ModelOverride -ThinkingOverride $ThinkingOverride -AccountEntry $account
                     Register-QueueAccountUse -RunRoot $stateRoot -Account $account
                 }
-                & $phase 'agent' @{ account = $account.Key; run_dir = $roundDir; events = (Join-Path $roundDir 'events.jsonl'); round = $loop.attempt; role = $role }
+                & $phase 'agent' @{ account = $account.Key; run_dir = $roundDir; events = (Join-Path $roundDir 'events.jsonl'); round = $loop.attempt; role = $role; execution = $execution }
                 if ($loop.attempt -gt 1) {
                     Write-Host ("Round {0} for #{1} ({2})." -f $loop.attempt, $IssueNumber, $(if ($loop.sessionWhy) { $loop.sessionWhy } elseif ($loop.resume) { "resuming session $($loop.resume)" } else { 'fresh session' }))
                     if ($Worktree) { Add-QueueLedger -StateRoot $stateRoot -Record ([ordered]@{ kind = 'round-start'; issue = $IssueNumber; run = $runId; round = $loop.attempt; session = $(if ($loop.resume) { 'resumed' } else { 'fresh' }); why = $loop.sessionWhy }) }
@@ -1112,7 +1128,8 @@ function Invoke-QueueTask {
                 $loop.headState = Get-QueueHeadState -RepoRoot $work
                 try {
                     $w = Invoke-QueueWorkerRun -Work $work -Dir $roundDir -PromptText $loop.prompt -Account $account -Model $model -SchemaPath $schemaPath `
-                        -RunId $runId -Role $role -ResumeSession $loop.resume -RefinementStatePath $refinementState -IssueNumber $IssueNumber -CostDifficulty $difficulty
+                        -RunId $runId -Role $role -ResumeSession $loop.resume -RefinementStatePath $refinementState -IssueNumber $IssueNumber -CostDifficulty $difficulty `
+                        -Cloud $cloud -FreshPrompt $loop.freshPrompt
                 }
                 finally {
                     # End the active clock before result handling, quota preservation, gates or review.
@@ -1124,8 +1141,16 @@ function Invoke-QueueTask {
                     Add-QueueUsageRecord -StateRoot $stateRoot -IssueNumber $IssueNumber -Role $role -RunId $runId -Runtime $account.Provider -Account $account.Key `
                         -Model ([string]$model.Model) -Minutes $w.Minutes -Usage $w.Usage -Outcome $(if ($null -ne $w.Result) { [string]$w.Result.status } else { 'no-result' })
                 }
+                if ($w.CloudProblem) {
+                    # No cloud session took the round, so it ran here; the task's later rounds stay here too.
+                    & $notes "cloud start failed, ran locally: $($w.CloudProblem)"
+                    $cloud = $null
+                    $loop.session = ''
+                }
+                $execution = $w.Execution
                 if ($w.Session) { $loop.session = $w.Session }
                 $loop.context = [long]$w.Usage.context
+                if (-not $NoPublish) { Add-QueueCloudEvidenceComment -Repository $Repository -IssueNumber $IssueNumber -Evidence $w.CloudEvidence }
                 $result = $w.Result
                 $contractError = Get-QueueTaskResultError -Result $result -Required $required
                 if (-not $contractError -and $Worktree -and (Test-QueueEmptyTaskResult -Result $result)) { $contractError = 'The result is empty (no summary or commit title).' }
@@ -2089,6 +2114,8 @@ function Invoke-QueueTask {
                     $account = $other.Account
                     $model = Resolve-QueueModel -Config $Config -Provider $account.Provider -Difficulty $difficulty -AccountEntry $account
                     Register-QueueAccountUse -RunRoot $stateRoot -Account $account
+                    # The plan belongs to one account; null means this task stays local.
+                    if ($null -ne $cloud) { $cloud = & $planCloud; $execution = if ($cloud.Use) { 'cloud' } else { 'local' } }
                     & $phase 'agent' @{ account = $account.Key }
                     $loop.session = ''
                     & $prepareRound (New-QueueFixBrief -Kind judgment -IssueNumber $IssueNumber -Detail ([string]$decision.brief)) $true

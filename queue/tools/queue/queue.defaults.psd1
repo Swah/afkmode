@@ -122,9 +122,29 @@
     # awaiting owner validation keeps it until the issue is closed or loses the validation label.
     WorktreeRetentionDays = 7
     # Review evidence (screenshots, videos) always stays in .agent-run\evidence\<issue> on this machine.
-    # 'release' also attaches its images to a pre-release `agent-evidence` of the repository (never
-    # committed, no Git LFS) and shows them inline in the issue comments; 'none' (default) does not.
+    # 'issue-attach' also uploads its images and videos as attachments of an issue comment (GitHub CLI 2.99.0 or
+    # newer), as private as the repository; 'release' attaches the images to a pre-release `agent-evidence` of
+    # the repository instead. Neither commits anything or uses Git LFS. 'none' (default) uploads nothing.
     EvidenceUpload = 'none'
+    # Cloud execution (README.md, "Cloud execution"): the implementer runs in the provider's own cloud sandbox,
+    # under the same subscription; quota, gates, review and publication stay on this machine. Off by default.
+    # An issue's `execution: local` or `execution: cloud` overrides it for that task. Whatever cannot run in
+    # the cloud runs here.
+    Cloud = @{
+        # Per provider: local or cloud. Only claude and codex have cloud sessions the queue can start.
+        Execution = @{ claude = 'local'; codex = 'local' }
+        # The accounts that may run in the cloud (`claude:main`, `codex:main`); tasks on any other account run
+        # locally. Claude: the scheduled task (trig_...) whose API trigger starts the sessions, or one per
+        # difficulty (@{ low; high; complex }), because the task fixes the model. Codex: `default`, or the id of
+        # a saved environment. Account names are private: set this in the profile, for every project, or in a
+        # project's .afkmode/local.yml.
+        Targets = @{}
+        # A regular expression on the issue body: a task that matches needs this machine's tools and stays local.
+        LocalTaskPattern = ''
+        # How long a session may take to check out the task, how often it saves its work, and how long it may
+        # save nothing (an unchanged session still reports about every 15 minutes) before the queue takes it back.
+        StartMinutes = 15; CheckpointMinutes = 5; SilentMinutes = 45
+    }
     # Each run already in flight on an account is charged this much of its windows before ranking.
     InFlightCost   = @{ FiveHour = 15.0; Weekly = 3.0 }
     # Default: no independent code review. Keep model capacity for implementation.

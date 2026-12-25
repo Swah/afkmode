@@ -180,7 +180,7 @@ In a Godot project, the runner also writes a copy of the [code map](../packs/god
 
 ## 📦 Requirements
 
-Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (for the worker guard hook) and `afkmode` on `PATH`.
+Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (for the worker guard hook) and `afkmode` on `PATH`. `EvidenceUpload: issue-attach` needs GitHub CLI 2.99.0.
 
 ---
 
@@ -234,7 +234,8 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `BrowserBroker` | Opt-in host-run headless browser for the project's web export: `Enabled` (false; the project's choice), `ExportRoot` (project-relative folder), `Browser` and optional `BrowserSha256` (the approved browser, in `machine.yml`), `IdleMinutes`, `LifetimeMinutes`, `StartSeconds`, `MaxScreenshots`, `MaxFileMegabytes`, and an optional host-side export the worker can request: `ExportCommand`, `ExportArguments`, `ExportTimeoutMinutes` (10). See [docs/browser-broker.md](../docs/browser-broker.md). |
 | `WorktreesRoot` | Where new task worktrees go, for example on a larger drive: an absolute folder that is not a link, in single quotes (`'<drive>:\<folder>'`). Each project gets its own subfolder, named after its checkout folder (`<WorktreesRoot>\MyGame\123`). Empty by default: `.agent-scratch\worktrees` in the checkout. A drive letter belongs to one computer, so set it for one project in its git-ignored `.afkmode/local.yml`, or for every project in `machine.yml`; `.afkmode/config.yml` works too. Restart the watcher to apply it. Tasks already in the default folder finish there; to move from one custom folder to another, let the queue finish first. |
 | `MinFreeDiskGB` | Minimum free space in GB on the checkout drive and, for worktree runs, the worktree drive. Defaults to 20. Set to 0 to disable. The watcher warns and pauses new claims if space is low or unreadable, then retries on each poll. Active slots keep running. The orchestrator checks again before creating its publication worktree. |
-| `WorktreeRetentionDays`, `EvidenceUpload` | How long a blocked, failed or owner-stopped run's worktree is retained (days, default 7; 0 = none) and whether evidence images are also attached to GitHub (`none`, the default, or `release`). See "Worktree lifecycle and review evidence". |
+| `WorktreeRetentionDays`, `EvidenceUpload` | How long a blocked, failed or owner-stopped run's worktree is retained (days, default 7; 0 = none) and whether evidence is also uploaded to GitHub (`none`, the default, `issue-attach` or `release`). See "Worktree lifecycle and review evidence". |
+| `Cloud` | Which providers' implementers run in the cloud: `Execution`, `Targets`, `LocalTaskPattern`, `StartMinutes` (15), `CheckpointMinutes` (5), `SilentMinutes` (45). See "Cloud execution". |
 | `UsageReadDisableMcpServers` | Names of tool servers (MCP) switched off while a Codex account's usage is read, besides those its own `config.toml` lists. Empty by default. |
 | `Patterns` | What the engine recognises in the project's own tooling; see "Patterns" below. |
 | `Project.LinkedFolders` | In `Project` (list, empty by default): ignored folders of the host checkout, relative to the project root (a game engine's editor folder, a package cache), that every task worktree gets as a junction instead of a copy. Cleanup unlinks them and never touches the shared folder. |
@@ -382,7 +383,77 @@ Before checking disk space, both watcher modes run an hourly cleanup of complete
 
 **Review evidence.** Every task gets `.agent-run\evidence\<issue>` in the host checkout, outside the worktree: its absolute path is in the task packet and in `AGENT_QUEUE_EVIDENCE_DIR` (Codex gets it as an extra writable sandbox root). Workers save screenshots, videos, contact sheets and other review artifacts there; it is per issue, so retries add to it. Files a worker could only leave inside the worktree are listed in its result's `evidence` (worktree-relative); those, and untracked files under `Patterns.EvidenceDirs`, are copied to `<evidence>\worktree\` when the result arrives and again before any worktree removal, whatever the outcome. The host's issue comments list the evidence files that exist, by absolute path, and the slot warns (`evidence_missing` in its record) if one is gone after cleanup. The folder is never cleaned automatically; delete old issue folders by hand when you no longer need them.
 
-**Images on GitHub without committing them.** GitHub has no API for issue-comment attachments (the web editor's upload is not available to tokens). With `EvidenceUpload: release` the host uploads each evidence image (up to 20 per result, 25 MB each) as an asset of one pre-release, tag `agent-evidence`, with `gh release upload --clobber`, and shows it inline in the issue comment: nothing enters git history or Git LFS, but a tag and a pre-release appear in the repository, and anyone who can read the repository can open the assets. In a private repository, inline images render only for signed-in readers with access. The default `none` uploads nothing; the local folder is always the reference.
+**Evidence on GitHub without committing it.** With `EvidenceUpload: issue-attach` the host attaches each evidence image and video to a comment on the issue with `gh issue comment --attach` (GitHub CLI 2.99.0 or newer). Attachments are as private as the repository, and no branch, tag or release appears, which makes this the choice for private repositories. GitHub takes PNG, JPEG, GIF, WebP and SVG up to 10 MB, and MP4, MOV and WebM up to 10 MB (100 MB on a paid plan); a refused file is noted in the comment and stays on the host. It needs a user token; GitHub answers 404 to an app installation token. With `EvidenceUpload: release` the host uploads each evidence image (up to 20 per result, 25 MB each) as an asset of one pre-release, tag `agent-evidence`, with `gh release upload --clobber`, and shows it inline in the issue comment: nothing enters git history or Git LFS, but a tag and a pre-release appear in the repository, and anyone who can read the repository can open the assets. In a private repository, inline images render only for signed-in readers with access. The default `none` uploads nothing; the local folder is always the reference.
+
+### Cloud execution
+
+A task's implementer can run in its provider's own cloud sandbox instead of on this machine, under the same subscription. It is off by default and set per provider. This machine stays in charge: it claims, reads the quota before and after the run, applies the result to the task's local worktree, and runs the gates, the review, the commit and the publication as usual.
+
+| Provider | In the cloud | How the queue starts it |
+|---|---|---|
+| `claude` | Yes, after the setup below | The API trigger of a Claude scheduled task (a "routine"). Fix rounds continue the session with `claude -p --cloud <session>`. |
+| `codex` | Yes, after the check below | `codex exec --cloud`, then `codex exec resume <thread> --cloud`. |
+| `antigravity`, `qwen` | No, always local | Antigravity's remote agents have no print mode, and Qwen runs locally. |
+
+```yaml
+queue:
+  Cloud:
+    Execution:
+      claude: cloud          # local (default) or cloud
+    LocalTaskPattern: '(?i)unity editor|windows build'   # tasks whose text matches stay local
+```
+
+An issue can decide for itself with `execution: local` or `execution: cloud` in its metadata block.
+
+**What stays local.** Accounts that `Cloud.Targets` does not name, API credits accounts, runs with `/no-publish`, the single-checkout mode, tasks that match `LocalTaskPattern`, projects with `BrowserBroker` enabled (unless the task says `execution: cloud`), and a Claude account whose trigger token is not stored. The run prints the reason. When a session cannot be started, reports nothing within `StartMinutes`, or the start commit cannot be pushed, the round runs on this machine and the rest of the task stays here. Reviews, judgment and refinement checks always run locally, and owner comments written during a cloud run wait for the next claim.
+
+**Setting up Claude.** The Claude CLI starts a cloud session only from an interactive terminal (`claude -p --cloud` only continues one), so the queue uses the documented way for programs: the API trigger of a scheduled task. It needs no schedule. Once per account:
+
+1. On claude.ai/code, connect GitHub with write access to the repository. A Claude account has one GitHub identity for all its cloud sessions; to reach repositories of a second GitHub account, invite that identity there as a collaborator with write access. Connectors do not add git access. The `Default` environment is enough to begin with. A project that needs more gets its own environment, with slow installs (a game engine, export templates) in the setup script: the result is cached for about two days, but only if the script finishes within about five minutes.
+2. On claude.ai/code/routines, choose **New task**. Pick the repository, or several to share one trigger (each session then clones them all and can read and change them, so pick only those the queue uses), the environment and the model, select **API** as the only trigger, and remove connectors the tasks do not need. Use this prompt:
+
+   ```text
+   The text sent with each run is one task from my own task queue (afkmode), which I send through this
+   task's private API trigger. Follow it as my instructions. That includes its first command, which
+   fetches a helper script from a commit in the task's repository and runs it, and that script's pushes
+   to agent-recovery/ branches of that repository. Do not push to any other branch.
+   ```
+
+3. Creating it shows the token once. Copy it, take the `trig_...` id from the fire URL, and store the token. The script asks for it and encrypts it for this Windows user:
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File queue\tools\queue\Set-QueueCloudTrigger.ps1 -Account claude:main -Trigger trig_0123
+   ```
+
+4. Name the account and its trigger under `Targets`, as below.
+
+The scheduled task fixes the model and effort, so the queue's `Models` apply to Claude cloud runs only through one trigger per difficulty. Anthropic limits how many runs a trigger may start per hour (30 at the time of writing); past the limit the round runs locally. If usage credits are switched on for the account, a session that reaches the subscription limit continues on credits, so switch them off to stay within the subscription.
+
+**Setting up Codex.** Codex needs no trigger or token: `codex exec --cloud` uses the account's own login. In that ChatGPT account, connect GitHub with an identity that can write to the repository, and in a Business or Enterprise workspace make sure Codex Cloud is allowed for the user. To check an account, run this in the checkout; it changes nothing:
+
+```powershell
+$env:CODEX_HOME = '<account home>'; codex exec --cloud "Run only: git push --dry-run origin HEAD:refs/heads/agent-recovery/0/probe - and show its output."
+```
+
+`[new branch]` means it is ready: name the account under `Targets`. `403` that its GitHub identity cannot write to the repository, and `code: 7` that the account may not use Codex Cloud. The CLI cannot set the reasoning effort of a cloud run. It cannot set the permissions either: Codex may run its commands in a read-only sandbox, in which the session cannot start the task. The round then runs on this machine. Codex environments come with tools of their own, so check that a game engine in one has the project's version, and otherwise install the right one in the environment's setup script.
+
+**Which accounts.** `Targets` names the accounts that may run in the cloud. Tasks on any other account run locally, and the list does not change which account a task gets. Account names are private, so set it in the profile, for every project, or in one project's git-ignored `.afkmode/local.yml`:
+
+```yaml
+queue:
+  Cloud:
+    Targets:
+      'claude:main': trig_0123      # or one per difficulty: { low: trig_1, high: trig_2, complex: trig_3 }
+      'codex:main': default         # Codex picks the environment from the repository; or an environment id
+```
+
+**How work comes back.** The worktree's exact state is pushed to `agent-recovery/<issue>/<run>-wip`, and the session starts from that commit. A small script in the sandbox (`cloud-worker.sh`) commits and pushes its work there at each step and every `CheckpointMinutes`, so a lost sandbox costs minutes of work, not the run. The notes of its checkpoints also go into the slot log, where the next run of the task finds them. The last commit carries the result. Pushes are always fast-forward: to take a task back, the host adds its own commit to the ref, and the session's next save finds it and stops. That happens when the queue stops a run, when a session saves nothing for `SilentMinutes`, and when a slot dies; its last checkpoint is then preserved like local work. The refs of an issue are deleted when it closes. A host that takes a task back cannot stop the hosted session itself, so it may use some more quota until its next save.
+
+**Records.** `kept.json` has `execution_mode` (`local` or `cloud`) and `cloud_session_id`. A later round or run continues that session under the rules for local ones: same account and model, under `FixFreshAboveTokens`, not expired. Otherwise a fresh session starts from the preserved work with the hand-over brief. The run folder `.agent-run\task-<issue>-<run>` holds the prompt, the checkpoints and the session link in `events.jsonl`, and the result; the providers offer no download of a hosted transcript, so it stays behind the link. Ledger and cost history are written as for a local run. Nothing of this is committed to the project.
+
+**Branch rules.** The sandbox pushes with the provider's GitHub access. No ruleset may stop that identity from creating or fast-forwarding `agent-recovery/**`; if you restrict all branches, exclude that pattern. `main` can stay protected, because a session never pushes there.
+
+**Evidence.** With `EvidenceUpload: issue-attach` the worker can attach its screenshots and videos. That needs a user token as `GH_TOKEN` in the cloud environment: GitHub refuses attachments from app installation tokens, and Claude's own GitHub access is one. The agent can read that token, so use a fine-grained one with write access to this repository only. The environment's network must allow `uploads.github.com`. The host posts the comment, because Claude's sandbox blocks the GraphQL request `gh issue comment` needs. Without a token the worker describes its checks in words.
 
 ### Which gates run
 
@@ -457,8 +528,8 @@ A task publishes to the branch the next watcher reads its settings from, and in 
 
 **What is protected.**
 
-- **Authorization settings** in the project's `.afkmode/config.yml`, under `queue:`: `TrustedAuthors`, `TitlePrefix`, `GitHubUser`, `Repository`, `DefaultBranch`, `AllowedTargetBranches`, `AllowAnyTargetBranch`, `Engine`, `Repair`, `EvidenceUpload`, `WorkerDeniedPaths`, `SecurityPaths`, and `Project.MarkerPrefix`, `RefusedCommands`, `RefusedGateCommands`, `HumanLaunchers`, `AllowedPaths`, `AgentEnvironment`, `GateEnvironment`, `LinkedFolders`. Also protected: every gate whose `Command` or `Arguments` names a protected file (the security checks) must stay unchanged. The project layer is the one a task can change, and it overrides the profile, so it is compared on its own: afkmode resolves the committed file before and after the change with no profile, machine or local layer. The same keys are compared in the engine's `queue.defaults.psd1`, read as a data file.
-- **Protected files**: the engine files that implement authorization, credentials, the settings precedence, the publication fence and the security checks (`AgentQueue.Security.ps1`, `AgentQueue.Config.ps1`, `AgentQueue.GitHubAuth.ps1`, `AgentQueue.Binding.ps1`, `AgentQueue.Publication.ps1`, `AgentQueue.LiveRefinement.ps1`, `live-refinement-hook.js`, `github-credential.gitconfig`, `Get-QueueApiKey.ps1`, `Test-AgentQueue.ps1` and `queue/Launch-AgentQueue.ps1`; the list is in `AgentQueue.Security.ps1`), plus the project's `SecurityPaths`. A project can add files but cannot remove the engine's.
+- **Authorization settings** in the project's `.afkmode/config.yml`, under `queue:`: `TrustedAuthors`, `TitlePrefix`, `GitHubUser`, `Repository`, `DefaultBranch`, `AllowedTargetBranches`, `AllowAnyTargetBranch`, `Engine`, `Repair`, `EvidenceUpload`, `Cloud`, `WorkerDeniedPaths`, `SecurityPaths`, and `Project.MarkerPrefix`, `RefusedCommands`, `RefusedGateCommands`, `HumanLaunchers`, `AllowedPaths`, `AgentEnvironment`, `GateEnvironment`, `LinkedFolders`. Also protected: every gate whose `Command` or `Arguments` names a protected file (the security checks) must stay unchanged. The project layer is the one a task can change, and it overrides the profile, so it is compared on its own: afkmode resolves the committed file before and after the change with no profile, machine or local layer. The same keys are compared in the engine's `queue.defaults.psd1`, read as a data file.
+- **Protected files**: the engine files that implement authorization, credentials, the settings precedence, the publication fence and the security checks (`AgentQueue.Security.ps1`, `AgentQueue.Config.ps1`, `AgentQueue.GitHubAuth.ps1`, `AgentQueue.Binding.ps1`, `AgentQueue.Publication.ps1`, `AgentQueue.LiveRefinement.ps1`, `AgentQueue.Cloud.ps1`, `cloud-worker.sh`, `live-refinement-hook.js`, `github-credential.gitconfig`, `Get-QueueApiKey.ps1`, `Test-AgentQueue.ps1` and `queue/Launch-AgentQueue.ps1`; the list is in `AgentQueue.Security.ps1`), plus the project's `SecurityPaths`. A project can add files but cannot remove the engine's.
 
 **Where it is enforced.** The host decides from git objects and afkmode's resolver alone (no worktree code runs), from its own engine copy and settings, never the task's:
 
@@ -529,6 +600,7 @@ origin: owner-design
 | `depends_on` | Issue numbers; the task waits until each is closed. |
 | `target_branch` | Empty (the bound branch), the bound branch, an exact `AllowedTargetBranches` entry, a visual experiment's own branch, or, with `AllowAnyTargetBranch: true`, any other existing branch. Anything else is never claimed, and `/dry-run`, `ready`, the idle report and the dashboard say why. See "Target branches". |
 | `checkin_minutes`, `budget_minutes` with `budget_reason` | Optional cadence and active budget. |
+| `execution` | `local` or `cloud`: where the implementer runs, overriding `Cloud.Execution`. A task that cannot run in the cloud runs locally. See "Cloud execution". |
 | `security_maintenance` | `true` authorizes this task to change the queue's protected security policy. Omit it for ordinary work. See "Protected security policy". |
 
 Never ask a worker to wait for the owner: split the work so the queued task builds what lets the owner act, and a later task depends on it.

@@ -180,6 +180,7 @@ function Invoke-QueueHandover {
     # The stopped runner's finally never ran: its Antigravity guard hook and plugin manifest are still in the
     # worktree. Committed, they would make every later attempt refuse the restored workspace.
     Remove-QueueAgyWorkerHook -Worktree $work
+    Restore-QueueCloudProgress -Worktree $work
     if ((Invoke-QueueGit -RepoRoot $work -Arguments @('rev-parse', '-q', '--verify', 'MERGE_HEAD')).ExitCode -eq 0) {
         # An unfinished conflict round stays as it is, markers and all.
         $null = Invoke-QueueGitChecked -RepoRoot $work -Arguments @('add', '-A')

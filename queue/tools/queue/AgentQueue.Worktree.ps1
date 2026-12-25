@@ -291,13 +291,16 @@ function Save-QueueKeptWorktree {
        failure; the caller then falls back to the ordinary preservation. #>
     param([Parameter(Mandatory)][string]$Worktree, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$RunId,
         [Parameter(Mandatory)][string]$Target, [Parameter(Mandatory)][string]$BaseSha, [Parameter(Mandatory)][string]$Reason,
-        $Account = $null, [string]$Model = '', [string]$Session = '', [long]$Context = 0, [bool]$Resumable = $true, [switch]$Authoritative, [switch]$NoPublish)
+        $Account = $null, [string]$Model = '', [string]$Session = '', [long]$Context = 0, [bool]$Resumable = $true, [switch]$Authoritative, [switch]$NoPublish,
+        # Where the session lives: a cloud session's id is kept apart, so nothing resumes it as a local one.
+        [ValidateSet('local', 'cloud')][string]$ExecutionMode = 'local')
     $snap = Save-QueueWorkSnapshot -RepoRoot $Worktree -IssueNumber $IssueNumber -RunId $RunId -Push:(-not $NoPublish) -Always:$Authoritative
     Write-QueueJson -Path (Get-QueueKeptRecordPath -Worktree $Worktree) -Value ([ordered]@{
             issue = $IssueNumber; run = $RunId; kept_at = (Get-Date).ToString('o'); reason = $Reason
             recovery = $snap.Recovery; commit = $snap.Commit; tree = $snap.Tree; head = $snap.Head; base = $BaseSha; target = $Target
             account = $(if ($null -ne $Account) { [string]$Account.Key } else { '' }); provider = $(if ($null -ne $Account) { [string]$Account.Provider } else { '' })
-            model = $Model; session = $Session; context = $Context; resumable = $Resumable; adopted_by = '' })
+            model = $Model; session = $(if ($ExecutionMode -eq 'local') { $Session } else { '' }); context = $Context; resumable = $Resumable; adopted_by = ''
+            execution_mode = $ExecutionMode; cloud_session_id = $(if ($ExecutionMode -eq 'cloud') { $Session } else { '' }) })
     return [string]$snap.Recovery
 }
 

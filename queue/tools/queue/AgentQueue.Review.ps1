@@ -1,5 +1,6 @@
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentQueue.GeminiReview.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.Cloud.ps1')
 
 # Worker rounds for the parallel host: one runner call (implement, fix, review, judgment), the
 # cross-family reviewer and the briefs that send an implementer back. Used by Invoke-QueueTask
@@ -11,15 +12,20 @@ function Get-QueueRunnerScript {
 
 function Invoke-QueueWorkerRun {
     <# One agent CLI run in Work with PromptText, its files in Dir. Returns the parsed result, the
-       session id and the token usage; never decides whether the work is good. #>
+       session id and the token usage; never decides whether the work is good.
+       With a Cloud plan (Resolve-QueueCloudPlan) the run happens in the provider's cloud; ResumeSession is
+       then a cloud session. One that is gone is replaced by a fresh one, and when no cloud session takes the
+       round it runs here as usual, both from FreshPrompt. Execution says where it ran, CloudProblem why not
+       in the cloud. #>
     param(
         [Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][string]$PromptText,
         [Parameter(Mandatory)]$Account, [Parameter(Mandatory)]$Model, [Parameter(Mandatory)][string]$SchemaPath,
         [Parameter(Mandatory)][string]$RunId, [string]$Role = 'implement', [string]$ResumeSession = '',
         [string]$RefinementStatePath = '', [double]$MaxMinutes = 0, [switch]$ReadOnly, [switch]$NoEdits, [switch]$NoTools, [int]$IssueNumber = 0,
-        [string]$CostDifficulty = '', [string]$CostRole = ''
+        [string]$CostDifficulty = '', [string]$CostRole = '', $Cloud = $null, [string]$FreshPrompt = ''
     )
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    if (-not $FreshPrompt) { $FreshPrompt = $PromptText }
     $promptPath = Join-Path $Dir 'prompt.md'
     [IO.File]::WriteAllText($promptPath, $PromptText, [Text.UTF8Encoding]::new($false))
     $resultPath = Join-Path $Dir $(if ($Role -in @('implement', 'fix')) { 'last-result.json' } else { "$Role-result.json" })
@@ -48,7 +54,7 @@ function Invoke-QueueWorkerRun {
             Write-Host $why
             return [pscustomobject]@{
                 Run = $null; ExitCode = 1; Result = $null; ResultPath = $resultPath; EventsPath = $eventsPath; StderrPath = $stderrPath; Stderr = $why
-                Session = ''; Usage = (Get-QueueRunUsage -EventsPath ''); Minutes = 0.0; Dir = $Dir
+                Session = ''; Usage = (Get-QueueRunUsage -EventsPath ''); Minutes = 0.0; Dir = $Dir; Execution = 'local'; CloudProblem = ''; CloudEvidence = @()
             }
         }
         $runnerArgs.ApiKeyFile = (Get-QueueApiPaths -Account $Account).KeyPath
@@ -58,7 +64,25 @@ function Invoke-QueueWorkerRun {
     $worker = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $run = & (Get-QueueRunnerScript) @runnerArgs
+        $cloudRun = $null
+        $cloudProblem = ''
+        if ($null -ne $Cloud -and $Cloud.Use) {
+            $cloudArgs = @{ Work = $Work; Dir = $Dir; IssueNumber = $IssueNumber; RunId = $RunId; Account = $Account; Model = $Model; Plan = $Cloud; SchemaPath = $SchemaPath; ResultPath = $resultPath }
+            $cloudRun = Invoke-QueueCloudRun @cloudArgs -PromptText $PromptText -ResumeSession $ResumeSession
+            if (-not $cloudRun.Started -and $ResumeSession) {
+                Write-Host 'The earlier cloud session cannot go on; starting a fresh one from the saved work.'
+                $cloudRun = Invoke-QueueCloudRun @cloudArgs -PromptText $FreshPrompt
+            }
+            if (-not $cloudRun.Started) {
+                $cloudProblem = $cloudRun.Problem
+                Write-QueueStep -Step 'running on this host' -Detail 'no cloud session took this round'
+                $cloudRun = $null
+                [IO.File]::WriteAllText($promptPath, $FreshPrompt, [Text.UTF8Encoding]::new($false))
+                $runnerArgs.ResumeSession = ''
+            }
+        }
+        $run = if ($null -ne $cloudRun) { [pscustomobject]@{ ExitCode = $cloudRun.ExitCode; EventsPath = $eventsPath; StderrPath = $stderrPath; Permissions = $null } }
+        else { & (Get-QueueRunnerScript) @runnerArgs }
         $clock.Stop()
         $run = @($run) | Select-Object -Last 1
         if ($null -ne $run -and $run.PSObject.Properties.Name -contains 'Permissions' -and $null -ne $run.Permissions) {
@@ -82,6 +106,8 @@ function Invoke-QueueWorkerRun {
             Run = $run; ExitCode = $exit; Result = (Read-QueueJson -Path $resultPath); ResultPath = $resultPath; EventsPath = $eventsPath
             StderrPath = $stderrPath; Stderr = $stderr; Session = (Get-QueueRunSessionId -EventsPath $eventsPath)
             Usage = (Get-QueueRunUsage -EventsPath $eventsPath); Minutes = ((Get-Date) - $started).TotalMinutes; Dir = $Dir
+            Execution = $(if ($null -ne $cloudRun) { 'cloud' } else { 'local' }); CloudProblem = $cloudProblem
+            CloudEvidence = @(if ($null -ne $cloudRun) { $cloudRun.Evidence })
         }
         return $worker
     }

@@ -7,8 +7,9 @@ Set-StrictMode -Version Latest
 # paths, and anything untracked under Patterns.EvidenceDirs) are copied to <dir>\worktree\<path> when the
 # result arrives and again before any removal of that worktree, whatever the outcome. The folder is
 # per issue, not per run, so retries add to it instead of duplicating it. Its files are listed in the
-# host's issue comments; with EvidenceUpload = 'release' images are also attached to a GitHub release
-# (never committed), the local copy staying the reliable fallback.
+# host's issue comments; EvidenceUpload also puts them on GitHub, never committed: 'issue-attach' uploads
+# images and videos as attachments of an issue comment (`gh issue comment --attach`), 'release' uploads
+# images to a GitHub release. The local copy stays the reliable fallback.
 # Loaded by AgentQueue.Common.ps1, so every module profile has it.
 
 $script:QueueTaskEvidenceDir = ''
@@ -22,6 +23,12 @@ $script:QueueEvidenceListLimit = 40
 $script:QueueEvidenceReleaseTag = 'agent-evidence'
 $script:QueueEvidenceUploadMaxBytes = 25MB
 $script:QueueEvidenceUploadMaxFiles = 20
+# What `gh --attach` (GitHub CLI 2.99.0 and newer) uploads, with its size limits. GitHub refuses a video over
+# 10 MB on a free plan; gh cannot know the plan, so that refusal is recorded and the file is not tried again.
+$script:QueueEvidenceAttachImages = @('.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg')
+$script:QueueEvidenceAttachVideos = @('.mp4', '.mov', '.webm')
+$script:QueueEvidenceAttachImageBytes = 10MB
+$script:QueueEvidenceAttachVideoBytes = 100MB
 
 function Get-QueueTaskEvidenceDir {
     <# The issue's durable evidence folder under the host checkout's .agent-run (StateRoot). #>
@@ -126,7 +133,10 @@ function Format-QueueTaskEvidenceItems {
         $line = "``$($file.FullName)``"
         if ($uploads.ContainsKey($rel) -and [string]$uploads[$rel].url) {
             $u = [string]$uploads[$rel].url
-            $line += if ($script:QueueEvidenceImageExtensions -contains $file.Extension.ToLowerInvariant()) { "<br>![$($file.Name)]($u)" } else { " ([GitHub copy]($u))" }
+            # An attachment already shows in its own comment, so the report only links to it.
+            $shown = Get-QueueResultField $uploads[$rel] 'comment'
+            $line += if ($shown) { " ([shown on this issue]($shown))" }
+                elseif ($script:QueueEvidenceImageExtensions -contains $file.Extension.ToLowerInvariant()) { "<br>![$($file.Name)]($u)" } else { " ([GitHub copy]($u))" }
         }
         $items += $line
         if (@($script:QueueTaskEvidenceListed) -notcontains $file.FullName) { $script:QueueTaskEvidenceListed = @(@($script:QueueTaskEvidenceListed) + $file.FullName) }
@@ -141,16 +151,65 @@ function Test-QueueTaskEvidenceIntact {
     return @(@($Listed) | Where-Object { $_ -and -not (Test-Path -LiteralPath $_ -PathType Leaf) })
 }
 
+function Add-QueueEvidenceAttachments {
+    <# EvidenceUpload = 'issue-attach': posts one issue comment that carries Files as GitHub attachments and
+       records each asset's URL in Uploads. gh uploads in order, stops at the first refusal and still posts
+       the comment with what did upload, so the comment is read back: a file with no URL is named as text
+       instead of a broken image, and the refused one is recorded so no later round tries it again.
+       gh needs the user's own login or token: GitHub answers 404 to an App installation token. #>
+    param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][object[]]$Files,
+        [Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)]$Uploads, [Parameter(Mandatory)][string]$Staging)
+    $items = @()
+    $arguments = @('issue', 'comment', "$IssueNumber", '--repo', $Repository, '--body-file', (Join-Path $Staging 'comment.md'))
+    foreach ($file in $Files) {
+        # Flat staged names, so no evidence path has to survive Markdown or the <file>#<alt text> syntax.
+        $name = 'evidence-{0}{1}' -f ($items.Count + 1), $file.Extension.ToLowerInvariant()
+        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $Staging $name) -Force
+        $arguments += @('--attach', (Join-Path $Staging $name))
+        $rel = $file.FullName.Substring($Root.Length).Replace('\', '/')
+        # The path is the worker's text: nothing in it may close the code span or the image's alt text.
+        $items += [pscustomobject]@{ Rel = $rel; Name = $name; File = $file; Label = ($rel -replace '[`\[\]<>\r\n]', '_') }
+    }
+    $body = "<!-- $script:QueueMarkerPrefix-evidence -->`n**Review evidence** (attached by the queue host)`n"
+    foreach ($item in $items) { $body += "`n``$($item.Label)```n`n![$($item.Label)](./$($item.Name))`n" }
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText((Join-Path $Staging 'comment.md'), (Protect-QueuePublicIssueText -Repository $Repository -Text $body), $utf8)
+    $post = Invoke-Native -File 'gh' -Arguments $arguments
+    $posted = [regex]::Match([string]$post.Output, 'https://\S+/issues/\d+#issuecomment-(\d+)')
+    if (-not $posted.Success) { throw "gh issue comment --attach failed ($($post.ExitCode)): $($post.Output)" }
+    $api = "repos/$Repository/issues/comments/$($posted.Groups[1].Value)"
+    $read = Invoke-Checked gh @('api', $api, '--jq', '.body') -Capture
+    $done = @()
+    $left = @()
+    foreach ($item in $items) {
+        $at = [regex]::Match($read, ('(?m)^`{0}`\s+(?:!\[[^\r\n]*\]\()?(https://[^\s)]+)' -f [regex]::Escape($item.Label)))
+        if (-not $at.Success) { $left += $item; continue }
+        $Uploads[$item.Rel] = [ordered]@{ url = $at.Groups[1].Value; comment = $posted.Value
+            bytes = $item.File.Length; written = $item.File.LastWriteTimeUtc.ToString('o') }
+        $done += $item.Rel
+    }
+    if ($left.Count) {
+        Write-Warning "GitHub did not take $($left[0].Rel) (the local copy stays): $($post.Output)"
+        $Uploads[$left[0].Rel] = [ordered]@{ url = ''; refused = $true; bytes = $left[0].File.Length; written = $left[0].File.LastWriteTimeUtc.ToString('o') }
+        foreach ($item in $left) { $read = $read.Replace("![$($item.Label)](./$($item.Name))", '_Not uploaded; the copy on the queue host stays._') }
+        [IO.File]::WriteAllText((Join-Path $Staging 'comment.md'), $read, $utf8)
+        $null = Invoke-Native -File 'gh' -Arguments @('api', '--method', 'PATCH', $api, '--silent', '-F', "body=@$(Join-Path $Staging 'comment.md')")
+    }
+    return @($done)
+}
+
 function Publish-QueueTaskEvidenceImages {
-    <# EvidenceUpload = 'release': each image of the evidence folder not uploaded yet becomes an asset of
-       one pre-release (tag agent-evidence) of the repository: nothing is committed and nothing goes
-       through Git LFS. GitHub has no API for issue-comment attachments; release assets are the
-       supported way. The URLs are recorded in uploads.json and shown in the comments. Best effort:
-       a failure only warns, the local folder stays the reference. #>
+    <# Puts the evidence folder's files not uploaded yet on GitHub, as EvidenceUpload says; nothing is
+       committed and nothing goes through Git LFS.
+         issue-attach   images and videos as attachments of one issue comment (Add-QueueEvidenceAttachments);
+                        they are as private as the repository and render inline for everyone who can read it.
+         release        images as assets of one pre-release (tag agent-evidence).
+       The URLs are recorded in uploads.json and used by the reports. Best effort: a failure only warns,
+       the local folder stays the reference. #>
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)]$Config,
         [string]$Dir = $script:QueueTaskEvidenceDir)
     $mode = [string](Get-QueueConfigValue -Config $Config -Name 'EvidenceUpload' -Default 'none')
-    if ($mode -ne 'release' -or -not $Dir -or (Get-QueueFakeGitHubRoot)) { return @() }
+    if ($mode -notin @('release', 'issue-attach') -or -not $Dir -or (Get-QueueFakeGitHubRoot)) { return @() }
     $done = @()
     try {
         $uploadsPath = Get-QueueEvidenceUploadsPath -Dir $Dir
@@ -159,31 +218,43 @@ function Publish-QueueTaskEvidenceImages {
         if ($null -ne $saved) { foreach ($p in $saved.PSObject.Properties) { $uploads[$p.Name] = $p.Value } }
         $root = [IO.Path]::GetFullPath($Dir).TrimEnd('\') + '\'
         $pending = @(Get-QueueTaskEvidenceFiles -Dir $Dir | Where-Object {
-                $script:QueueEvidenceImageExtensions -contains $_.Extension.ToLowerInvariant() -and $_.Length -le $script:QueueEvidenceUploadMaxBytes
+                $extension = $_.Extension.ToLowerInvariant()
+                if ($mode -eq 'release') { $script:QueueEvidenceImageExtensions -contains $extension -and $_.Length -le $script:QueueEvidenceUploadMaxBytes }
+                else {
+                    $_.Length -gt 0 -and (($script:QueueEvidenceAttachImages -contains $extension -and $_.Length -le $script:QueueEvidenceAttachImageBytes) -or
+                        ($script:QueueEvidenceAttachVideos -contains $extension -and $_.Length -le $script:QueueEvidenceAttachVideoBytes))
+                }
             } | Where-Object {
                 $rel = $_.FullName.Substring($root.Length).Replace('\', '/')
                 -not ($uploads.Contains($rel) -and [long]$uploads[$rel].bytes -eq $_.Length -and [string]$uploads[$rel].written -eq $_.LastWriteTimeUtc.ToString('o'))
             } | Select-Object -First $script:QueueEvidenceUploadMaxFiles)
         if ($pending.Count -eq 0) { return @() }
-        $tag = $script:QueueEvidenceReleaseTag
-        if ((Invoke-Native -File 'gh' -Arguments @('release', 'view', $tag, '--repo', $Repository, '--json', 'tagName')).ExitCode -ne 0) {
-            Invoke-Checked gh @('release', 'create', $tag, '--repo', $Repository, '--prerelease', '--title', 'Agent review evidence',
-                '--notes', 'Screenshots and other review evidence the local agent queue attaches to issue comments. Not a product release; assets are replaced as tasks are retried.')
-        }
         $staging = Join-Path ([IO.Path]::GetTempPath()) ('queue-evidence-' + [guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Force -Path $staging | Out-Null
         try {
-            foreach ($file in $pending) {
-                $rel = $file.FullName.Substring($root.Length).Replace('\', '/')
-                # Asset names are flat and unique per release: issue, then the evidence path.
-                $name = ('issue-{0}-{1}' -f $IssueNumber, ($rel -replace '[^A-Za-z0-9._-]+', '-'))
-                $copy = Join-Path $staging $name
-                Copy-Item -LiteralPath $file.FullName -Destination $copy -Force
-                $up = Invoke-Native -File 'gh' -Arguments @('release', 'upload', $tag, $copy, '--repo', $Repository, '--clobber')
-                if ($up.ExitCode -ne 0) { Write-Warning "Could not attach $rel to the $tag release: $($up.Output)"; continue }
-                $uploads[$rel] = [ordered]@{ url = ('https://github.com/{0}/releases/download/{1}/{2}' -f $Repository, $tag, [Uri]::EscapeDataString($name))
-                    bytes = $file.Length; written = $file.LastWriteTimeUtc.ToString('o') }
-                $done += $rel
+            if ($mode -eq 'issue-attach') {
+                # Images first, then videos from the smallest: the one GitHub may refuse for its size goes last.
+                $ordered = @($pending | Sort-Object @{ Expression = { $script:QueueEvidenceAttachVideos -contains $_.Extension.ToLowerInvariant() } }, Length)
+                $done = @(Add-QueueEvidenceAttachments -Repository $Repository -IssueNumber $IssueNumber -Files $ordered -Root $root -Uploads $uploads -Staging $staging)
+            }
+            else {
+                $tag = $script:QueueEvidenceReleaseTag
+                if ((Invoke-Native -File 'gh' -Arguments @('release', 'view', $tag, '--repo', $Repository, '--json', 'tagName')).ExitCode -ne 0) {
+                    Invoke-Checked gh @('release', 'create', $tag, '--repo', $Repository, '--prerelease', '--title', 'Agent review evidence',
+                        '--notes', 'Screenshots and other review evidence the local agent queue attaches to issue comments. Not a product release; assets are replaced as tasks are retried.')
+                }
+                foreach ($file in $pending) {
+                    $rel = $file.FullName.Substring($root.Length).Replace('\', '/')
+                    # Asset names are flat and unique per release: issue, then the evidence path.
+                    $name = ('issue-{0}-{1}' -f $IssueNumber, ($rel -replace '[^A-Za-z0-9._-]+', '-'))
+                    $copy = Join-Path $staging $name
+                    Copy-Item -LiteralPath $file.FullName -Destination $copy -Force
+                    $up = Invoke-Native -File 'gh' -Arguments @('release', 'upload', $tag, $copy, '--repo', $Repository, '--clobber')
+                    if ($up.ExitCode -ne 0) { Write-Warning "Could not attach $rel to the $tag release: $($up.Output)"; continue }
+                    $uploads[$rel] = [ordered]@{ url = ('https://github.com/{0}/releases/download/{1}/{2}' -f $Repository, $tag, [Uri]::EscapeDataString($name))
+                        bytes = $file.Length; written = $file.LastWriteTimeUtc.ToString('o') }
+                    $done += $rel
+                }
             }
         }
         finally { Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue }

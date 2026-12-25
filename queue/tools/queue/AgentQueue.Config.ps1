@@ -241,6 +241,24 @@ function Test-QueueSettings {
         $text = [Environment]::ExpandEnvironmentVariables([string]$Section['WorktreesRoot'])
         if ($text -notmatch '^([A-Za-z]:[\\/]|\\\\)') { throw "queue.WorktreesRoot must be an absolute folder (a drive letter and a path), not '$text'." }
     }
+    if ($Section.ContainsKey('EvidenceUpload') -and [string]$Section['EvidenceUpload'] -cnotin @('', 'none', 'release', 'issue-attach')) {
+        throw "queue.EvidenceUpload must be none, release or issue-attach, not '$($Section['EvidenceUpload'])'."
+    }
+    if ($Section.ContainsKey('Cloud') -and $Section['Cloud'] -is [hashtable]) {
+        $cloud = $Section['Cloud']
+        if ($cloud.ContainsKey('Execution') -and $cloud['Execution'] -is [hashtable]) {
+            foreach ($provider in @($cloud['Execution'].Keys)) {
+                if ([string]$cloud['Execution'][$provider] -cnotin @('local', 'cloud')) { throw "queue.Cloud.Execution.$provider must be local or cloud, not '$($cloud['Execution'][$provider])'." }
+                if ([string]$cloud['Execution'][$provider] -eq 'cloud' -and $provider -cnotin @('claude', 'codex')) { Write-Warning "queue.Cloud.Execution.$provider has no effect: only claude and codex have cloud sessions the queue can start, so its tasks run locally." }
+            }
+        }
+        foreach ($name in 'StartMinutes', 'CheckpointMinutes', 'SilentMinutes') {
+            $number = 0.0
+            if ($cloud.ContainsKey($name) -and (-not [double]::TryParse([string]$cloud[$name], [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$number) -or $number -lt 1)) {
+                throw "queue.Cloud.$name must be a number of minutes, 1 or more, not '$($cloud[$name])'."
+            }
+        }
+    }
     $freeText = @('RepairScope', 'PreflightHint', 'Notes')
     foreach ($item in @(Get-QueueSettingStrings -Value $Section -Path 'queue')) {
         $pattern = if ($freeText -contains $item.Leaf) { '[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]' } else { '[\x00-\x1f\x7f]' }
@@ -330,7 +348,7 @@ function Test-QueueSettings {
         }
     }
     $defaults = Import-PowerShellDataFile -LiteralPath (Join-Path $script:QueueConfigDir 'queue.defaults.psd1')
-    foreach ($name in 'Dashboard', 'BrowserBroker', 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {
+    foreach ($name in 'Dashboard', 'Cloud', 'BrowserBroker', 'Repair', 'GeminiReview', 'Judgment', 'FindingMatch', 'Resets', 'Engine', 'HeadroomFloor', 'InFlightCost', 'Patterns') {
         if ($Section.ContainsKey($name) -and $Section[$name] -is [hashtable] -and $defaults[$name] -is [hashtable]) {
             foreach ($key in @($Section[$name].Keys)) {
                 if (-not $defaults[$name].ContainsKey($key)) { Write-Warning "Unknown queue setting $name.$key (the engine ignores it; check the spelling against queue.defaults.psd1)." }

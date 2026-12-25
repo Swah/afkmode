@@ -99,6 +99,8 @@ $script:QueueSecurityEnginePaths = @(
     'queue/tools/queue/AgentQueue.Binding.ps1'
     'queue/tools/queue/AgentQueue.Publication.ps1'
     'queue/tools/queue/AgentQueue.LiveRefinement.ps1'
+    'queue/tools/queue/AgentQueue.Cloud.ps1'
+    'queue/tools/queue/cloud-worker.sh'
     'queue/tools/queue/live-refinement-hook.js'
     'queue/tools/queue/github-credential.gitconfig'
     'queue/tools/queue/Get-QueueApiKey.ps1'
@@ -111,7 +113,7 @@ $script:QueueSecurityEnginePaths = @(
 # .afkmode/config.yml, the layer a task can change; the profile, machine and local layers never come from a task.
 $script:QueueSecuritySettingKeys = @(
     'TrustedAuthors', 'TitlePrefix', 'GitHubUser', 'Repository', 'DefaultBranch', 'AllowedTargetBranches', 'AllowAnyTargetBranch',
-    'Engine', 'Repair', 'EvidenceUpload', 'WorkerDeniedPaths', 'SecurityPaths',
+    'Engine', 'Repair', 'EvidenceUpload', 'Cloud', 'WorkerDeniedPaths', 'SecurityPaths',
     'Project.MarkerPrefix', 'Project.RefusedCommands', 'Project.RefusedGateCommands', 'Project.HumanLaunchers',
     'Project.AllowedPaths', 'Project.AgentEnvironment', 'Project.GateEnvironment', 'Project.LinkedFolders'
 )
