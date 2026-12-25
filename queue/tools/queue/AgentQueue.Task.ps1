@@ -4,6 +4,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentQueue.Findings.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Completion.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Browser.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.EarlierRuns.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Disk.ps1')
 
 # One task from claim to outcome. The host does every git and GitHub mutation; the agent only edits files.
@@ -892,6 +893,9 @@ function Invoke-QueueTask {
                 if ($conflictDetail) { $carried += $conflictDetail }
             }
             if ($carried.Count) { $packet += "`n## Carried over from earlier attempts`n`n" + (($carried | ForEach-Object { "- $_" }) -join "`n") + "`n" }
+            if (-not $resumeSession -and -not $reviewResume) {
+                $packet += New-QueueEarlierRunsBrief -StateRoot $stateRoot -IssueNumber $IssueNumber -RunId $runId -Work $work -CopyPictures:($account.Provider -eq 'antigravity')
+            }
         }
         $earlierEvidence = @(Get-QueueTaskEvidenceFiles -Dir $evidenceDir).Count
         $packet += "`n## Review evidence folder`n`n``$evidenceDir`` (also in the environment variable ``AGENT_QUEUE_EVIDENCE_DIR``)." +
