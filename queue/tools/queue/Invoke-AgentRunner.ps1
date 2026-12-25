@@ -608,7 +608,7 @@ function Invoke-AntigravityRun {
         '--disable-slash-commands', '--settings', $settingsPath, '--json-schema', $SchemaPath, '--model', $Model)
     if ($MaxMinutes -gt 0) { $arguments += @('--print-timeout', ('{0}s' -f [int][Math]::Ceiling($MaxMinutes * 60))) }
     # ReadAllText: Get-Content's string carries PS* note properties that Windows PowerShell's ConvertTo-Json would serialize.
-    $prompt = [IO.File]::ReadAllText($PromptPath, $utf8) + (New-AgyWorkerCodeMap -Worktree $RepoRoot)
+    $prompt = [IO.File]::ReadAllText($PromptPath, $utf8) + (New-AgyWorkerSandboxNote -Worktree $RepoRoot) + (New-AgyWorkerCodeMap -Worktree $RepoRoot)
     $message = @{ event = 'user'; message = @{ content = $prompt } } | ConvertTo-Json -Compress -Depth 5
 
     # Subscription routing only: no key, ADC or project reaches agy. The guard file itself is a denied path.
@@ -616,6 +616,9 @@ function Invoke-AntigravityRun {
     foreach ($name in $script:AgyBillingEnvironment) { $environment[$name] = $null }
     $denied = @($script:AgyWorkerHooksRelative, $script:AgyWorkerPluginsRelative, '.git') + @(ConvertFrom-Json -InputObject $env:AGENT_QUEUE_DENIED_PATHS)
     $environment['AGENT_QUEUE_DENIED_PATHS'] = ConvertTo-Json -Compress -InputObject $denied
+    # A write anywhere else needs an approval nobody can give, which ends the run without a result; the guard
+    # refuses it first, so the worker corrects the path. agy keeps its own task files in the brain folder.
+    $environment['AGENT_QUEUE_WRITE_ROOTS'] = ConvertTo-Json -Compress -InputObject @($RepoRoot, $display.AgyBrain)
     # The host browser broker's AGENT_QUEUE_BROWSER_* variables pass through unchanged. The host starts it with
     # worktree delivery for this runtime (AgentQueue.Task.ps1), so the client, its channel.json and every answer
     # and screenshot are inside the worktree: no host folder is added to the sandbox for it.

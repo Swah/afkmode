@@ -839,9 +839,9 @@ function Invoke-QueueTask {
             $kSession = [string]$k.session
             $kContext = [long]0; try { $kContext = [long]$k.context } catch { }
             $freshLimit = [long](Get-QueueConfigValue -Config $Config -Name 'FixFreshAboveTokens' -Default 150000)
-            if (-not $kSession) { $reuse.session_why = 'the kept run reported no session id' }
+            if ($account.Provider -notin @('claude', 'codex')) { $reuse.session_why = "the queue does not resume $($account.Provider) sessions" }
+            elseif (-not $kSession) { $reuse.session_why = 'the kept run reported no session id' }
             elseif (-not [bool]$k.resumable) { $reuse.session_why = "the kept run ended without a usable result ($([string]$k.reason)); a fresh session reads the restored work instead" }
-            elseif ($account.Provider -notin @('claude', 'codex')) { $reuse.session_why = "$($account.Provider) sessions cannot be resumed" }
             elseif ([string]$k.account -ne [string]$account.Key) { $reuse.session_why = "the kept session ran on $([string]$k.account); this run is on $($account.Key), and a CLI session cannot move between accounts" }
             elseif ([string]$k.model -ne [string]$model.Model) { $reuse.session_why = "the kept session used model $([string]$k.model); this run uses $($model.Model)" }
             elseif ($kContext -ge $freshLimit) { $reuse.session_why = "the kept session's context ($kContext tokens) is past FixFreshAboveTokens ($freshLimit)" }
@@ -885,6 +885,12 @@ function Invoke-QueueTask {
             $carried = @()
             if ($resumedInPlace) { $carried += "This attempt continues in the same worktree as run $($reuse.previous_run), which was released ($([string]$resumed.Kept.reason)): its edits, and its ignored files (Godot's import cache, a web export, your scratch evidence under .agent-scratch/), are still here. Check what is already done before redoing any of it; do not repeat a validation that its notes or evidence already show." }
             if ($reuse.orphan) { $carried += "An earlier worktree of this issue was left behind; its content is kept on ``$($reuse.orphan)`` (compare with it if the restored work looks incomplete)." }
+            if ($restoredConflicts.Count -and $preserved -and $account.Provider -eq 'antigravity') {
+                # Like the restore itself: the local recovery ref, or origin's when only that one exists.
+                $taskRef = if ((Invoke-QueueGit -RepoRoot $work -Arguments @('rev-parse', '-q', '--verify', $preserved)).ExitCode -eq 0) { $preserved } else { "origin/$preserved" }
+                $conflictDetail = Save-QueueConflictFiles -Work $work -TaskCommit $taskRef -LandedCommit 'HEAD' -Files $restoredConflicts
+                if ($conflictDetail) { $carried += $conflictDetail }
+            }
             if ($carried.Count) { $packet += "`n## Carried over from earlier attempts`n`n" + (($carried | ForEach-Object { "- $_" }) -join "`n") + "`n" }
         }
         $earlierEvidence = @(Get-QueueTaskEvidenceFiles -Dir $evidenceDir).Count
@@ -986,8 +992,8 @@ function Invoke-QueueTask {
             # Why the next round resumes or starts fresh: the ledger's round-start row says it.
             $loop.sessionWhy = if ($resumable) { "resuming session $($loop.session) ($($loop.context) tokens of context)" }
                 elseif ($Fresh) { 'fresh session requested (judgment rerun, a check-in restart, or another runtime)' }
+                elseif ($account.Provider -notin @('claude', 'codex')) { "fresh session: the queue does not resume $($account.Provider) sessions" }
                 elseif (-not $loop.session) { 'fresh session: the previous round reported no session id' }
-                elseif ($account.Provider -notin @('claude', 'codex')) { "fresh session: $($account.Provider) sessions cannot be resumed" }
                 else { "fresh session: the context ($($loop.context) tokens) is past FixFreshAboveTokens ($freshAbove)" }
             if ($resumable) {
                 $loop.resume = $loop.session
@@ -996,7 +1002,7 @@ function Invoke-QueueTask {
             else {
                 $loop.resume = ''
                 $loop.prompt = $basePrompt + "`n`nThe task packet is in ``.agent-run/current-task.md``.`n`n" +
-                    (New-QueueFreshSeed -Work $work -BaseSha $baseSha -Notes (Get-QueueTaskNotes -StateRoot $stateRoot -IssueNumber $IssueNumber) -Brief $Brief)
+                    (New-QueueFreshSeed -Work $work -BaseSha $baseSha -Target $target -Notes (Get-QueueTaskNotes -StateRoot $stateRoot -IssueNumber $IssueNumber) -Brief $Brief)
             }
         }
         # Parks the task with its work preserved: the coded outcomes of every failure below.
@@ -1850,6 +1856,7 @@ function Invoke-QueueTask {
                         $recoveryBranch = $published.Recovery
                         if (-not $recoveryBranch) { throw "Publication failed before preservation: $($published.Reason)" }
                         $conflictFiles = @()
+                        $conflictDetail = ''
                         if ($published.Conflict -and $Worktree -and ($loop.fixes -lt $MaxFixRounds -or $Judgment) -and (Test-QueueWorkingTreeClean -RepoRoot $work)) {
                             # Deterministic recovery first: merge what landed into the worktree, keeping the
                             # task commit; the implementer resolves the markers in a fix round.
@@ -1865,7 +1872,10 @@ function Invoke-QueueTask {
                             }
                             else {
                                 $conflictFiles = @(([string](Invoke-QueueGit -RepoRoot $work -Arguments @('diff', '--name-only', '--diff-filter=U')).Output) -split "`r?`n" | Where-Object { $_.Trim() })
-                                if ($conflictFiles.Count -gt 0) { & $setMergedBaseline }
+                                if ($conflictFiles.Count -gt 0) {
+                                    & $setMergedBaseline
+                                    if ($account.Provider -eq 'antigravity') { $conflictDetail = Save-QueueConflictFiles -Work $work -TaskCommit 'HEAD' -LandedCommit 'MERGE_HEAD' -Files $conflictFiles }
+                                }
                                 # The merge stays in progress (MERGE_HEAD), so the host's commit after the fix
                                 # round concludes it with both parents; never reset here, that drops the merge.
                                 if ($conflictFiles.Count -eq 0) { $null = Invoke-QueueGit -RepoRoot $work -Arguments @('merge', '--abort') }
@@ -1903,7 +1913,7 @@ function Invoke-QueueTask {
                         $pubCheckSpent = $pubCheck -and $publishRoute -eq 'source-gate' -and $loop.checkFixes -ge $checkLimit
                         $failure = [pscustomobject]@{
                             CheckGate = $pubCheck
-                            Fix = $(if ($conflictFiles.Count -gt 0) { New-QueueFixBrief -Kind conflict -IssueNumber $IssueNumber -Files $conflictFiles -Round ($loop.fixes + 1) -MaxRounds $MaxFixRounds }
+                            Fix = $(if ($conflictFiles.Count -gt 0) { New-QueueFixBrief -Kind conflict -IssueNumber $IssueNumber -Files $conflictFiles -Detail $conflictDetail -Round ($loop.fixes + 1) -MaxRounds $MaxFixRounds }
                                 elseif ($publishRoute -eq 'source-gate' -and $Worktree -and -not $pubCheckSpent) {
                                     $ranOn = if ($pubCheck -and [string]$gateFailure.Candidate -ceq $taskCommit) { "It ran on your commit as it lands on the current ``$target`` (upstream $($gateFailure.Upstream); nothing had to be merged, so your worktree is as you left it). " }
                                     else { "It ran on your work merged with the current ``$target`` (upstream $($gateFailure.Upstream)); your worktree now holds that merge. " }

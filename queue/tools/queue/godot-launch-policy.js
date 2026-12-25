@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('path');
+
 // Agent pre-launch policy; host gates validate structured arguments separately.
 // It judges the program each shell statement runs, never text that merely mentions Godot or a
 // launcher: search patterns, heredoc and here-string data, comments, file names and the arguments of
@@ -347,15 +349,43 @@ function deniedPath(text, denied) {
   });
 }
 
+// Antigravity's file-changing tools, under their CLI and stream names (write_to_file, replace_file_content,
+// multi_replace_file_content, sed_file, notebook_edit, write_file, edit_file), and the argument naming the file.
+const WRITE_TOOL = /write|edit|replace|sed_file/i;
+const WRITE_TARGET = /^(?:path|targetfile|absolutepath|filepath|file_path|notebookpath)$/i;
+
+// The refusal for a file change outside writeRoots ('' when inside, or with no roots given). agy asks for
+// approval of such a write, and with nobody to approve it the whole run ends without a result; a guard
+// refusal is an ordinary tool error the worker corrects.
+function outsideWrite(tool, input, writeRoots) {
+  if (!writeRoots || !writeRoots.length || !WRITE_TOOL.test(tool) || typeof input !== 'object') return '';
+  const fold = file => (process.platform === 'win32' ? file.toLowerCase() : file);
+  for (const [name, value] of Object.entries(input)) {
+    if (!WRITE_TARGET.test(name) || typeof value !== 'string' || !value.trim()) continue;
+    const target = path.resolve(writeRoots[0], value.trim().replace(/^"(.*)"$/, '$1').replace(/^file:\/\/\/?/i, ''));
+    const inside = writeRoots.some(root => fold(target) === fold(path.resolve(root))
+      || fold(target).startsWith(fold(path.resolve(root)).replace(/[\\/]+$/, '') + path.sep));
+    if (!inside) {
+      return `Not written: ${target} is outside your worktree. Your worktree root is ${path.resolve(writeRoots[0])}; `
+        + 'write this file under that root and carry on. Keep scratch and evidence in its .agent-scratch/<task>/ '
+        + 'and list evidence files in the result.';
+    }
+  }
+  return '';
+}
+
 // The whole pre-tool decision: '' to allow, or the reason to deny. hostCommands: also refuse the host's
 // git and GitHub commands (Antigravity, whose session deny rules do not match by prefix on Windows).
-function decide(event, denied, { hostCommands = false } = {}) {
+// writeRoots: the folders Antigravity's file tools may change (outsideWrite).
+function decide(event, denied, { hostCommands = false, writeRoots = [] } = {}) {
   // Antigravity sends the call as toolCall {name, args}; its shell tool takes CommandLine.
   const call = event.toolCall || {};
   const tool = String(event.tool_name || call.name || '').split(/\.|__/).pop();
   const input = event.tool_input || event.toolInput || call.args || {};
   const text = typeof input === 'string' ? input : JSON.stringify(input);
   if (deniedPath(text, denied)) return PATH_REASON;
+  const outside = outsideWrite(tool, input, writeRoots);
+  if (outside) return outside;
   // apply_patch also uses a field named command in Codex. Its contents are file
   // data, not a launch: allow agents to edit/audit even the unsafe examples.
   if (!SHELL_TOOL.test(tool)) return '';

@@ -5,7 +5,8 @@
 // (AGENT_QUEUE_DENIED_PATHS, a JSON array resolved by the runner from the host checkout's
 // WorkerDeniedPaths, never from the worktree the agent edits).
 // --antigravity: agy's hook protocol (https://antigravity.google/docs/hooks): the call arrives as
-// toolCall {name, args} and a refusal is {decision: 'deny', reason}.
+// toolCall {name, args} and a refusal is {decision: 'deny', reason}. AGENT_QUEUE_WRITE_ROOTS (a JSON array,
+// the worktree first) names the folders its file tools may change.
 const fs = require('fs');
 const { decide } = require('./godot-launch-policy.js');
 const antigravity = process.argv.includes('--antigravity');
@@ -17,7 +18,8 @@ try {
   const denied = JSON.parse(process.env.AGENT_QUEUE_DENIED_PATHS || 'null');
   if (!Array.isArray(denied)) throw new Error('AGENT_QUEUE_DENIED_PATHS is missing or not a JSON array');
   const event = JSON.parse(fs.readFileSync(0, 'utf8').replace(/^﻿/, ''));
-  const reason = decide(event, denied, { hostCommands: antigravity });
+  const writeRoots = antigravity ? JSON.parse(process.env.AGENT_QUEUE_WRITE_ROOTS || '[]') : [];
+  const reason = decide(event, denied, { hostCommands: antigravity, writeRoots });
   if (reason) deny(reason);
 } catch (error) {
   console.error(`Queue worker guard could not inspect tool input: ${error.message}`);

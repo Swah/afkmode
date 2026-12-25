@@ -210,6 +210,20 @@ function Test-AgyWorkerPluginsJsonText {
     return ((New-AgyWorkerPluginsJson -Exclude $names) -ceq $Text)
 }
 
+function New-AgyWorkerSandboxNote {
+    <# The prompt text for what agy's sandbox changes in the common worker rules: file paths and git. #>
+    param([Parameter(Mandatory)][string]$Worktree)
+    return @"
+
+
+## Your sandbox
+
+- Your worktree root is ``$Worktree``. Every file you create or edit must be under it. It can sit inside another checkout of the same project, so check that an absolute path starts with this whole root.
+- The review evidence folder (``AGENT_QUEUE_EVIDENCE_DIR``) is outside your sandbox. Keep evidence in this worktree's ``.agent-scratch/<task>/`` and list the files under ``evidence`` in the result; the host copies them.
+- Git cannot run here, not even read-only commands: its data is outside the worktree. Work from the files themselves; the host does everything that needs git.
+"@
+}
+
 function New-AgyWorkerCodeMap {
     <# Puts a copy of `afkmode godot` (the code map) in <worktree>\.agent-run\afkmode and returns the prompt text
        that names it. agy's sandbox cannot read an afkmode checkout, so an editable install fails there. The copy

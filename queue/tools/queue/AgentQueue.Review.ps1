@@ -387,7 +387,7 @@ function New-QueueFixBrief {
             foreach ($f in @($Files)) { $lines.Add("- ``$f``") }
             $lines.Add('')
             if ($Detail) { $lines.Add($Detail); $lines.Add('') }
-            $lines.Add('Resolve every conflict so both intents survive (read what landed with read-only `git log -p` / `git show`), re-run the affected checks, and return the complete result again. The host concludes the merge; do not run git commands that change state.')
+            $lines.Add('Resolve every conflict so both intents survive' + $(if ($Detail) { '' } else { ' (read what landed with read-only `git log -p` / `git show`)' }) + ', re-run the affected checks, and return the complete result again. The host concludes the merge; do not run git commands that change state.')
         }
         'judgment' {
             $lines.Add($Detail)
@@ -398,13 +398,53 @@ function New-QueueFixBrief {
     return ($lines -join "`n")
 }
 
+function Save-QueueConflictFiles {
+    <# For a worker whose sandbox cannot run git: writes both sides of every conflicting file, and what landed,
+       into <worktree>\.agent-run\conflict (git-ignored, emptied first). Returns the brief's text about them,
+       or '' when they could not be written: the conflict markers are then all the worker has. #>
+    param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$TaskCommit, [Parameter(Mandatory)][string]$LandedCommit,
+        [Parameter(Mandatory)][string[]]$Files)
+    try {
+        $runDir = Join-Path $Work '.agent-run'
+        $item = Get-Item -LiteralPath $runDir -Force -ErrorAction SilentlyContinue
+        if ($null -ne $item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "the worktree's .agent-run is a link" }
+        $root = Join-Path $runDir 'conflict'
+        Remove-QueueBrowserFolder -Path $root
+        $utf8 = [Text.UTF8Encoding]::new($false)
+        $base = (Invoke-QueueGitChecked -RepoRoot $Work -Arguments @('merge-base', $TaskCommit, $LandedCommit)).Trim()
+        foreach ($side in @(@('before', $base), @('task', $TaskCommit), @('landed', $LandedCommit))) {
+            foreach ($file in $Files) {
+                # A file one side added or deleted has no copy there; a binary one is no use as text.
+                $content = Invoke-QueueGit -RepoRoot $Work -Arguments @('show', "$($side[1]):$file")
+                if ($content.ExitCode -ne 0 -or ([string]$content.Output).Contains([string][char]0)) { continue }
+                $path = Join-Path (Join-Path $root $side[0]) ($file.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $path)
+                [IO.File]::WriteAllText($path, ([string]$content.Output + "`n"), $utf8)
+            }
+        }
+        $null = New-Item -ItemType Directory -Force -Path $root
+        $log = Invoke-QueueGitChecked -RepoRoot $Work -Arguments (@('log', '--no-merges', '--format=commit %h %s%n%n%b', "$base..$LandedCommit", '--') + $Files)
+        $diff = Invoke-QueueGitChecked -RepoRoot $Work -Arguments (@('diff', $base, $LandedCommit, '--') + $Files)
+        [IO.File]::WriteAllText((Join-Path $root 'landed.patch'), "$log`n`n$diff`n", $utf8)
+        return 'Git cannot run in your sandbox, so the host wrote what you need into `.agent-run/conflict/`: `landed.patch` (the commits that landed in these files, with their messages and diff), and each file as it was `before/` both changes, in your `task/` and as it `landed/`. They are reading copies: resolve the markers in the real files.'
+    }
+    catch {
+        Write-Warning "Could not write the conflict files for the worker: $($_.Exception.Message)"
+        return ''
+    }
+}
+
 function New-QueueFreshSeed {
     <# Context for a fresh session that replaces one too large or gone: the notes, the diff stat
-       and the brief, on top of the normal task prompt. #>
-    param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$BaseSha, [string]$Notes = '', [Parameter(Mandatory)][string]$Brief)
+       and the brief, on top of the normal task prompt. The stat leaves out what the worktree got by merging
+       Target (a conflict or gate round after publication): that work is not the task's. #>
+    param([Parameter(Mandatory)][string]$Work, [Parameter(Mandatory)][string]$BaseSha, [string]$Target = '', [string]$Notes = '', [Parameter(Mandatory)][string]$Brief)
+    $against = Invoke-QueueGit -RepoRoot $Work -Arguments @('rev-parse', '-q', '--verify', 'MERGE_HEAD')
+    if ($against.ExitCode -ne 0 -and $Target) { $against = Invoke-QueueGit -RepoRoot $Work -Arguments @('merge-base', 'HEAD', "origin/$Target") }
+    if ($against.ExitCode -eq 0) { $BaseSha = ([string]$against.Output).Trim() }
     $stat = Invoke-QueueGit -RepoRoot $Work -Arguments @('diff', '--stat', $BaseSha)
     $untracked = Invoke-QueueGit -RepoRoot $Work -Arguments @('ls-files', '--others', '--exclude-standard')
-    $text = "A previous session already worked on this task; its changes are in this worktree (uncommitted, against base $BaseSha):`n`n" +
+    $text = "A previous session already worked on this task; its changes are in this worktree (compared with $BaseSha, the target branch it builds on):`n`n" +
         '```text' + "`n" + [string]$stat.Output + "`n" + [string]$untracked.Output + "`n" + '```' + "`n`n"
     if ($Notes) { $text += "Queue notes on this task so far:`n`n$Notes`n`n" }
     return $text + $Brief
