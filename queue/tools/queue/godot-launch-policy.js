@@ -14,6 +14,9 @@ const path = require('path');
 const GUIDANCE = (process.env.AGENT_QUEUE_LAUNCH_GUIDANCE || '').trim()
   || 'Run the engine with --headless --audio-driver Dummy for unattended checks.';
 const REASON = 'Queued Godot launches require --headless before --, with no display-driver override. ' + GUIDANCE;
+const UNBOUNDED_REASON = 'A Godot script or scene needs a time limit: one that hits an error before quit() never exits. '
+  + `Put the runner before the same command: node "${path.join(__dirname, 'run-godot.js').replace(/\\/g, '/')}" [--timeout=SECONDS] `
+  + '<launcher> --headless ... It stops Godot soon after a script error (default limit 90 s).';
 const REFUSED_REASON = 'The project refuses this command in queued tasks (Project.RefusedCommands). ' + GUIDANCE;
 
 const GODOT = /^godot\d*(?:_v[^/\\]*)?(?:\.(?:exe|ps1|cmd|bat|sh|x86_64))?$/i;
@@ -160,12 +163,24 @@ function parse(command, flavor) {
   return statements.filter(s => s.words.length || s.body || s.subs.length);
 }
 
-// Godot's own arguments (before --) must include --headless and no display-driver override.
-function unsafeGodotArgs(args) {
+// Godot's own arguments: those before --.
+function engineArgs(args) {
   const tokens = args.flatMap(arg => arg.split(/[\s,]+/)).map(t => t.replace(/^[@$]?\(+|\)+$/g, '')).filter(Boolean);
   const end = tokens.indexOf('--');
-  const engine = end < 0 ? tokens : tokens.slice(0, end);
+  return end < 0 ? tokens : tokens.slice(0, end);
+}
+
+// They must include --headless and no display-driver override.
+function unsafeGodotArgs(args) {
+  const engine = engineArgs(args);
   return !engine.includes('--headless') || engine.some(t => /^--display-driver\b/i.test(t));
+}
+
+// A run that ends only when its own script calls quit(): a script or a scene, without a mode that ends by itself.
+function endsOnlyByScript(args) {
+  const engine = engineArgs(args);
+  return engine.some(t => /^(?:-s|--script(?:=.*)?|.*\.tscn)$/i.test(t))
+    && !engine.some(t => /^--(?:check-only|import|export-\w+|quit|quit-after|version|help)(?:=|$)/i.test(t));
 }
 
 // Python or Node source with comments and string contents blanked, keeping what an f-string or
@@ -198,12 +213,13 @@ function unsafeCode(code, python) {
   return launches && (!/--headless\b/.test(code) || /--display-driver\b/i.test(code));
 }
 
-// The program a statement's words run, followed through wrappers. Returns 'godot', 'refused' or ''.
-function runs(argv, body, depth) {
+// The program a statement's words run, followed through wrappers. Returns 'godot', 'unbounded', 'refused' or ''.
+// bounded: something outside already limits its time.
+function runs(argv, body, depth, bounded) {
   const name = programOf(argv[0]);
   const rest = argv.slice(1);
-  const nested = (code, flavor) => check(code, flavor, depth + 1);
-  if (GODOT.test(leafOf(argv[0]))) return unsafeGodotArgs(rest) ? 'godot' : '';
+  const nested = (code, flavor) => check(code, flavor, depth + 1, bounded);
+  if (GODOT.test(leafOf(argv[0]))) return unsafeGodotArgs(rest) ? 'godot' : !bounded && endsOnlyByScript(rest) ? 'unbounded' : '';
   if (/^(?:start-process|saps|start)$/.test(name)) {
     let file = null;
     const positional = [], args = [];
@@ -251,6 +267,10 @@ function runs(argv, body, depth) {
     }
     return body ? nested(body, 'ps') : '';
   }
+  if (name === 'node' && leafOf(rest[0] || '') === 'run-godot.js') {
+    const command = rest.slice(/^--timeout$/.test(rest[1] || '') ? 3 : /^--timeout=/.test(rest[1] || '') ? 2 : 1);
+    return check(joinArgs(command), 'ps', depth + 1, true);
+  }
   if (INTERPRETERS.test(name)) {
     const k = rest.findIndex(a => /^(?:-c|-e|--eval|-p|--print)$/.test(a));
     const code = k >= 0 ? rest[k + 1] || '' : body;
@@ -259,7 +279,7 @@ function runs(argv, body, depth) {
   return '';
 }
 
-function analyze(statement, flavor, depth, refused) {
+function analyze(statement, flavor, depth, refused, bounded) {
   for (const sub of statement.subs) {
     const result = check(sub, flavor, depth + 1);
     if (result) return result;
@@ -275,6 +295,7 @@ function analyze(statement, flavor, depth, refused) {
     if (/^\$[\w:.]+$/.test(w) && /^[-+*/%]?=$/.test(text(i + 1))) { i += 2; continue; }
     if (PREFIXES.test(name)) {
       i++;
+      if (name === 'timeout' && flavor !== 'ps') bounded = true; // the POSIX command; PowerShell's only sleeps
       if (/^(?:env|sudo|nice|timeout|xargs)$/.test(name)) while (i < words.length && /^(?:-|\d|[A-Za-z_]\w*=)/.test(text(i))) i++;
       continue;
     }
@@ -285,26 +306,28 @@ function analyze(statement, flavor, depth, refused) {
   if (i >= words.length) return '';
   const argv = words.slice(i).map(w => w.text);
   argv[0] = argv[0].replace(/^[$@]?\(+/, '');
-  return runs(argv, statement.body, depth);
+  return runs(argv, statement.body, depth, bounded);
 }
 
-// 'godot' for an unsafe Godot launch, 'refused' for a project-refused command, '' to allow.
-function check(command, flavor, depth = 0) {
+// 'godot' for an unsafe Godot launch, 'unbounded' for one that may never end, 'refused' for a project-refused
+// command, '' to allow.
+function check(command, flavor, depth = 0, bounded = false) {
   if (depth > 8 || !command) return '';
   const source = (process.env.AGENT_QUEUE_REFUSED_COMMANDS || '').replace(/^\(\?i\)/, '');
   const refused = source ? new RegExp(source, 'i') : null;
   for (const statement of parse(String(command), flavor)) {
-    const result = analyze(statement, flavor, depth, refused);
+    const result = analyze(statement, flavor, depth, refused, bounded);
     if (result) return result;
   }
   return '';
 }
 
-// The refusal reason for a shell command ('' when allowed). tool picks the quoting rules.
-function unsafeLaunch(command, tool = '') {
+// The refusal reason for a shell command ('' when allowed). tool picks the quoting rules. needsLimit: also
+// refuse a script or scene without a time limit.
+function unsafeLaunch(command, tool = '', needsLimit = true) {
   const flavor = /^Bash$/i.test(tool) ? 'posix' : /^PowerShell$/i.test(tool) ? 'ps' : '';
-  const result = check(Array.isArray(command) ? joinArgs(command.map(String)) : command, flavor);
-  return result === 'godot' ? REASON : result === 'refused' ? REFUSED_REASON : '';
+  const result = check(Array.isArray(command) ? joinArgs(command.map(String)) : command, flavor, 0, !needsLimit);
+  return result === 'unbounded' ? UNBOUNDED_REASON : result === 'godot' ? REASON : result === 'refused' ? REFUSED_REASON : '';
 }
 
 const PATH_REASON = 'This path is outside what a queued task may read or write '
@@ -391,10 +414,10 @@ function decide(event, denied, { hostCommands = false, writeRoots = [] } = {}) {
   if (!SHELL_TOOL.test(tool)) return '';
   if (hostCommands && input.BypassSandbox === true) return SANDBOX_REASON;
   const command = typeof input === 'string' ? input : (input.command || input.cmd || input.code || input.CommandLine || '');
-  const launch = typeof command === 'string' || Array.isArray(command) ? unsafeLaunch(command, tool) : '';
+  const launch = typeof command === 'string' || Array.isArray(command) ? unsafeLaunch(command, tool, !hostCommands) : ''; // Antigravity's sandbox cannot read run-godot.js
   if (launch) return launch;
   if (hostCommands && typeof command === 'string' && hostCommand(command)) return HOST_REASON;
   return '';
 }
 
-module.exports = { unsafeLaunch, deniedPath, hostCommand, decide, REASON, REFUSED_REASON, PATH_REASON, HOST_REASON };
+module.exports = { unsafeLaunch, unsafeGodotArgs, deniedPath, hostCommand, decide, REASON, REFUSED_REASON, PATH_REASON, HOST_REASON };

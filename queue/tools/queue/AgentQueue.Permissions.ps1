@@ -87,6 +87,16 @@ function Get-QueuePermissionDiagnosis {
     return [pscustomobject]$d
 }
 
+function Test-QueueHostChecksDecide {
+    <# A sandboxed worker can finish the work and still report infrastructure_blocked, because a check fails only
+       inside its sandbox. When it proved write access and says its changes are in place, the host's own checks
+       (which run outside that sandbox) and the review decide instead of the report. #>
+    param($Result, $Permission)
+    return ($null -ne $Result -and $null -ne $Permission -and [bool]$Permission.verified -and -not [string]$Permission.evidence -and
+        [string]$Result.status -eq 'blocked' -and [string]$Result.blocker_class -eq 'infrastructure_blocked' -and
+        [bool]$Result.task_owned_changes -and ([string]$Result.summary).Trim() -and ([string]$Result.commit_title).Trim())
+}
+
 function Get-QueuePermissionRetryCount {
     param($Issue)
     return @(@($Issue.comments) | Where-Object { [string]$_.body -match ('<!-- ' + $script:QueueMarkerPrefix + '-permission-retry run=\S+ provider=\S+ -->') }).Count

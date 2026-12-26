@@ -1200,24 +1200,41 @@ function Invoke-QueueTask {
             # Permission recovery is deterministic and never buys an additional judgment run.
             $permission = $null
             if (-not $resumingReview -and $account.Provider -eq 'codex' -and $null -ne $run -and $run.PSObject.Properties.Name -contains 'Permissions') { $permission = $run.Permissions }
+            # A check that fails only in the worker's sandbox is not a blocker: the host runs the same checks outside
+            # it. Only when both the checks and the review will really judge the change.
+            if (-not $contractError -and -not $resumingReview -and (Test-QueueHostChecksDecide -Result $result -Permission $permission) -and $Review -and
+                ($checkGates.Count -gt 0 -or (Test-QueueFlag -Body $body -Name 'run_tests' -Default $false)) -and
+                (Get-QueueFailureKind -Text ($stderrText + "`n" + [string]$result.blocking_reason)) -eq 'other') {
+                $hostPaths = @(try { Get-QueueChangedPaths -RepoRoot $work -Base $baseSha } catch { })
+                if ($hostPaths.Count -and -not (Test-QueueDocsOnlyChange -Paths $hostPaths)) {
+                    Write-Host "The worker reported a blocker inside its sandbox; the host's checks and review decide."
+                    & $notes "reported infrastructure_blocked with write access verified and changes in place; the host's checks and review decide: $($result.blocking_reason)"
+                    $result.limitations = @("The worker stopped as blocked inside its sandbox, and the host's checks and review decided instead -- its reason: $($result.blocking_reason)") + @($result.limitations | Where-Object { $_ })
+                    $result.status = 'completed'
+                    $result.blocker_class = 'none'
+                }
+            }
             $permissionClaim = Test-QueuePermissionClaim -Result $result
+            $writeVerified = $permission -and [bool]$permission.verified
             $missingPreflight = $permission -and $permission.preflight_required -and -not $permission.verified
             $permissionEvidence = $permission -and [bool]$permission.evidence
             if ($permissionClaim -or $missingPreflight -or $permissionEvidence) {
-                if (-not $permissionEvidence -and $loop.permissionCorrections -eq 0) {
+                if (-not $permissionEvidence -and -not $writeVerified -and $loop.permissionCorrections -eq 0) {
                     $loop.permissionCorrections++
                     & $notes 'Unsupported filesystem blocker or missing worker preflight; one corrective attempt, no host-side write substituted.'
                     & $prepareRound 'Verify write access with the sandboxed create/delete preflight supplied by the runner before doing anything else. Your prior permission assertion has no failed tool operation or authoritative profile evidence. Keep all existing work. Continue implementation if access succeeds; otherwise return the exact operation and error or authoritative read-only profile. Do not escalate or bypass restrictions.' $false
                     continue
                 }
                 $retries = Get-QueuePermissionRetryCount -Issue $issue
-                $why = if ($permissionEvidence) { "Filesystem access failure ($($permission.evidence)): $($permission.error)" } else { 'Invalid worker report: write-access verification is still missing after one corrective attempt; no permission restriction has been established.' }
+                $why = if ($permissionEvidence) { "Filesystem access failure ($($permission.evidence)): $($permission.error)" }
+                    elseif ($writeVerified) { "The worker stopped at a limit of its sandbox although it can write its worktree: $($result.blocking_reason)" }
+                    else { 'Invalid worker report: write-access verification is still missing after one corrective attempt; no permission restriction has been established.' }
                 if ($permissionEvidence) {
                     $affected = @($account)
                     if ($permission.scope -eq 'runtime') { $affected = @(Get-QueueAccounts -Config $Config | Where-Object { $_.Provider -eq $account.Provider }) }
                     foreach ($a in $affected) { Set-QueueAccountCooldown -RunRoot $stateRoot -Account $a -Minutes 30 -Reason "permission:$($permission.scope)" }
                 }
-                else { Set-QueueAccountCooldown -RunRoot $stateRoot -Account $account -Minutes 10 -Reason 'invalid permission report' }
+                else { Set-QueueAccountCooldown -RunRoot $stateRoot -Account $account -Minutes 10 -Reason $(if ($writeVerified) { 'sandbox limit reported' } else { 'invalid permission report' }) }
                 $decision = if ($retries -lt 2 -and -not $NoPublish) { 'preserve-and-release' } else { 'retry-limit-invalid-report-or-infrastructure' }
                 if ($permission) {
                     $permission | Add-Member -NotePropertyName recovery_decision -NotePropertyValue $decision -Force
