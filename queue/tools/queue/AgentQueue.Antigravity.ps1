@@ -130,16 +130,17 @@ function Get-AgyJsonProperty {
 }
 
 function ConvertFrom-AgyUsageJson {
-    <# `agy usage --json` -> @{ FiveHour; Weekly; Source = 'agy' } for the Gemini quota group, or $null
-       when the reply has no complete pair of windows (unavailable, never exhausted). #>
-    param([AllowEmptyString()][string]$Text)
+    <# `agy usage --json` -> @{ FiveHour; Weekly; Source = 'agy' } for one quota group (the Gemini one by
+       default), or $null when the reply has no complete pair of windows (unavailable, never exhausted). #>
+    param([AllowEmptyString()][string]$Text, [string]$Group = 'gemini')
     try { $doc = $Text | ConvertFrom-Json -ErrorAction Stop } catch { return $null }
     $data = Get-AgyJsonProperty -Object (Get-AgyJsonProperty -Object $doc -Name 'command') -Name 'data'
-    $group = @(@(Get-AgyJsonProperty -Object $data -Name 'groups') | Where-Object {
-            $null -ne $_ -and ([string](Get-AgyJsonProperty -Object $_ -Name 'name')) -match '^(?i)gemini\b' }) | Select-Object -First 1
-    if ($null -eq $group) { return $null }
+    # Not $group: PowerShell names are case-insensitive, so that is the [string]$Group parameter.
+    $found = @(@(Get-AgyJsonProperty -Object $data -Name 'groups') | Where-Object {
+            $null -ne $_ -and ([string](Get-AgyJsonProperty -Object $_ -Name 'name')) -match ('^(?i){0}\b' -f [regex]::Escape($Group)) }) | Select-Object -First 1
+    if ($null -eq $found) { return $null }
     $windows = @{}
-    foreach ($bucket in @(Get-AgyJsonProperty -Object $group -Name 'buckets')) {
+    foreach ($bucket in @(Get-AgyJsonProperty -Object $found -Name 'buckets')) {
         $window = [string](Get-AgyJsonProperty -Object $bucket -Name 'window')
         $name = switch ($window) { '5h' { 'FiveHour' } 'weekly' { 'Weekly' } default { '' } }
         $remaining = 0.0

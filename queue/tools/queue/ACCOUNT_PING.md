@@ -106,10 +106,9 @@ permissions in Codex.
   In normal ping mode, it sends at most one minimal, bounded, zero-tool turn per
   requested pool (`--settings` with `useG1Credits: false` and all tools denied) and
   validates the structured `stream-json` result, `ERROR` `step_update` events, and
-  `denied_actions` (never trusting exit 0 alone). The ping does not read `agy usage`, so
-  **Antigravity quota cells always say `unavailable` / `unknown`** rather than guessing (the
-  queue's own selection reads `agy usage --json` for an opted-in Antigravity worker account; see
-  "Antigravity workers" in `queue/README.md`). `-NoPing` sends zero model requests.
+  `denied_actions` (never trusting exit 0 alone). Quota comes from `agy usage --json` (no model
+  turn), read once for both pools: the Gemini group for `antigravity:gemini`, the Claude and GPT
+  group for `antigravity:claude-gpt`. `-NoPing` sends zero model requests.
 
 The dedicated **Banked resets (read-only)** section prints each Codex and Claude profile's
 available reset count and next banked reset expiry on its own line, so a narrow terminal
@@ -145,8 +144,17 @@ or cancel it with Ctrl+C: only the sign-in ends and the tool moves on. Each logi
 once. After a successful one only its profile (or the affected Antigravity pools) is checked
 again with the same ping rules; otherwise the failure stays in the summary.
 
+The output ends with a `SIGN IN NEEDED` list of every account still signed out, each with its
+command.
+
+The queue watcher checks too. When it cannot read an account's usage, it asks the CLI
+(`claude auth status`, `codex login status`, `agy login --status`; no model turn). A signed-out
+account is logged as `SIGN IN NEEDED` and skipped, and Windows shows one notification per
+sign-out. A new sign-in also ends the cooldown of a Codex or Claude account whose run failed on
+its login.
+
 No sign-in opens for quota, model or plan, network, CLI or billing-setting problems, or for
-unavailable quota cells. Nor does one open with `-NoPing`, with `-NonInteractive`, when
+unavailable quota cells of a signed-in account. Nor does one open with `-NoPing`, with `-NonInteractive`, when
 input or output is redirected, or inside a queued run: the command to run locally is printed
 instead. `-NonInteractive` also stops the launcher waiting for a key.
 

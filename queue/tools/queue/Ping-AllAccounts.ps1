@@ -385,8 +385,18 @@ function Get-PingAccountRow {
             }
             catch { $reason = $_.Exception.Message }
         }
-        # agy CLI exposes no documented per-pool usage percentage endpoint; never guess.
-        $details.Add('Antigravity CLI per-pool quota usage is unavailable (use Antigravity Desktop swarm models for live percentages).')
+        # `agy usage` makes no model turn; read it once for both pools.
+        try {
+            if ($null -eq $cache.AgyUsage) {
+                $usage = Invoke-AgyCliProcess -Exe $cache.AgyEnv.Exe -ArgsList @('usage', '--json') -Cwd $root -Timeout 30
+                $cache.AgyUsage = if ($usage.ExitCode -eq 0) { [string]$usage.Out } else { '' }
+            }
+            $group = if ($profile.Name -eq 'gemini') { 'gemini' } else { 'claude' }
+            $windows = ConvertFrom-AgyUsageJson -Text $cache.AgyUsage -Group $group
+            if ($null -ne $windows) { $five = $windows.FiveHour; $week = $windows.Weekly }
+            else { $details.Add('Antigravity quota read unavailable (independent of ping).') }
+        }
+        catch { $details.Add(("Antigravity quota read unavailable ({0}; independent of ping)." -f (Get-PingSafeText $_.Exception.Message))) }
     }
     elseif ($canProbe -and $profile.Provider -eq 'codex') {
         $probe = Invoke-CodexPingDashboard -Profile $profile -Exe $cache.CodexExe -Root $root -Scratch $scratch -Timeout $TimeoutSeconds -Delay $ProbeDelaySeconds -Inspect:$NoPing -Force:$ForcePing
@@ -413,6 +423,11 @@ function Get-PingAccountRow {
         $details.Add(("Other quota ({0} min): {1}, reset {2}" -f $other.WindowDurationMins, (Format-WindowUsage $other), (Format-WindowReset $other)))
     }
 
+    # Passive runs send no model turn, so missing numbers may be the only sign of a signed-out CLI.
+    if (-not $reason -and $canProbe -and $null -eq $five -and $null -eq $week -and $profile.Provider -ne 'codex' -and
+        (Get-QueueAccountSignInStatus -Account $profile -CacheSeconds 0) -eq 'signed-out') {
+        $reason = 'LOGIN REQUIRED: the CLI reports no signed-in account.'
+    }
     $kind = ''
     if ($reason) {
         # agy's own status check settles a failure that does not say whether the account is signed in.
@@ -441,7 +456,7 @@ function Get-PingAccountRow {
 
 # CLI paths and Antigravity checks shared between accounts; cleared after a sign-in.
 function New-PingCache {
-    return @{ CodexExe = $null; ClaudeExe = $null; AgyEnv = $null; AgyCatalog = $null; AgyCatalogError = ''; AgyLogin = '' }
+    return @{ CodexExe = $null; ClaudeExe = $null; AgyEnv = $null; AgyCatalog = $null; AgyCatalogError = ''; AgyLogin = ''; AgyUsage = $null }
 }
 $cache = New-PingCache
 $rows = [Collections.Generic.List[object]]::new()
@@ -485,6 +500,15 @@ if ($NoPing) { Write-Host ("Inspected {0} profiles (no model requests)." -f $row
 else {
     $pinged = @($rows | Where-Object { $_.Ping -like 'OK*' }).Count
     Write-Host ("Successful pings: {0}; skipped: {1}; failed: {2}." -f $pinged, ($rows.Count - $failed - $pinged), $failed)
+}
+# Last, so it is what is left on screen.
+$signedOut = @($rows | Where-Object { $_.Kind -eq 'login' } | Group-Object { Get-PingLoginId $_.Profile })
+if ($signedOut.Count) {
+    Write-Host ''
+    Write-Host 'SIGN IN NEEDED' -ForegroundColor Yellow
+    foreach ($group in $signedOut) {
+        Write-Host ("  {0}: {1}" -f (@($group.Group | ForEach-Object { $_.Account }) -join ', '), (Get-PingLoginHint $group.Group[0].Profile)) -ForegroundColor Yellow
+    }
 }
 if ($failed) { exit 1 }
 exit 0

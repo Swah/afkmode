@@ -7,6 +7,7 @@ Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'AgentQueue.CapacityStop.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.TaskCost.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.ResetAudit.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.SignIn.ps1')
 
 $script:QueueUsageExhaustedPattern = '(?i)(usage limit|rate.?limit|quota|resource.?exhausted|limit reached|exceeded your|out of (credits|usage)|too many requests|\b429\b|try again (at|in|later)|resets? (at|in))'
 $script:QueueLoginRejectedPattern = '(?i)(not logged in|please (run )?.{0,20}login|invalid api key|authentication (failed|error|required)|unauthori[sz]ed|\b401\b|credit balance is too low)'
@@ -369,6 +370,12 @@ function Select-QueueAgentAccount {
             $reason = [string]$entry.reason
             $note = ''
             $retry = $until
+            # Signing in again ends a login cooldown, instead of waiting it out.
+            if ($reason -eq 'login' -and (Test-QueueCredentialsRenewed -Account $account -Since ([string]$entry.since)) -and
+                (Clear-QueueStaleQuotaCooldown -RunRoot $RunRoot -Account $account -Until ([string]$entry.until) -Reason $reason)) {
+                Write-Host ("QUEUE_LOGIN_COOLDOWN_CLEARED account={0}: signed in again since the failed run" -f $account.Key)
+                $entry.until = ''; $entry.reason = ''; $entry.since = ''
+            }
             # A quota cooldown may rest on a wrong reading or a limit that recovered early: recheck it from
             # fresh usage (bounded, shared), unless a run is still in flight on the account.
             if ($canRecheck -and $account.Provider -in $script:QueueMeteredProviders -and (Get-QueueQuotaCooldownKind -Reason $reason) -and
@@ -394,7 +401,8 @@ function Select-QueueAgentAccount {
             if ($entry.until) {
                 $retryTimes.Add($retry)
                 $kind = if ($reason -match '^model\b') { 'model' } elseif ($reason -eq 'login') { 'login' } else { 'temporary' }
-                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = $kind; Reason = (Format-QueueCooldownSkip -Entry $entry -Note $note) })
+                $prefix = if ($kind -eq 'login') { 'SIGN IN NEEDED - run PING_ALL_ACCOUNTS.cmd; ' } else { '' }
+                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = $kind; Reason = ($prefix + (Format-QueueCooldownSkip -Entry $entry -Note $note)) })
                 if ($resetEnabled -and $account.Provider -eq 'codex' -and $reason -in @('capacity stop', 'quota window exhausted') -and
                     -not $InFlight[$account.Key]) { $resetCandidates.Add($account) }
                 continue
@@ -431,36 +439,37 @@ function Select-QueueAgentAccount {
         }
         $floor = if ($drain) { @{ FiveHour = 0.0; Weekly = 0.0 } } else { $floors[$account.Provider] }
 
+        $windows = $null
+        $readError = ''
         try { $windows = & $QuotaReader $account }
-        catch {
-            $message = $_.Exception.Message
-            if ($message -match $script:QueueLoginRejectedPattern) {
-                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'login'; Reason = "LOGIN EXPIRED - sign in again to this account's CLI ($message)" })
-                Write-Warning ("QUEUE_ACCOUNT_LOGIN_EXPIRED account={0}; it is skipped until you log in again." -f $account.Key)
-            }
-            elseif ($account.Provider -eq 'antigravity') {
+        catch { $readError = $_.Exception.Message }
+        if ($readError -or $null -eq $windows -or $null -eq $windows.FiveHour -or $null -eq $windows.Weekly -or
+            $null -eq $windows.FiveHour.UsedPercent -or $null -eq $windows.Weekly.UsedPercent) {
+            # A signed-out CLI can answer with no numbers and no error, so ask it directly.
+            $rejected = $readError -match $script:QueueLoginRejectedPattern
+            $signIn = if ($rejected) { 'signed-out' } else { Get-QueueAccountSignInStatus -Account $account }
+            if ($signIn -eq 'signed-out') {
                 $retryTimes.Add($Now.AddMinutes($recheckMinutes))
-                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = "usage unreadable: $message" })
+                $detail = if ($readError) { " ($readError)" } else { '' }
+                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'login'; Reason = "SIGN IN NEEDED - run PING_ALL_ACCOUNTS.cmd$detail" })
+                Write-Warning ("QUEUE_ACCOUNT_LOGIN_EXPIRED account={0}: SIGN IN NEEDED. Run PING_ALL_ACCOUNTS.cmd; the account is skipped until then." -f $account.Key)
+                Show-QueueSignInNeeded -RunRoot $RunRoot -Account $account
+                continue
+            }
+            if ($signIn -eq 'signed-in') { Clear-QueueSignInNeeded -RunRoot $RunRoot -Account $account }
+            $problem = if ($readError) { "usage unreadable: $readError" } else { 'usage windows unavailable' }
+            if ($account.Provider -eq 'antigravity') {
+                $retryTimes.Add($Now.AddMinutes($recheckMinutes))
+                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = $problem })
             }
             else {
                 # Usage could not be read (CLI changed, timeout, offline). Not a reason to stall the queue.
                 $blind.Add($record)
-                $skipped.Add([pscustomobject]@{ Name = $account.Key; Reason = "usage unreadable, ranked blind: $message" })
+                $skipped.Add([pscustomobject]@{ Name = $account.Key; Reason = "$problem, ranked blind" })
             }
             continue
         }
-        if ($null -eq $windows -or $null -eq $windows.FiveHour -or $null -eq $windows.Weekly -or
-            $null -eq $windows.FiveHour.UsedPercent -or $null -eq $windows.Weekly.UsedPercent) {
-            if ($account.Provider -eq 'antigravity') {
-                $retryTimes.Add($Now.AddMinutes($recheckMinutes))
-                $skipped.Add([pscustomobject]@{ Name = $account.Key; Kind = 'temporary'; Reason = 'usage windows unavailable' })
-            }
-            else {
-                $blind.Add($record)
-                $skipped.Add([pscustomobject]@{ Name = $account.Key; Reason = 'usage windows unavailable, ranked blind' })
-            }
-            continue
-        }
+        Clear-QueueSignInNeeded -RunRoot $RunRoot -Account $account
         $busy = $record.Busy
         if ($resetEnabled -and $account.Provider -eq 'codex' -and $busy -eq 0 -and
             [double]$windows.Weekly.UsedPercent -ge 95 -and
@@ -650,6 +659,8 @@ function Set-QueueAccountCooldown {
         $state[$Account.Key] = @{ lastUsed = $last; until = $Until.ToString('o'); reason = $Reason; since = $since }
         Save-QueueAccountState -RunRoot $RunRoot -State $state
     }
+    # A run that failed on its login also tells the owner; API credits have no sign-in.
+    if ($Reason -eq 'login' -and -not (Test-QueueApiAccount $Account)) { Show-QueueSignInNeeded -RunRoot $RunRoot -Account $Account }
 }
 
 function Get-QueueFailureKind {
