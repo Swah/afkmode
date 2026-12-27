@@ -8,9 +8,13 @@
 //   node live-refinement-hook.js stop <state.json>   Stop: if a refinement is still pending, block the
 //                                                      stop and give it as the reason, so the agent
 //                                                      continues with it instead of finishing.
+//   ... --antigravity                                 agy's hook protocol (https://antigravity.google/docs/hooks):
+//                                                      `pre` runs as PreInvocation (before each model call) and
+//                                                      injects a system message; `stop` answers `continue`.
 //
-// Wired per queued run by Invoke-AgentRunner.ps1 (Claude: --settings, Codex: -c hooks...), so an
-// interactive session never runs it. The output format is the same for Claude Code and Codex.
+// Wired per queued run by Invoke-AgentRunner.ps1 (Claude: --settings, Codex: -c hooks..., Antigravity: the
+// temporary .agents/hooks.json), so an interactive session never runs it. The output format is the same for
+// Claude Code and Codex.
 //
 // Two rules: an entry is marked `delivered` in the same locked write that returns it (delivered
 // once), and every failure prints nothing and exits 0 (a broken channel never blocks the agent).
@@ -115,14 +119,26 @@ function formatOwnerRefinements(issue, token, entries) {
 }
 
 function main() {
-  const [mode, statePath] = process.argv.slice(2);
+  const [mode, statePath, protocol] = process.argv.slice(2);
   const payload = readStdin();
   if (!statePath || (mode !== 'pre' && mode !== 'stop')) return;
+  const antigravity = protocol === '--antigravity';
+  if (antigravity) {
+    // agy runs these hooks in its subagents too: only the main conversation may take a message, once.
+    if (payload.rootConversationId && payload.conversationId !== payload.rootConversationId) return;
+    // A run that is ending on an error, a cancel or a limit cannot apply anything: leave it pending, so
+    // the host reports it as not applied.
+    if (mode === 'stop' && /^(ERROR|USER_CANCELED|MAX_)/.test(String(payload.terminationReason || ''))) return;
+  }
   const { issue, token, entries } = takePending(statePath);
   if (entries.length === 0) return;
   const context = formatContext(issue, token, entries);
   const apply = entries.every(isAdvisory) ? 'Weigh this host note' : 'Apply this refinement';
-  if (mode === 'pre' && FINAL_RESULT_TOOLS.has(String(payload.tool_name || ''))) {
+  if (antigravity) {
+    process.stdout.write(JSON.stringify(mode === 'pre'
+      ? { injectSteps: [{ systemMessage: { systemMessage: context } }] }
+      : { decision: 'continue', reason: `${context}\n\nYou were about to finish. ${apply} now, then return the final JSON result again.` }));
+  } else if (mode === 'pre' && FINAL_RESULT_TOOLS.has(String(payload.tool_name || ''))) {
     // Claude's --json-schema answer is a tool call: context attached to it arrives after the result
     // is already fixed. Refuse that call instead, with the refinement as the reason, so the agent
     // applies it and submits again (nothing is pending then, so the next submission goes through).

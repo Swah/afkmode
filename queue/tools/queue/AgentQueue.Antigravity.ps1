@@ -194,11 +194,16 @@ function New-AgyWorkerSettingsJson {
 }
 
 function New-AgyWorkerHooksJson {
-    <# The workspace hooks file: the mandatory queue guard (godot-launch-hook.js) before every tool call. #>
-    param([Parameter(Mandatory)][string]$GuardScript)
+    <# The workspace hooks file: the mandatory queue guard (godot-launch-hook.js) before every tool call and,
+       with RefinementStatePath, the live-refinement hook before every model call and when the agent stops. #>
+    param([Parameter(Mandatory)][string]$GuardScript, [string]$RefinementScript = '', [string]$RefinementStatePath = '')
     $command = 'node "{0}" --antigravity' -f $GuardScript.Replace('\', '/')
-    return ([ordered]@{ 'afkmode-queue-guard' = [ordered]@{ PreToolUse = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = $command; timeout = 10 }) }) } } |
-        ConvertTo-Json -Depth 8 -Compress)
+    $hooks = [ordered]@{ 'afkmode-queue-guard' = [ordered]@{ PreToolUse = @([ordered]@{ matcher = '*'; hooks = @([ordered]@{ type = 'command'; command = $command; timeout = 10 }) }) } }
+    if ($RefinementStatePath) {
+        $live = { param($Mode) [ordered]@{ type = 'command'; command = ('node "{0}" {1} "{2}" --antigravity' -f $RefinementScript.Replace('\', '/'), $Mode, $RefinementStatePath.Replace('\', '/')); timeout = 10 } }
+        $hooks['afkmode-queue-refinement'] = [ordered]@{ PreInvocation = @(& $live 'pre'); Stop = @(& $live 'stop') }
+    }
+    return ($hooks | ConvertTo-Json -Depth 8 -Compress)
 }
 
 function Test-AgyWorkerPluginsJsonText {
@@ -283,8 +288,10 @@ function Remove-QueueAgyWorkerHook {
         if ($null -ne $file -and -not $file.PSIsContainer -and -not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             # The queue's own hook as any engine wrote it: the guard path names the engine folder, which differs
             # once the watcher has updated since the run started (a hand-over or a restored recovery branch).
-            $shape = [regex]::Escape((New-AgyWorkerHooksJson -GuardScript 'GUARD-DIR/godot-launch-hook.js')).Replace('GUARD-DIR', '[^"\\]+')
-            if ($file.Length -le 4096 -and [IO.File]::ReadAllText($path) -cmatch "^$shape$") {
+            $shapes = @((New-AgyWorkerHooksJson -GuardScript 'ANY-PATH/godot-launch-hook.js'),
+                (New-AgyWorkerHooksJson -GuardScript 'ANY-PATH/godot-launch-hook.js' -RefinementScript 'ANY-PATH/live-refinement-hook.js' -RefinementStatePath 'ANY-PATH.json') |
+                ForEach-Object { [regex]::Escape($_).Replace('ANY-PATH', '[^"\\]+') })
+            if ($file.Length -le 4096 -and [IO.File]::ReadAllText($path) -cmatch "^($($shapes -join '|'))$") {
                 Remove-Item -LiteralPath $path -Force -ErrorAction Stop
                 return
             }

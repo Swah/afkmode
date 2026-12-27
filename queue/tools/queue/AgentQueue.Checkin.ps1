@@ -396,7 +396,7 @@ function Format-QueueHealthForSnapshot {
 
 function Add-QueueHostRefinement {
     <# A nudge from the queue host, delivered through the run's live-refinement channel at the
-       worker's next tool call (Claude and Codex). Returns $false when the channel is not open.
+       worker's next tool call (Claude, Codex and Antigravity). Returns $false when the channel is not open.
        Standing 'advisory' (the default): the host's monitoring wrote it, often from a judgment model that read
        the run's own output, so the worker gets it as a host note that cannot change the task's scope or
        authorization (live-refinement-hook.js). 'owner': the owner typed it (Supervise-AgentQueue nudge) and it

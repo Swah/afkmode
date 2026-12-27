@@ -930,11 +930,11 @@ function Invoke-QueueTask {
         $schemaPath = Join-Path $PSScriptRoot 'task-result.schema.json'
         $required = Get-QueueSchemaRequired -SchemaPath $schemaPath
 
-        # Live refinements: owner comments written from now on reach the running agent (Claude and
-        # Codex hooks; Qwen has none, so its comments wait for a later claim). The packet's issue
+        # Live refinements: owner comments written from now on reach the running agent (Claude, Codex and
+        # Antigravity hooks; Qwen has none, so its comments wait for a later claim). The packet's issue
         # snapshot is the baseline, so nothing in the packet is delivered again.
         # A cloud session has no hook of this host: comments wait for a later claim there too.
-        if (-not $reviewResume -and $execution -eq 'local' -and $account.Provider -in @('claude', 'codex')) {
+        if (-not $reviewResume -and $execution -eq 'local' -and $account.Provider -in @('claude', 'codex', 'antigravity')) {
             try {
                 $refinementState = Get-QueueRefinementStatePath -RunRoot $stateRoot -RunId $runId
                 $token = New-QueueRefinementChannel -StatePath $refinementState -RunId $runId -IssueNumber $IssueNumber `
@@ -1014,7 +1014,9 @@ function Invoke-QueueTask {
                 elseif ($account.Provider -notin @('claude', 'codex')) { "fresh session: the queue does not resume $($account.Provider) sessions" }
                 elseif (-not $loop.session) { 'fresh session: the previous round reported no session id' }
                 else { "fresh session: the context ($($loop.context) tokens) is past FixFreshAboveTokens ($freshAbove)" }
-            $loop.freshPrompt = $basePrompt + "`n`nThe task packet is in ``.agent-run/current-task.md``.`n`n" +
+            # A fresh session saw neither the token note nor the owner messages an earlier round received.
+            $live = @($refinementNote, $(if ($refinementState) { Format-QueueDeliveredRefinements -StatePath $refinementState }) | Where-Object { $_ }) -join "`n`n"
+            $loop.freshPrompt = $basePrompt + "`n`nThe task packet is in ``.agent-run/current-task.md``.`n`n" + $(if ($live) { "$live`n`n" } else { '' }) +
                 (New-QueueFreshSeed -Work $work -BaseSha $baseSha -Target $target -Notes (Get-QueueTaskNotes -StateRoot $stateRoot -IssueNumber $IssueNumber) -Brief $Brief)
             if ($resumable) {
                 $loop.resume = $loop.session

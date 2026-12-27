@@ -9,8 +9,8 @@ param(
     [Parameter(Mandatory)][string]$SchemaPath,
     [string]$Model = '',
     [string]$ReasoningEffort = '',
-    # The live-refinement channel of this claim (AgentQueue.LiveRefinement.ps1). When set, Claude and
-    # Codex get per-run PreToolUse and Stop hooks that deliver owner comments written after the claim.
+    # The live-refinement channel of this claim (AgentQueue.LiveRefinement.ps1). When set, Claude, Codex
+    # and Antigravity get per-run hooks that deliver owner comments written after the claim.
     [string]$RefinementStatePath = '',
     # Once the agent has delivered its result, how long it may stay silent without exiting before it
     # is treated as hung on something it left running (AgentQueue.Process.ps1).
@@ -602,7 +602,9 @@ function Invoke-AntigravityRun {
     $settingsPath = Join-Path $taskDirectory 'agy-queue-settings.json'
     [IO.File]::WriteAllText($settingsPath, (New-AgyWorkerSettingsJson -Worktree $RepoRoot), $utf8)
     $hookSource = Join-Path $taskDirectory 'agy-queue-hooks.json'
-    [IO.File]::WriteAllText($hookSource, (New-AgyWorkerHooksJson -GuardScript (Join-Path $PSScriptRoot 'godot-launch-hook.js')), $utf8)
+    $live = @{}
+    if (Test-RefinementHooksWanted) { $live = @{ RefinementScript = (Join-Path $PSScriptRoot 'live-refinement-hook.js'); RefinementStatePath = $RefinementStatePath } }
+    [IO.File]::WriteAllText($hookSource, (New-AgyWorkerHooksJson -GuardScript (Join-Path $PSScriptRoot 'godot-launch-hook.js') @live), $utf8)
 
     $arguments = @('--input-format', 'stream-json', '--output-format', 'stream-json', '--sandbox', '--mode', 'accept-edits',
         '--disable-slash-commands', '--settings', $settingsPath, '--json-schema', $SchemaPath, '--model', $Model)

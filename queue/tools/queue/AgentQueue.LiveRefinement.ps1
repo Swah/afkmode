@@ -10,7 +10,7 @@ Set-StrictMode -Version Latest
 #           run by Invoke-AgentRunner.ps1). Before the next tool call it marks the pending entries
 #           `delivered` and hands them to the agent as additionalContext; a Stop with something
 #           still pending is blocked with the refinement as the reason, so the agent cannot finish
-#           without it.
+#           without it. Antigravity gets the same through its PreInvocation and Stop hooks.
 #
 # The agent never reads GitHub and never sees an untrusted comment. Comments already present when
 # the packet was built are the baseline (they are in the packet), so nothing is delivered twice.
@@ -146,6 +146,16 @@ function Get-QueueDeliveredRefinements {
     $state = Read-QueueRefinementState -StatePath $StatePath
     if ($null -eq $state) { return @() }
     return @($state.refinements | Where-Object { [string]$_.state -eq 'delivered' })
+}
+
+function Format-QueueDeliveredRefinements {
+    <# The owner messages earlier rounds of this run already received, for a fresh session that never saw
+       them ('' when none). Host notes are left out: they were about the session that is gone. #>
+    param([Parameter(Mandatory)][string]$StatePath)
+    $owner = @(Get-QueueDeliveredRefinements -StatePath $StatePath | Where-Object { -not ($_.PSObject.Properties['standing'] -and [string]$_.standing -eq 'advisory') })
+    if (-not $owner.Count) { return '' }
+    return "Owner refinements delivered earlier in this run. They are part of the task, and a later one supersedes conflicting earlier instructions:`n`n" +
+        (@($owner | ForEach-Object { "### From @$($_.author) at $($_.created_at)`n`n$(([string]$_.body).Trim())" }) -join "`n`n")
 }
 
 function Get-QueueUndeliveredRefinements {
