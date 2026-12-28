@@ -5,14 +5,19 @@ folder, deterministically, so no agent spends tokens on markup. The page is stat
 the owner sets Queue / Discuss / Drop per finding, picks options, adds notes, and copies a compact JSON handoff back
 into the agent's chat. Images are paths inside the session folder only, so the page never loads anything remote.
 
+``build_phone`` writes the same board as one file an agent can publish to a private page (a claude.ai artifact), for an
+owner who is away from this machine. That page saves the choices with itself, and its Send button tells the agent.
+
 ``thumbnail`` makes the images a finding shows: a zoomed crop around what the narrator drew, the logged cursor or a
 given point for the board's thumbnail, and the full frame for its lightbox.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import html
+import io
 import json
 import re
 from pathlib import Path
@@ -23,6 +28,11 @@ from . import sessions
 SCHEMA = 1
 FILE = "findings.json"
 PAGE = "triage.html"
+PHONE_DIR = "triage-phone"
+PHONE_IMAGE_WIDTH = 1600
+# What the published page may use: its own small store for the choices, which only its owner can read or write (the
+# choices decide what gets filed), and comments, so that Send can wake the agent.
+PHONE_CAPABILITIES = {"db": {"rules": [{"path": "triage", "read": "owner", "write": "owner"}]}, "comments": {}}
 IMAGE_DIR = "triage"
 SECTIONS = ("discuss", "queue", "no_action")
 SIZES = ("low", "high", "complex")
@@ -335,11 +345,11 @@ def _script_json(data) -> str:
             .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
 
 
-def render(doc: dict) -> str:
+def render(doc: dict, phone: bool = False) -> str:
     findings = doc["findings"]
     by = {s: [f for f in findings if f["section"] == s] for s in SECTIONS}
     data = {
-        "session": doc["session_id"],
+        "session": doc["session_id"], "phone": phone,
         "findings": [{
             "id": f["id"], "key": hashlib.sha256(json.dumps(f, sort_keys=True).encode()).hexdigest()[:16],
             "title": f["title"], "def": DEFAULT_DECISION[f["section"]],
@@ -378,7 +388,10 @@ def render(doc: dict) -> str:
                      f'<span class="count">{len(by["no_action"])}</span></h2><span class="hint">Dropped unless you '
                      f'change them.</span></summary><div class="rows">'
                      f'{"".join(_row(f) for f in by["no_action"])}</div></details>')
-    return (TEMPLATE.replace("{{TITLE}}", _e(f"Triage · {doc['project'] or doc['session_id']}"))
+    return (TEMPLATE.replace("{{HEAD}}", PHONE_HEAD if phone else LOCAL_HEAD)
+            .replace("{{PICTURES}}", PHONE_PICTURES if phone else "")
+            .replace("{{SUBMIT}}", PHONE_SUBMIT if phone else LOCAL_SUBMIT)
+            .replace("{{TITLE}}", _e(f"Triage · {doc['project'] or doc['session_id']}"))
             .replace("{{SUB}}", sub).replace("{{SECTIONS}}", "".join(parts))
             .replace("{{STYLE}}", STYLE).replace("{{SCRIPT}}", SCRIPT).replace("{{DATA}}", _script_json(data)))
 
@@ -395,6 +408,40 @@ def build(session: Path, open_browser: bool = True) -> dict:
     counts = {s: sum(f["section"] == s for f in doc["findings"]) for s in SECTIONS}
     return {"page": str(page), "opened": opened, "findings": len(doc["findings"]), "sections": counts,
             "warnings": warnings}
+
+
+def build_phone(session: Path, folder: Path | None = None) -> dict:
+    """Write the board as one file, ``index.html`` in ``folder`` (default: ``triage-phone/`` in the session), and
+    return what an agent needs to publish it. The images the board shows are packed inside, scaled down for a mobile
+    connection; nothing else of the session leaves it. ``folder`` is for an agent that may only publish from its own
+    project's folders."""
+    from PIL import Image
+
+    doc, warnings = load(session)
+    out = (folder or session / PHONE_DIR).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    images: dict[str, str] = {}
+    for f in doc["findings"]:
+        for key in ("issue_image", "full_image", "fix_preview_image"):
+            img = f[key]
+            if not img or not img["exists"]:
+                continue
+            if img["src"] not in images:
+                with Image.open(session / img["path"]) as im:
+                    small = im.convert("RGB")
+                small.thumbnail((PHONE_IMAGE_WIDTH, PHONE_IMAGE_WIDTH), Image.LANCZOS)
+                packed = io.BytesIO()
+                small.save(packed, "WEBP", quality=78, method=6)
+                images[img["src"]] = "data:image/webp;base64," + base64.b64encode(packed.getvalue()).decode("ascii")
+    text = render(doc, phone=True)
+    # Each picture is stored once; the script gives it to every element that shows it.
+    text = text.replace('<img src="', '<img data-src="').replace("{{IMAGES}}", json.dumps(images))
+    page = out / "index.html"
+    page.write_text(text, encoding="utf-8", newline="\n")
+    return {"title": f"Triage: {doc['project'] or doc['session_id']}",
+            "files": [{"as": "index.html", "path": str(page)}],
+            "capabilities": PHONE_CAPABILITIES, "decisions": f"triage/{doc['session_id']}",
+            "bytes": page.stat().st_size, "findings": len(doc["findings"]), "warnings": warnings}
 
 
 # --- thumbnails --------------------------------------------------------------------------------------------
@@ -494,12 +541,24 @@ def thumbnail(session: Path, fid: str, t: float | None = None, image: str | None
 
 # --- page template -----------------------------------------------------------------------------------------
 
+LOCAL_HEAD = """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">"""
+
+# The page's host sets the content security policy of a published board.
+PHONE_HEAD = """<meta name="claude:search" content="A triage board: a list of playtest findings with screenshots and proposed fixes. The owner sets each one to Queue, Discuss or Drop, picks options, adds notes and sends the decisions.">"""
+
+PHONE_PICTURES = """<script id="images" type="application/json">{{IMAGES}}</script>
+"""
+
+LOCAL_SUBMIT = """<button type="button" class="submit" data-copy>Copy triage decisions</button>"""
+PHONE_SUBMIT = """<button type="button" class="link" data-copy>Copy</button>
+  <button type="button" class="submit" data-send>Send decisions</button>"""
+
 TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+{{HEAD}}
 <title>{{TITLE}}</title>
 <style>{{STYLE}}</style>
 </head>
@@ -511,7 +570,7 @@ TEMPLATE = """<!doctype html>
   <div class="counts" aria-live="polite"><b data-count="queue">0</b> Queue &middot; <b data-count="discuss">0</b> Discuss &middot; <b data-count="drop">0</b> Drop<span class="changed-count" hidden></span></div>
   <span class="status" role="status"></span>
   <button type="button" class="link" data-reset>Reset</button>
-  <button type="button" class="submit" data-copy>Copy triage decisions</button>
+  {{SUBMIT}}
   <textarea class="payload" readonly hidden aria-label="Triage decisions to paste into the agent chat"></textarea>
 </footer>
 <dialog id="lightbox" aria-label="Image viewer">
@@ -530,7 +589,7 @@ TEMPLATE = """<!doctype html>
   </div>
 </dialog>
 <script id="triage-data" type="application/json">{{DATA}}</script>
-<script>{{SCRIPT}}</script>
+{{PICTURES}}<script>{{SCRIPT}}</script>
 </body>
 </html>
 """
@@ -538,8 +597,11 @@ TEMPLATE = """<!doctype html>
 STYLE = """
 :root{--bg:#f5f6f8;--panel:#fff;--ink:#1d2129;--muted:#5d6675;--line:#dde1e7;--accent:#2f6fde;
 --q:#1f8a4c;--d:#c77700;--x:#8a8f98;--shadow:0 1px 2px rgba(0,0,0,.06),0 2px 8px rgba(0,0,0,.05);color-scheme:light dark}
-@media (prefers-color-scheme:dark){:root{--bg:#15171b;--panel:#1e2127;--ink:#e7e9ee;--muted:#9aa3b2;--line:#323844;
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15171b;--panel:#1e2127;--ink:#e7e9ee;--muted:#9aa3b2;--line:#323844;
 --accent:#6b9cff;--q:#3fbf74;--d:#f0a030;--x:#8a8f98;--shadow:none}}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark;--bg:#15171b;--panel:#1e2127;--ink:#e7e9ee;--muted:#9aa3b2;--line:#323844;
+--accent:#6b9cff;--q:#3fbf74;--d:#f0a030;--x:#8a8f98;--shadow:none}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:84px}
 .top{padding:18px 24px 6px;max-width:1180px;margin:0 auto}
@@ -631,7 +693,35 @@ dialog::backdrop{background:rgba(0,0,0,.72)}
 .pane img{max-width:100%;max-height:calc(94vh - 110px);object-fit:contain;border-radius:6px;background:#000}
 .pane figcaption{margin-top:6px;color:var(--muted);font-size:12px}
 .lb-body:not(.side) figcaption{display:none}
-@media (max-width:760px){.card{flex-direction:column}.row-main{flex-wrap:wrap}.detail,.row .note-wrap{padding-left:0}.detail{flex-direction:column}.full{max-width:100%}}
+.pane img{cursor:zoom-in}.pane.zoom{align-items:flex-start;overflow:auto}
+.pane.zoom img{cursor:zoom-out;max-width:none;width:max(200%,1100px);max-height:none}
+@media (max-width:760px){
+body{font-size:16px;padding-bottom:128px}
+.top{padding:14px 14px 4px}main{padding:0 10px}.keys{display:none}.sub{font-size:13px;overflow-wrap:anywhere}
+.sec{margin:20px 0}.item{scroll-margin:12px 0 140px}
+.card{flex-direction:column;gap:12px;padding:12px}
+.thumbs{width:100%}.card .thumb{flex:1;min-width:0;width:auto;height:auto;aspect-ratio:16/10}
+.head h3{font-size:18px}.head .tags{margin-left:0;flex-basis:100%}.tag,.badge{font-size:13px;padding:2px 7px}
+.fix b,.fact b{display:block;font-size:13px}.fact,.odesc,.option-status,.hint,.line{font-size:15px}
+.options{grid-template-columns:minmax(0,1fr)}.option{padding:12px}.rec{font-size:12px}
+.controls,.row .controls{width:100%;margin:10px 0 0;flex-wrap:wrap}
+.decide{flex:1 1 100%;display:flex}.seg{flex:1;min-height:46px;font-size:16px;font-weight:600}
+.note,.payload{font-size:16px}.note{min-height:64px;padding:10px}
+.row{padding:10px}.row-main{display:grid;grid-template-columns:104px minmax(0,1fr);gap:0 12px;align-items:start}
+.row-title{align-items:flex-start}.row-title .fid{flex:none;margin-top:3px}.row .line{white-space:normal;margin-top:4px}
+.row .tags{grid-column:1/-1;max-width:none;justify-content:flex-start;margin-top:8px}.row .controls{grid-column:1/-1}
+.note-btn,.mic{min-height:44px;padding:8px 14px;font-size:15px}
+.detail,.row .note-wrap{padding-left:0}.detail{flex-direction:column}.full{max-width:100%}
+.link{min-height:44px;padding:0 6px;font-size:15px}
+.bar{gap:4px 12px;padding:10px 12px}.counts{flex:1 1 auto;font-size:14px}.counts b{font-size:16px}
+.status{order:-1;flex-basis:100%;margin:0;font-size:14px}.status:empty{display:none}.submit{flex:1 1 100%;min-height:46px;font-size:16px}
+dialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0}
+dialog[open]{display:flex;flex-direction:column}
+.lb-head{flex-wrap:wrap;gap:8px}.lb-title{order:0}.lb-close{order:1;min-width:44px;min-height:44px}.tabs{order:2;flex:1 1 100%}
+.tabs button{flex:1;min-height:44px;font-size:14px}
+.lb-body{flex:1;max-height:none;min-height:0;padding:8px;align-items:center}.lb-body.side{flex-direction:column;justify-content:flex-start}
+.pane{width:100%;max-height:100%}.lb-body.side .pane{flex:none;max-height:none}.pane img{max-height:none}
+}
 """
 
 SCRIPT = r"""
@@ -643,14 +733,16 @@ SCRIPT = r"""
   const data = JSON.parse(document.getElementById('triage-data').textContent);
   const byId = new Map(data.findings.map(f => [f.id, f]));
   const storeKey = 'afkmode-triage:' + data.session;
+  const packed = document.getElementById('images');        // a published board carries its pictures
+  const pictures = packed ? JSON.parse(packed.textContent) : {};
+  document.querySelectorAll('img[data-src]').forEach(i => { i.src = pictures[i.dataset.src]; });
   const state = {};
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(storeKey) || '{}') || {}; } catch (e) { saved = {}; }
+  const read = key => { try { return JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (e) { return {}; } };
   // k: the finding's content (its key) that the choices were made on. A finding reworked since then starts over from
   // its defaults, keeps the note, and stays marked as changed until the owner decides on it again.
   const fresh = f => ({d: f.def, o: f.rec || null, n: '', k: f.key});
-  for (const f of data.findings) {
-    const s = saved[f.id] || {};
+  function take(f, saved) {
+    const s = saved || {};
     const base = fresh(f);
     const same = s.k === f.key;
     state[f.id] = {
@@ -660,8 +752,15 @@ SCRIPT = r"""
       k: typeof s.k === 'string' ? s.k : base.k,
     };
   }
+  const here = read(storeKey);
+  data.findings.forEach(f => take(f, here[f.id]));
   const items = new Map([...document.querySelectorAll('.item')].map(el => [el.dataset.id, el]));
-  const save = () => { try { localStorage.setItem(storeKey, JSON.stringify(state)); } catch (e) { /* private mode */ } };
+  const keep = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { /* private mode */ } };
+  // Every change goes through here, with the finding it touched (none: all of them).
+  function save(id) {
+    keep(storeKey, state);
+    if (cloud) cloud.changed(id ? [id] : data.findings.map(f => f.id));
+  }
 
   function render(id) {
     const el = items.get(id), s = state[id];
@@ -711,7 +810,8 @@ SCRIPT = r"""
   function flash(text) { status.textContent = text; }
 
   // Dictation. processLocally keeps the audio on this machine: a browser that would send it to a server gets no button.
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  // A published page may not use the microphone; the phone's own keyboard dictates into the note box.
+  const SR = data.phone ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
   const speech = {langs: [navigator.language || 'en-US'], processLocally: true};
   const MIC_ERRORS = {
     'not-allowed': 'The browser blocked the microphone. Allow it for this page, then try again.',
@@ -786,7 +886,7 @@ SCRIPT = r"""
         const n = state[id].n;
         state[id].n = n && words && !/\s$/.test(n) ? n + ' ' + words : n + words;
       }
-      render(id); save();
+      render(id); save(id);
       hear(id, partial.trim() || waiting());
     };
     rec.onerror = ev => {
@@ -820,12 +920,98 @@ SCRIPT = r"""
     out.dispatchEvent(new CustomEvent('triage-copied', {detail: text, bubbles: true}));
   }
 
+  // The published board keeps the choices in the page's own store, so every device of the owner and the agent see the
+  // same ones. Until the store has answered, and whenever it cannot, they stay in this browser and Copy still works.
+  const cloud = data.phone ? (() => {
+    const unsentKey = storeKey + ':unsaved';
+    const mine = new Set(Object.keys(read(unsentKey)).filter(id => byId.has(id)));   // changed here, not stored yet
+    let doc = null, timer = 0, writing = null, thread = null, sentAt = '', first = true;
+    const remember = () => keep(unsentKey, Object.fromEntries([...mine].map(id => [id, 1])));
+
+    async function push(sent) {
+      clearTimeout(timer);
+      while (writing) await writing;
+      if (!doc) return false;
+      if (!mine.size && !sent) return true;
+      const ids = [...mine];
+      mine.clear();
+      const body = {state: JSON.parse(JSON.stringify(state)), payload: payload(), sent: Boolean(sent),
+        at: new Date().toISOString()};
+      writing = doc.set(body).then(() => true, () => false);
+      const ok = await writing;
+      writing = null;
+      if (!ok) ids.forEach(id => mine.add(id));
+      remember();
+      if (!ok) flash('Not saved online yet. Your choices are kept on this device.');
+      else if (!sent) flash(sentAt ? 'Saved. Send again to include this change.' : 'Saved');
+      return ok;
+    }
+
+    function arrived(snap) {
+      if (snap.metadata.fromCache || snap.metadata.hasPendingWrites) return;
+      const body = snap.exists ? snap.data() : {};
+      const typing = document.activeElement && document.activeElement.closest('.item');
+      for (const f of data.findings) {
+        const got = body.state && body.state[f.id];
+        if (!got || mine.has(f.id) || (typing && typing.dataset.id === f.id)) continue;
+        take(f, got);
+        render(f.id);
+      }
+      counts();
+      keep(storeKey, state);
+      if (body.sent) sentAt = body.at;
+      if (!doc) return;
+      if (mine.size) { clearTimeout(timer); timer = setTimeout(push, 700); }
+      else if (first && body.sent) flash('These decisions were already sent.');
+      first = false;
+    }
+
+    (async () => {
+      const db = window.claude && window.claude.use ? await window.claude.use('db') : null;
+      if (!db) { flash('Choices stay on this device. Use Copy, then paste in the chat.'); return; }
+      const ref = db.doc('triage/' + data.session);
+      ref.onSnapshot(snap => { if (!snap.metadata.fromCache) doc = ref; arrived(snap); },
+        () => { doc = null; flash('Online saving stopped. Use Copy, then paste in the chat.'); });
+    })().catch(() => flash('Choices stay on this device. Use Copy, then paste in the chat.'));
+
+    return {
+      changed(ids) {
+        ids.forEach(id => mine.add(id));
+        remember();
+        clearTimeout(timer);
+        timer = setTimeout(push, 700);
+      },
+      async send(button) {
+        button.disabled = true;
+        flash('Sending\u2026');
+        try {
+          await stopMic();
+          if (!await push(true)) { await copy(); return; }
+          sentAt = new Date().toISOString();
+          let told = false;
+          try {
+            const comments = await window.claude.use('comments');
+            if (comments && await comments.canSendToClaude() === 'available') {
+              const n = d => data.findings.filter(f => state[f.id].d === d).length;
+              const text = 'Triage decisions sent for ' + data.session + ': ' + n('queue') + ' queue, ' + n('discuss')
+                + ' discuss, ' + n('drop') + ' drop.';
+              const target = thread ? {threadId: thread} : {anchor: await comments.anchorFor(document.querySelector('.top'))};
+              thread = (await comments.sendToClaude({...target, text})).threadId;
+              told = true;
+            }
+          } catch (e) { /* not allowed, or no agent is listening: the chat still works */ }
+          flash(told ? 'Sent. Claude will confirm in the chat.' : 'Saved. Now write \u201cdone\u201d in the chat.');
+        } finally { button.disabled = false; }
+      },
+    };
+  })() : null;
+
   // Lightbox
   const lb = document.getElementById('lightbox');
   const lbBody = lb.querySelector('.lb-body');
   function show(view) {
     lbBody.classList.toggle('side', view === 'side');
-    lb.querySelectorAll('.pane').forEach(p => { p.hidden = !(view === 'side' || p.dataset.pane === view); });
+    lb.querySelectorAll('.pane').forEach(p => { p.classList.remove('zoom'); p.hidden = !(view === 'side' || p.dataset.pane === view); });
     lb.querySelectorAll('[data-tab]').forEach(t => t.setAttribute('aria-selected', String(t.dataset.tab === view)));
   }
   function openLightbox(id, view) {
@@ -838,7 +1024,7 @@ SCRIPT = r"""
     lb.querySelectorAll('.pane').forEach(p => {
       const src = imgs[p.dataset.pane];
       const img = p.querySelector('img');
-      if (src) img.src = src; else img.removeAttribute('src');
+      if (src) img.src = pictures[src] || src; else img.removeAttribute('src');
     });
     lb.querySelector('[data-tab=before]').hidden = !f.before;
     lb.querySelector('[data-tab=after]').hidden = !f.after;
@@ -849,6 +1035,7 @@ SCRIPT = r"""
   lb.addEventListener('click', ev => {
     const tab = ev.target.closest('[data-tab]');
     if (tab) { show(tab.dataset.tab); return; }
+    if (ev.target.matches('.pane img')) { ev.target.closest('.pane').classList.toggle('zoom'); return; }
     if (ev.target === lb || ev.target.closest('.lb-close')) lb.close();
   });
 
@@ -860,11 +1047,11 @@ SCRIPT = r"""
     if (t.dataset.decide && id) {
       state[id].d = t.dataset.decide;
       state[id].k = byId.get(id).key;
-      render(id); counts(); save();
+      render(id); counts(); save(id);
     } else if (t.dataset.option && id) {
       state[id].o = t.dataset.option;      // an option never changes the Queue / Discuss / Drop decision
       state[id].k = byId.get(id).key;
-      render(id); counts(); save();
+      render(id); counts(); save(id);
     } else if (t.dataset.lightbox && id) {
       openLightbox(id, t.dataset.lightbox);
     } else if (t.classList.contains('expand') && el) {
@@ -884,7 +1071,14 @@ SCRIPT = r"""
       });
       counts(); save();
     } else if ('reset' in t.dataset) {
-      if (!confirm('Reset every decision, option and note to the proposed defaults?')) return;
+      if (t.dataset.reset !== 'sure') {       // a second press confirms: a published page may not open dialogs
+        t.dataset.reset = 'sure';
+        t.textContent = 'Press again to reset all';
+        setTimeout(() => { t.dataset.reset = ''; t.textContent = 'Reset'; }, 4000);
+        return;
+      }
+      t.dataset.reset = '';
+      t.textContent = 'Reset';
       stopMic(true);
       for (const f of data.findings) state[f.id] = fresh(f);
       items.forEach(el2 => { delete el2.dataset.noteOpen; });
@@ -892,6 +1086,8 @@ SCRIPT = r"""
       out.hidden = true; flash('');
     } else if ('copy' in t.dataset) {
       copy();
+    } else if ('send' in t.dataset) {
+      cloud.send(t);
     }
   });
 
@@ -899,7 +1095,7 @@ SCRIPT = r"""
     if (!ev.target.classList.contains('note')) return;
     const id = ev.target.closest('.item').dataset.id;
     state[id].n = ev.target.value;
-    save();
+    save(id);
   });
 
   // Keyboard. Each key presses the current finding's own button, so it does exactly what a click does.

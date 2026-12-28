@@ -259,7 +259,7 @@ Set `log_keys: "off"` to keep gamepad logging and disable keyboard logging, or `
 
 ```text
 afkmode talk thumb SESSION --id F1 -t 01:12.4 [--crop W:H:X:Y] [--center X:Y] [--zoom 3]
-afkmode talk triage-page [SESSION] [--no-open]
+afkmode talk triage-page [SESSION] [--no-open | --phone [FOLDER]]
 ```
 
 The triage agent writes its findings to `findings.json` in the session folder: an ID, a two-to-four-word title, the section (`discuss`, `queue` or `no_action`), kind, size, priority, the quote and its time, the proposed fix in plain words, optional options, cause, existing issue and dependencies, and images. The triage skill's `PROCEDURE.md` documents every field. `thumb` makes a finding's images in the session's `triage/` folder: a zoomed crop for the thumbnail, and the full frame. The crop is centred on `--center`; else, if the time falls in a red-marker drawing or up to 2 s after it, on that drawing, wide enough to show all of it; else on the logged cursor, which is ringed on the full frame. Without any of them the thumbnail is the whole frame.
@@ -277,6 +277,8 @@ If an item has options but none is recommended, the board warns the triage agent
 **Speak** dictates an item's note: click it, talk, click **Stop**. The words are added to whatever the note already holds, so you can mix typing and talking, and edit the result. It uses the browser's own speech recognition and only when that runs on your machine, so the audio never leaves it. The button appears only in a browser that supports this, such as Firefox 162 on a desktop. The first use downloads the browser's speech model. The language is the browser's own. Without the button, Windows voice typing (`Win+H`) works in the note box, but it uses Microsoft's online service.
 
 The browser keeps your choices if you reload the page, and when the agent rebuilds the board with other findings reworded, added or removed. A finding that was itself reworked goes back to its proposed decision, keeps your note, and is marked **changed** until you decide on it again (pressing the same decision is enough). The footer counts the decisions. **Copy triage decisions** copies one line of JSON (IDs per decision, chosen options and your notes) to paste into the agent's chat. It also shows the line in case the clipboard is unavailable.
+
+**On a phone, or away from this machine.** `triage-page --phone` writes the same board as one `index.html` in the session's `triage-phone/` folder, or in the folder you name. It holds scaled-down copies of the images it shows and nothing else of the session. The command prints what an agent needs to publish it as a private page on claude.ai. No server runs on your machine, and only you can open the page unless you share it. It saves each choice online as you make it, so you can start on the phone and finish elsewhere, and **Send decisions** tells the agent that you are done. If the agent's chat cannot be reached, the page says so and you write "done" there, or use **Copy**. On a narrow screen both versions stack the cards, enlarge the buttons and open images full screen; tap an image to zoom in.
 
 ### File an issue with evidence
 

@@ -331,7 +331,8 @@ def cmd_review(cfg, a):
 def cmd_triage_page(cfg, a):
     from . import triage
     try:
-        result = triage.build(_session(cfg, a.session, a.project), open_browser=not a.no_open)
+        session = _session(cfg, a.session, a.project)
+        result = triage.build_phone(session, Path(a.phone) if a.phone is not True else None) if a.phone else triage.build(session, open_browser=not a.no_open)
     except triage.FindingsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -733,6 +734,9 @@ def add_commands(sub) -> None:
     sp.add_argument("session", nargs="?", default="latest")
     sp.add_argument("--project")
     sp.add_argument("--no-open", action="store_true", help="write the page without opening a browser")
+    sp.add_argument("--phone", nargs="?", const=True, metavar="FOLDER",
+                    help="write the board as one index.html for an agent to publish as a private page, for an owner on "
+                         "another device (default folder: triage-phone/ in the session)")
     sp.set_defaults(fn=cmd_triage_page)
 
     sp = sub.add_parser("file-issue", help="file an approved private GitHub issue with verified native attachments")
