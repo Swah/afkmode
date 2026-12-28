@@ -375,6 +375,7 @@ One worktree per issue, whatever the number of attempts. What happens to it when
 | Published (merged) | Removed at once |
 | Released for capacity, login or a missing result | Kept for the next claim, which continues in it (24 h; the edits are also on a recovery ref) |
 | Blocked, failed, crashed, stopped by the owner (stop-issue park, or `owner_review`), or the worker returned `preserve_worktree: true` | Retained as it is for `WorktreeRetentionDays` (default 7; 0 = remove at once), or until the issue is closed |
+| Blocked with nothing to inspect: no file change, no commit the target lacks, no review evidence, no image or video in its `.agent-scratch` or `.agent-run`, and no request to keep it | Removed at once; the hourly sweep also removes one retained earlier |
 | Experiment published for owner validation (`requires_human_test_after: true`) | Retained until the issue is closed or loses `agent:needs-human-validation` |
 
 A retained worktree carries `.agent-run\kept.json` with `retention` and `retain_until`. It is for inspection, not continuation: when the issue is claimed again, the queue keeps anything no ref holds on an `agent-recovery/<n>/<run>-orphan` ref, removes it and starts from the issue's recovery ref. The hourly sweep removes expired ones the same way, so a worktree with unrecovered changes is never deleted. A stop-issue `discard` still deletes at once.

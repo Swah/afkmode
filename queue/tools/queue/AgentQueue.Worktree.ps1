@@ -479,6 +479,8 @@ function Complete-QueueSlotWorktree {
 # starts afresh. The hourly sweep removes a review worktree after WorktreeRetentionDays (default 7)
 # or once its issue is closed; a validation worktree only once its issue is closed or no longer
 # carries the validation label. One worktree per issue: a retry never adds another.
+# A blocked run that left nothing to inspect is not retained: ten such worktrees once filled the disk,
+# and a watcher short of disk makes no claim, so nothing cleared them.
 
 $script:QueueWorktreeRetentionDays = 7
 
@@ -507,6 +509,35 @@ function Get-QueueWorktreeRetentionKind {
     if ($Request) { return 'review' }
     if ($name -in @('blocked', 'crashed')) { return 'review' }
     return ''
+}
+
+function Test-QueueWorktreeHoldsNothing {
+    <# True when a blocked run's worktree has nothing for the owner to inspect: its content is HEAD's,
+       HEAD is already in origin/<Target>, the issue has no review evidence, and no image or video sits
+       in its ignored .agent-scratch or .agent-run (where the browser client and sandboxed workers put
+       them). Any doubt or git failure is False, so the worktree is retained. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)][string]$Target)
+    try {
+        $path = Get-QueueTaskWorktreePath -RepoRoot $RepoRoot -IssueNumber $IssueNumber
+        if (-not (Test-Path -LiteralPath $path) -or -not (Test-QueueRegisteredWorktree -RepoRoot $RepoRoot -Path $path)) { return $false }
+        $headTree = ([string](Invoke-QueueGitChecked -RepoRoot $path -Arguments @('rev-parse', 'HEAD^{tree}'))).Trim()
+        if ((Get-QueueContentTree -RepoRoot $path) -ne $headTree) { return $false }
+        if ((Invoke-QueueGit -RepoRoot $path -Arguments @('merge-base', '--is-ancestor', 'HEAD', "origin/$Target")).ExitCode -ne 0) { return $false }
+        $stateRoot = Get-QueueRunRoot -RepoRoot $RepoRoot
+        $null = Save-QueueTaskEvidence -Worktree $path -StateRoot $stateRoot -IssueNumber $IssueNumber
+        if (@(Get-QueueTaskEvidenceFiles -Dir (Get-QueueTaskEvidenceDir -StateRoot $stateRoot -IssueNumber $IssueNumber)).Count) { return $false }
+        $media = @($script:QueueEvidenceAttachImages) + @($script:QueueEvidenceAttachVideos)
+        foreach ($name in '.agent-scratch', '.agent-run') {
+            $dir = Join-Path $path $name
+            if (-not (Test-Path -LiteralPath $dir)) { continue }
+            if (@(Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction Stop | Where-Object { $media -contains $_.Extension.ToLowerInvariant() }).Count) { return $false }
+        }
+        return $true
+    }
+    catch {
+        Write-Warning "Could not tell whether the worktree of #$IssueNumber holds anything; it is retained: $($_.Exception.Message)"
+        return $false
+    }
 }
 
 function Save-QueueRetainedWorktree {
@@ -595,7 +626,8 @@ function Remove-QueueStaleKeptWorktrees {
     <# The hourly sweep: a kept worktree whose issue is no longer waiting for this checkout (closed,
        blocked, running elsewhere) or that was kept more than QueueKeptWorktreeHours ago is removed;
        its work is on its snapshot ref (re-kept first if anything changed). A worktree retained for
-       the owner goes only by Get-QueueRetainedWorktreeExpiry (expired, issue closed, validation resolved).
+       the owner goes only by Get-QueueRetainedWorktreeExpiry (expired, issue closed, validation resolved),
+       or when a blocked run left nothing in it to inspect (Test-QueueWorktreeHoldsNothing).
        A worktree without a keep record goes by Get-QueueUnrecordedWorktreeExpiry; anything in it no
        ref holds is first kept on an -orphan ref, as a claim would. Target: the watcher's target
        branch, for a leftover that records none (a wrong guess only keeps more on refs). IssueState {param($n)}
@@ -631,6 +663,9 @@ function Remove-QueueStaleKeptWorktrees {
             $issue = $null
             if ($null -ne $IssueState) { try { $issue = & $IssueState $n } catch { } }
             $why = Get-QueueRetainedWorktreeExpiry -Kept $kept -Issue $issue -Now $Now
+            # 'blocked: ' is what Invoke-QueueSlot.ps1 records when nobody asked for the worktree (a worker's or the owner's request reads otherwise).
+            if (-not $why -and (Get-QueueKeptRetention -Kept $kept) -eq 'review' -and [string]$kept.reason -like 'blocked: *' -and
+                (Test-QueueWorktreeHoldsNothing -RepoRoot $RepoRoot -IssueNumber $n -Target ([string]$kept.target))) { $why = 'blocked with nothing to inspect' }
             if (-not $why) { continue }
         }
         else {

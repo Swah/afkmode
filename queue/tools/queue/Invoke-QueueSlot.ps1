@@ -88,8 +88,14 @@ try {
     if (-not $target) { $target = $StartBranch }
     # Only a published success removes its worktree: a blocked, failed or owner-stopped run, one whose
     # worker asked for it, and an experiment awaiting owner validation retain theirs (AgentQueue.Worktree.ps1).
-    # A run that never claimed (wait) has no worktree of its own to retain.
+    # A run that never claimed (wait) has no worktree of its own to retain, and a blocked one that left
+    # nothing to inspect is removed at once unless its worker asked to keep it.
     $retainKind = Get-QueueWorktreeRetentionKind -Outcome $outcome -Request ([string]$script:QueueTaskRetainRequest)
+    if ($retainKind -eq 'review' -and -not $script:QueueTaskRetainRequest -and [string]$outcome.Outcome -eq 'blocked' -and
+        (Test-QueueWorktreeHoldsNothing -RepoRoot $RepoRoot -IssueNumber $IssueNumber -Target $target)) {
+        $retainKind = ''
+        Write-Host "Worktree of #$IssueNumber is not retained: the blocked run left nothing in it to inspect."
+    }
     if ($retainKind -and [string]$outcome.Outcome -ne 'wait') {
         $why = if ($script:QueueTaskRetainRequest) { [string]$script:QueueTaskRetainRequest } else { "$([string]$outcome.Outcome): $([string]$outcome.Reason)" }
         try {
