@@ -124,6 +124,7 @@ function createBoard({ sharedState }) {
     const last = live || runs[0];
     const record = store.forIssue(project.id, issue.number);
     const thread = record && threadCard(project, record);
+    if (record) threads.nameCodex(store, record, issue.title);
     const author = issue.author?.login || '';
     const out = {
       issue: issue.number, title: s && issue.title.startsWith(s.titlePrefix) ? issue.title.slice(s.titlePrefix.length).trim() : issue.title,
@@ -327,7 +328,7 @@ function createBoard({ sharedState }) {
           const thread = store.add(project.id, number, session ? own : input.app);
           if (session) store.update(thread, session);
           const parked = Object.keys(PARKED).some((l) => labels.includes(l));
-          const text = threads.prompt(thread, { repository: s.repository, trusted: s.trusted, author: issue.author?.login || '',
+          const text = threads.prompt(thread, { repository: s.repository, trusted: s.trusted, author: issue.author?.login || '', title: issue.title,
             state: parked ? `The task queue tried this first and stopped. Its comments say why; kept work, if any, is on origin under agent-recovery/${number}/.` : '' });
           try { if (!session) await threads.openUrl(threads.newThreadLink(thread, project.projectRoot, text)); }
           catch (e) { store.remove(project.id, number); throw e; }

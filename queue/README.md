@@ -81,6 +81,8 @@ Click a card for its chat, details and logs. From there you can:
 
 **From a Claude or Antigravity thread that is already open**, the [`start-issue`](../skills/start-issue/SKILL.md) skill goes the other way: `/start-issue <what you want>` files the issue, puts that thread on its card and starts the work. `/start-issue 123` does the same for an existing issue.
 
+**Finding a thread in its app.** Each thread's name starts with its issue number, such as `#81 Follow the queue from a phone`. Claude and Antigravity threads rename themselves as their first step. The board renames Codex threads through `codex app-server`, about 45 seconds after you press Send and while a board page is open. You can rename a thread afterwards. The queue's own runs start with the number too.
+
 The board follows only the app threads it started or that attached themselves this way, by reading the apps' own session files on this computer. Those formats are not documented, so an app update can break this. A thread that waits for a permission stays in Working, with a note after 10 quiet minutes. Subagents that write nothing for 30 minutes no longer count as running. A command a Claude thread leaves in the background does not count either, because many are servers that never end.
 
 The Gemini desktop app keeps its chats online, so the board cannot follow them.

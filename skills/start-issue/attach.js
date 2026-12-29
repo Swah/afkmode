@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { nameThread } = require('./name.js');
 
 function stop(message) { process.stderr.write(`${message}\n`); process.exit(1); }
 const read = (file, args) => execFileSync(file, args, { encoding: 'utf8', windowsHide: true }).trim();
@@ -48,6 +49,7 @@ async function main() {
   });
   if (!answer.ok) stop(`The board refused: ${(await answer.json()).error}`);
   process.stdout.write(`#${issue} is on the board as this thread's work: ${base}/?repo=${encodeURIComponent(project.label)}\n`);
+  await nameThread(issue).catch((e) => process.stderr.write(`The thread was not renamed: ${e.message}\n`));
 }
 
 main().catch((e) => stop(e.message));

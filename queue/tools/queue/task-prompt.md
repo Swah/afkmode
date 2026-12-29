@@ -1,4 +1,4 @@
-You are the implementation agent for exactly one queued {PROJECT} task.
+#{NUMBER}: You are the implementation agent for exactly one queued {PROJECT} task.
 
 Read `AGENTS.md` first, then `.agent-run/current-task.md`. Follow all repository rules and the task packet. Do not inspect, claim, edit, close or begin any other GitHub issue.
 

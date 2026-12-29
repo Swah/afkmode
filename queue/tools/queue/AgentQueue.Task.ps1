@@ -917,7 +917,7 @@ function Invoke-QueueTask {
         [IO.File]::WriteAllText($currentTask, $packet, [Text.UTF8Encoding]::new($false))
         [IO.File]::WriteAllText((Join-Path $taskRoot 'task.md'), $packet, [Text.UTF8Encoding]::new($false))
         $basePrompt = Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'task-prompt.md')
-        $basePrompt = $basePrompt.Replace('{PROJECT}', [string]$script:QueueProject.Name) + (Get-QueueProjectPrompt)
+        $basePrompt = $basePrompt.Replace('{PROJECT}', [string]$script:QueueProject.Name).Replace('{NUMBER}', [string]$IssueNumber) + (Get-QueueProjectPrompt)
         $basePrompt = $basePrompt.Replace('{ENGINE}', $PSScriptRoot)
         if ($Worktree) { $basePrompt += "`n`n" + (Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'worker-notes.md')) }
         $prompt = $basePrompt + "`n`nThe complete task packet follows in ``.agent-run/current-task.md``. Begin now."
