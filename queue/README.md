@@ -290,6 +290,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Resets` | `RedeemCommand`: an optional argv that spends a banked usage reset. |
 | `Engine` | `Checkout` (this machine's clone of the engine repository), `Pin` (empty or `latest`, the default: the latest `origin/main`; a full sha: a troubleshooting override) and `Repository` (`owner/name`, empty by default: when set, the launcher refuses to fetch the engine over HTTPS from any other GitHub repository; independent of `Repair.EngineRepository`, where engine faults are filed). See "Engine selection". |
 | `SharedState` | The machine-wide account state folder. Empty means `%LOCALAPPDATA%\AgentQueue` (the name is kept so state written by earlier engines carries over). |
+| `PingAt` | Local time (`'05:00'`, in quotes) of a daily ping of every account, which starts their 5-hour and weekly windows. Empty by default. Set it in one project's `.afkmode/local.yml`. See `tools/queue/ACCOUNT_PING.md`, "From the board, and every day". |
 | `AgyVerbs`, `PingAccounts`, `MapProof`, `WorkerDeniedPaths`, `MasterIssue` | Optional features, below. |
 | `SecurityPaths` | Project files (repository-relative paths, folders ending in `/`, or globs) that a task may change only with `security_maintenance: true` on its issue, besides the engine's own protected files. Empty by default. See "Protected security policy". |
 
@@ -374,7 +375,7 @@ To migrate an existing profile, edit `queue.Accounts` in the file pointed to by 
 
 The queue's dry run uses the dispatch ranking and shows weekly usage, target deficit, both reset-aware scores, and why the account was chosen. The standalone `tools/accounts/Get-AccountUsage.ps1 -Pick codex` uses the same weekly scoring for eligible live readings with a future reset. It applies its own usage thresholds and does not read queue state.
 
-`tools/queue/Ping-AllAccounts.ps1` (PowerShell 7) reports every account's plan and usage and can start a quota window; see `tools/queue/ACCOUNT_PING.md`.
+`tools/queue/Ping-AllAccounts.ps1` (PowerShell 7) reports every account's plan and usage and can start a quota window, also from **Ping all** in the board's Usage window or every day at `PingAt`; see `tools/queue/ACCOUNT_PING.md`.
 
 A signed-out account is logged as `SIGN IN NEEDED`, skipped, and announced once by a Windows notification; `PING_ALL_ACCOUNTS.cmd` opens the sign-in (details in `tools/queue/ACCOUNT_PING.md`, "Signing in again").
 

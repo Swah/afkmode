@@ -221,7 +221,8 @@ function readAccounts(sharedState, now = Date.now()) {
   // Written when an account signs out, cleared when it reads again (AgentQueue.SignIn.ps1). One login can
   // serve several account names: the record's key is provider|profile folder.
   const signIn = Object.entries(readJson(path.join(sharedState, 'signin-needed.json')) || {}).filter(([, r]) => r && r.account);
-  const keys = new Set([...Object.keys(state), ...Object.keys(usage), ...signIn.map(([, r]) => String(r.account))]);
+  const pings = readJson(path.join(sharedState, 'last-ping.json')) || {};
+  const keys = new Set([...Object.keys(state), ...Object.keys(usage), ...Object.keys(pings), ...signIn.map(([, r]) => String(r.account))]);
   for (const key of [...keys].sort()) {
     if (!/^[\w.-]+:[\w.-]+$/.test(key)) continue;
     const s = state[key] || {};
@@ -236,11 +237,18 @@ function readAccounts(sharedState, now = Date.now()) {
       cooldownUntil: until && until > now ? new Date(until).toISOString() : '',
       cooldownReason: until && until > now ? String(s.reason || '') : '',
       lastUsed: s.lastUsed || '',
+      ping: typeof pings[key]?.at === 'number' ? { at: pings[key].at * 1000, status: String(pings[key].status || ''), failed: pings[key].failed === true } : null,
       fiveHour: win(w.FiveHour), weekly: win(w.Weekly),
       usageAt: typeof observed === 'number' && Number.isFinite(new Date(observed * 1000).getTime()) ? new Date(observed * 1000).toISOString() : '',
     });
   }
   return out;
+}
+
+// The daily pings that are scheduled on this computer (Set-PingSchedule.ps1): ['05:00'].
+function readPingTimes(sharedState) {
+  const saved = (sharedState && readJson(path.join(sharedState, 'ping-schedule.json'))) || {};
+  return [...new Set(Object.values(saved).map((s) => String(s?.at || '')).filter((at) => /^\d\d:\d\d$/.test(at)))].sort();
 }
 
 // ---- Runs --------------------------------------------------------------------------------------
@@ -603,4 +611,4 @@ function eventFiles(project, issue, run) {
     .sort((a, b) => round(a.id) - round(b.id)).map((f) => ({ path: f.path, size: f.size, mtime: Date.parse(f.mtime) }));
 }
 
-module.exports = { watcherAlive, lastQueueActivity, readLines, eventFiles, discoverProjects, scanProject, readCosts, readAccounts, listRunFiles, resolveRunFile, readChunk, RUN_ID };
+module.exports = { watcherAlive, lastQueueActivity, readLines, eventFiles, discoverProjects, scanProject, readCosts, readAccounts, readPingTimes, listRunFiles, resolveRunFile, readChunk, RUN_ID };

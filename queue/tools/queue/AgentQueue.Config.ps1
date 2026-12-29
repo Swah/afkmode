@@ -217,6 +217,16 @@ function Get-QueueWeeklyUsageTarget {
     return $target
 }
 
+function ConvertTo-QueuePingTime {
+    <# queue.PingAt as HH:mm, or '' when it is not set. Unquoted YAML reads 10:30 as the number 630 (base 60). #>
+    param([AllowNull()]$Value)
+    $text = ([string]$Value).Trim()
+    if (-not $text) { return '' }
+    if ($text -match '^\d{3,4}$' -and [int]$text -lt 1440) { $text = '{0:00}:{1:00}' -f [Math]::Floor([int]$text / 60), ([int]$text % 60) }
+    if ($text -notmatch '^([01]?[0-9]|2[0-3]):[0-5][0-9]$') { throw "queue.PingAt must be a local time such as '05:00' (24-hour, in quotes), not '$text'." }
+    return $text.PadLeft(5, '0')
+}
+
 function Test-QueueSettings {
     <# What the engine refuses before anything is claimed, however the layers got there:
        - a control character in a string (a double-quoted YAML string turns "\f", "\t", "\n", "\r", "\b" of a
@@ -241,6 +251,7 @@ function Test-QueueSettings {
         $text = [Environment]::ExpandEnvironmentVariables([string]$Section['WorktreesRoot'])
         if ($text -notmatch '^([A-Za-z]:[\\/]|\\\\)') { throw "queue.WorktreesRoot must be an absolute folder (a drive letter and a path), not '$text'." }
     }
+    if ($Section.ContainsKey('PingAt')) { $null = ConvertTo-QueuePingTime $Section['PingAt'] }
     if ($Section.ContainsKey('EvidenceUpload') -and [string]$Section['EvidenceUpload'] -cnotin @('', 'none', 'release', 'issue-attach')) {
         throw "queue.EvidenceUpload must be none, release or issue-attach, not '$($Section['EvidenceUpload'])'."
     }

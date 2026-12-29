@@ -301,6 +301,7 @@ function Get-ClaudeOAuthWindows {
         Weekly   = $windows.Weekly
         Banked = $banked
         BankedCount = $bankedCount
+        Reading = $windows
     }
 }
 
@@ -319,6 +320,8 @@ function Format-WindowReset {
 $root = Get-QueueRepoRoot
 if (-not $env:USERPROFILE) { throw 'USERPROFILE must be set.' }
 $config = Get-QueueConfig -RepoRoot $root
+# The machine-wide state the watchers and the board read (Launch-AgentQueue.ps1 sets it the same way).
+if (-not $env:AGENT_QUEUE_SHARED_STATE) { $env:AGENT_QUEUE_SHARED_STATE = Get-QueueDefaultSharedState -Section $config }
 $profiles = @(Get-AllPingAccounts $config | Where-Object { -not $Account -or $_.Name -eq $Account -or $_.Key -eq $Account })
 if ($profiles.Count -eq 0) { throw "No subscription account matches '$Account'." }
 
@@ -333,6 +336,7 @@ function Get-PingAccountRow {
     $banked = 'unavailable'; $bankedCount = 'unavailable'
     $canProbe = $true
     $reason = ''
+    $reading = $null   # the queue's own usage reading, for its cache
     $agyModel = $null
     $agyModels = @()
 
@@ -393,7 +397,7 @@ function Get-PingAccountRow {
             }
             $group = if ($profile.Name -eq 'gemini') { 'gemini' } else { 'claude' }
             $windows = ConvertFrom-AgyUsageJson -Text $cache.AgyUsage -Group $group
-            if ($null -ne $windows) { $five = $windows.FiveHour; $week = $windows.Weekly }
+            if ($null -ne $windows) { $five = $windows.FiveHour; $week = $windows.Weekly; $reading = $windows }
             else { $details.Add('Antigravity quota read unavailable (independent of ping).') }
         }
         catch { $details.Add(("Antigravity quota read unavailable ({0}; independent of ping)." -f (Get-PingSafeText $_.Exception.Message))) }
@@ -414,7 +418,7 @@ function Get-PingAccountRow {
         }
         try {
             $windows = Get-ClaudeOAuthWindows -ProfileHome $profile.Home -Exe $cache.ClaudeExe
-            $five = $windows.FiveHour; $week = $windows.Weekly; $banked = $windows.Banked; $bankedCount = $windows.BankedCount
+            $five = $windows.FiveHour; $week = $windows.Weekly; $banked = $windows.Banked; $bankedCount = $windows.BankedCount; $reading = $windows.Reading
             if ($null -eq $five -and $null -eq $week) { $details.Add('Quota windows not provided by this account.') }
         }
         catch { $details.Add(("Claude quota read unavailable ({0}; independent of ping)." -f $_.Exception.Message)) }
@@ -450,8 +454,41 @@ function Get-PingAccountRow {
         'Banked resets' = $bankedCount
         'Banked reset expiry' = $banked
         Detail = ($details -join ' | ')
-        Kind = $kind; Reason = $reason; Profile = $profile
+        Kind = $kind; Reason = $reason; Profile = $profile; Reading = $reading
     }
+}
+
+function Save-PingResults {
+    <# What the board's Usage window shows: each account's last ping (last-ping.json) and its usage after it, in
+       the queue's usage cache. A failure here never fails the ping. #>
+    param([object[]]$Rows, [string[]]$Keys)
+    $runRoot = Get-QueueRunRoot -RepoRoot $root
+    $now = [DateTimeOffset]::UtcNow
+    foreach ($row in $Rows) {
+        try {
+            $reading = $row.Reading
+            if ($row.Profile.Provider -eq 'codex') {
+                # A free plan has only a monthly window, which the queue's reader would report as both.
+                if ($row.'5h used' -ne 'unavailable') { $null = Get-QueueAccountUsageWindows -Account $row.Profile -RunRoot $runRoot -RepoRoot $root -CacheSeconds 0 }
+            }
+            elseif ($null -ne $reading -and $null -ne $reading.FiveHour -and $null -ne $reading.Weekly) {
+                $reading | Add-Member -NotePropertyName ObservedAt -NotePropertyValue $now.ToUnixTimeSeconds() -Force
+                Set-QueueCachedUsage -RunRoot $runRoot -Key $row.Account -Windows $reading -ObservedAt $now -HomeIdentity (Get-QueueAccountHomeIdentity -Account $row.Profile)
+            }
+        }
+        catch { Write-Verbose "No usage saved for $($row.Account): $($_.Exception.Message)" }
+    }
+    try {
+        $path = Join-Path (Get-QueueAccountStateRoot -RunRoot $runRoot) 'last-ping.json'
+        Invoke-QueueStateLocked -Name $path -Action {
+            $store = @{}
+            $saved = Read-QueueJson -Path $path
+            if ($null -ne $saved) { foreach ($p in $saved.PSObject.Properties) { if ($Keys -contains $p.Name) { $store[$p.Name] = $p.Value } } }
+            foreach ($row in $Rows) { $store[$row.Account] = @{ at = $now.ToUnixTimeSeconds(); status = [string]$row.Ping; failed = [bool]$row.Kind } }
+            Write-QueueJson -Path $path -Value $store
+        }
+    }
+    catch { Write-Warning "The ping results were not saved for the board: $($_.Exception.Message)" }
 }
 
 # CLI paths and Antigravity checks shared between accounts; cleared after a sign-in.
@@ -478,6 +515,8 @@ try {
         $script:cache = New-PingCache
         foreach ($row in $affected) { Get-PingAccountRow $row.Profile }
     }
+    # -NoPing is a passive inspection: it changes nothing.
+    if (-not $NoPing) { Save-PingResults -Rows @($rows) -Keys @(Get-AllPingAccounts $config | ForEach-Object { $_.Key }) }
 }
 finally {
     if (-not $NoPing -and (Test-Path -LiteralPath $scratch)) {

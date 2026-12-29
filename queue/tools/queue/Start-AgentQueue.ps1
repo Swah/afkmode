@@ -201,6 +201,11 @@ if ($DryRun) {
         }
         catch { Write-Warning "The queue dashboard could not start: $($_.Exception.Message). The queue runs without it." }
         finally { $global:LASTEXITCODE = $previousExit }
+        # The daily account ping (queue.PingAt) is a Windows task of its own; this start brings it up to date.
+        if (-not (Get-QueueFakeGitHubRoot)) {
+            try { & (Join-Path $PSScriptRoot 'Set-PingSchedule.ps1') -Quiet }
+            catch { Write-Warning "The daily account ping could not be scheduled: $($_.Exception.Message)." }
+        }
         if ($dashboard -and $dashboard.TraceTabs -and -not (Get-QueueFakeGitHubRoot)) {
             try {
                 $traceScript = Join-Path $PSScriptRoot 'Watch-QueueTrace.ps1'

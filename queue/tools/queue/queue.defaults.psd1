@@ -52,6 +52,11 @@
     UsageReadDisableMcpServers = @()
     # Logins the account ping (Ping-AllAccounts.ps1) should also check but the queue never uses.
     PingAccounts = @()
+    # Ping every account once a day at this local time ('05:00', 24-hour), so that the 5-hour and weekly windows
+    # start then. A Windows scheduled task does it when the computer is on and you are signed in, whether or not a
+    # watcher runs; a watcher's start creates, changes or removes the task (Set-PingSchedule.ps1). Empty: no daily ping.
+    # The accounts are shared by every project of the machine: set it in one project's .afkmode/local.yml.
+    PingAt = ''
 
     # Quota-aware ranking (README.md, "Accounts"). Claude and Codex accounts report their
     # rolling 5-hour and weekly usage; an account holds "a whole task" when both windows have at least

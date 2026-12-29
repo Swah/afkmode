@@ -35,6 +35,23 @@ and Google Cloud/Vertex billing variables are removed from each child process so
 does not accidentally use API billing or paid credits. The tool never logs tokens or
 copies credentials to the repository.
 
+## From the board, and every day
+
+The board's **Usage** window has a **Ping all** button. It runs this tool without sign-in prompts, for the accounts of
+the project shown, and then shows each account's fresh usage and any failed ping.
+
+To ping every day, set a local time in one project's `.afkmode/local.yml` (the accounts are shared by all projects):
+
+```yaml
+queue:
+  PingAt: '05:00'
+```
+
+The next watcher start creates a Windows scheduled task for it, and changes or removes the task when the setting
+changes. To apply it at once: `START_AGENT_QUEUE.cmd /tool:Set-PingSchedule`. The task runs hidden when the computer is
+on and you are signed in (a locked screen is fine), whether or not a queue runs. It does not wake a sleeping computer,
+and a missed ping is skipped rather than sent late.
+
 ## Options
 
 ```powershell

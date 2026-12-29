@@ -2,21 +2,22 @@
 // The queue dashboard: a local web page with one board per project, and every project's runs at /runs.
 //   node server.js [--port 8765] [--shared-state <dir>] [--root <project or .agent-run>]... [--log <file>]
 // Binds 127.0.0.1 only. Reading is open to any local program, as the files it reads are. An action (POST
-// /api/act/...: comment as the owner, label or close an issue, open an app thread) needs the board's key, because
+// /api/act/...: comment as the owner, label or close an issue, open an app thread, ping the accounts) needs the board's key, because
 // an owner comment steers a running agent and a worker on this machine must not be able to write one.
 // The key is the action-key file in the shared state's dashboard folder: Start-QueueDashboard.ps1 -Open hands it to the page in the
-// link's fragment, and workers are refused that path (Invoke-AgentRunner.ps1). The server never contacts
-// a provider. A second copy exits at once when this one already holds the port. README.md, "Dashboard".
+// link's fragment, and workers are refused that path (Invoke-AgentRunner.ps1). The server itself never
+// contacts a provider: Ping all runs Ping-AllAccounts.ps1. A second copy exits at once when this one already holds the port. README.md, "Dashboard".
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { spawn } = require('child_process');
 const { randomUUID, randomBytes, timingSafeEqual } = require('crypto');
 const model = require('./model.js');
 const { createBoard, Refused, ACTIONS } = require('./board.js');
 
 const APP = 'afkmode-queue-dashboard';
-const VERSION = 11;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
+const VERSION = 12;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
 const DEFAULT_PORT = 8765;
 
 function parseArgs(argv) {
@@ -133,6 +134,26 @@ function createServer(opts) {
     return value;
   }
 
+  // Ping all: one run at a time. Its results reach the page through last-ping.json and usage-cache.json.
+  let pinging = false;
+  function pingAll(res, url) {
+    const project = projects().find((p) => p.id === url.searchParams.get('p'));
+    if (!project || !project.available) return fail(res, 400, 'unknown project');
+    if (pinging) return send(res, 200, {});
+    const script = path.join(__dirname, '..', 'Ping-AllAccounts.ps1');
+    if (!fs.existsSync(script)) return fail(res, 409, 'This board runs from an engine that was removed. Restart it with START_AGENT_QUEUE.cmd /dashboard:stop, then /dashboard.');
+    const env = { ...process.env, AGENT_QUEUE_PROJECT_ROOT: project.projectRoot, AGENT_QUEUE_SHARED_STATE: opts.sharedState };
+    for (const name of Object.keys(env)) if (/^AGENT_QUEUE_CONFIG/i.test(name)) delete env[name];
+    const child = spawn('pwsh.exe', ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-NonInteractive'], { cwd: project.projectRoot, env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    let problem = '';
+    pinging = true;
+    child.stderr.on('data', (d) => { problem = (problem + d).slice(-2000); });
+    child.on('error', (e) => { pinging = false; log(`ping failed: ${e.message}`); if (!res.headersSent) fail(res, 502, e.code === 'ENOENT' ? 'PowerShell 7 (pwsh.exe) is required.' : e.message); });
+    child.on('spawn', () => send(res, 200, {}));
+    child.on('close', (code) => { pinging = false; log(`ping ended with code ${code}${problem ? `: ${problem.trim()}` : ''}`); });
+    return undefined;
+  }
+
   async function handleBoard(req, res, url) {
     const project = projects().find((p) => p.id === url.searchParams.get('p'));
     if (!board || !project) return fail(res, 400, 'unknown project');
@@ -188,6 +209,7 @@ function createServer(opts) {
     if (refusal) return fail(res, refusal[0], refusal[1]);
     const page = Object.prototype.hasOwnProperty.call(pages, url.pathname) ? pages[url.pathname] : null;
     if (page) return send(res, 200, page[0], page[1]);
+    if (url.pathname === '/api/act/ping') return pingAll(res, url);
     if (['/api/board', '/api/issue', '/api/image'].includes(url.pathname) || url.pathname.startsWith('/api/act/')) {
       return handleBoard(req, res, url).catch((e) => {
         if (!(e instanceof Refused)) log(`${url.pathname} failed: ${e.message}`);
@@ -196,7 +218,7 @@ function createServer(opts) {
     }
     switch (url.pathname) {
       case '/api/projects':
-        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}) })), accounts: model.readAccounts(opts.sharedState) });
+        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}) })), accounts: model.readAccounts(opts.sharedState), ping: { running: pinging, daily: model.readPingTimes(opts.sharedState) } });
       case '/api/health':
         return send(res, 200, { app: APP, version: VERSION, pid: process.pid, port, started, instance });
       case '/api/state': {
