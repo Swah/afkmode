@@ -59,7 +59,7 @@ Closing the page, stopping the server or a dashboard failure leaves workers alon
 
 ### The board
 
-Each repository has its own board; the tabs at the top switch between them. Active repositories, where the queue is on or a thread started from the board is working, are green and come first.
+Each repository has its own board; the tabs at the top switch between them. Active repositories, where the queue is on or one of the board's app threads is working, are green and come first.
 
 | Lane | What is in it |
 |---|---|
@@ -79,7 +79,9 @@ Click a card for its chat, details and logs. From there you can:
 - **Add to the queue**, **Return to the queue** or **Take out of the queue.** Adding completes the title and metadata when they are missing. Only issues written by a trusted author can be queued.
 - **Close issue**, or drag its card to Done. This closes it on GitHub as completed, and **Undo** puts a queued task back in the queue. The board refuses while an agent is working on it. Done cards have **Reopen issue**.
 
-The board follows only the app threads it started, by reading the apps' own session files on this computer. Those formats are not documented, so an app update can break this. A thread that waits for a permission stays in Working, with a note after 10 quiet minutes.
+**From a Claude thread that is already open**, the [`start-issue`](../skills/start-issue/SKILL.md) skill goes the other way: `/start-issue <what you want>` files the issue, puts that thread on its card and starts the work. `/start-issue 123` does the same for an existing issue.
+
+The board follows only the app threads it started or that attached themselves this way, by reading the apps' own session files on this computer. Those formats are not documented, so an app update can break this. A thread that waits for a permission stays in Working, with a note after 10 quiet minutes.
 
 GitHub is read with the GitHub CLI login of the project's queue account, about every 20 seconds while a board is open. When it cannot be read, the board says so and shows what it knows.
 

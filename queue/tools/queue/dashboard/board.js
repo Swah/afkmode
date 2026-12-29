@@ -1,6 +1,6 @@
 'use strict';
 // The board: one project's GitHub issues in five lanes, joined with the queue's local runs (model.js) and
-// the app threads started from the board (threads.js). README.md, "Dashboard".
+// the app threads started from the board or attached to it (threads.js). README.md, "Dashboard".
 //
 //   backlog   open, not queued: nobody works on it
 //   queued    agent:ready: the watcher takes it when a slot and an account are free
@@ -311,21 +311,26 @@ function createBoard({ sharedState }) {
           if (record && threads.inspect(store, record, project.projectRoot).state === 'working') throw new Refused('An app thread is working on it. Stop it first.');
           await github.queue(s, issue, input.difficulty);
           store.remove(project.id, number);
-        } else if (action === 'start') {
-          if (!threads.APPS[input.app]) throw new Refused('Choose Claude or Codex.', 400);
+        } else if (action === 'start' || action === 'attach') {
+          // attach: a thread that is already open puts itself on the card, so there is nothing to send.
+          const session = action === 'attach' ? threads.claudeSession(input) : null;
+          if (action === 'attach' && !session) throw new Refused('This Claude thread was not found on this computer.', 400);
+          if (action === 'start' && !threads.APPS[input.app]) throw new Refused('Choose Claude or Codex.', 400);
+          if (session && record?.session === session.session) return result;
           if (record && threads.inspect(store, record, project.projectRoot).state === 'working') throw new Refused('A thread is already working on it.');
           // Out of the queue first, so the watcher and the thread never work on the same issue.
           if (labels.includes('agent:ready')) {
             await github.labels(s, number, { remove: ['agent:ready'] });
             if (github.names(await github.issue(s, number)).includes('agent:running')) throw new Refused('The queue has just started on it.');
           }
-          const thread = store.add(project.id, number, input.app);
+          const thread = store.add(project.id, number, session ? 'claude' : input.app);
+          if (session) store.update(thread, session);
           const parked = Object.keys(PARKED).some((l) => labels.includes(l));
           const text = threads.prompt(thread, { repository: s.repository, trusted: s.trusted, author: issue.author?.login || '',
             state: parked ? `The task queue tried this first and stopped. Its comments say why; kept work, if any, is on origin under agent-recovery/${number}/.` : '' });
-          try { await threads.openUrl(threads.newThreadLink(thread, project.projectRoot, text)); }
+          try { if (!session) await threads.openUrl(threads.newThreadLink(thread, project.projectRoot, text)); }
           catch (e) { store.remove(project.id, number); throw e; }
-          result = { app: threads.APPS[input.app] };
+          result = { app: threads.APPS[thread.app] };
         } else throw new Refused('unknown action', 404);
       }
     }
@@ -337,4 +342,4 @@ function createBoard({ sharedState }) {
   return { state, detail, act, image, activity };
 }
 
-module.exports = { createBoard, Refused, ACTIONS: ['message', 'open', 'forget', 'unqueue', 'queue', 'start', 'close', 'reopen'] };
+module.exports = { createBoard, Refused, ACTIONS: ['message', 'open', 'forget', 'unqueue', 'queue', 'start', 'attach', 'close', 'reopen'] };

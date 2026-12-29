@@ -38,7 +38,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $app = 'afkmode-queue-dashboard'
 # VERSION in dashboard\server.js: a running server with a lower one is replaced. Raise both together.
-$serverVersion = 6
+$serverVersion = 7
 if ($Port -le 0) { $Port = 8765 }
 if (-not $SharedState) { $SharedState = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_SHARED_STATE') }
 if (-not $SharedState) {

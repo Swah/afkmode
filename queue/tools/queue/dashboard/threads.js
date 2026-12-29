@@ -1,8 +1,10 @@
 'use strict';
-// Threads started from the board in the Claude and Codex desktop apps (README.md, "Dashboard").
+// Threads started from the board in the Claude and Codex desktop apps, and Claude threads that put themselves
+// on it (README.md, "Dashboard").
 //
 // Neither app's link returns the id of the thread it opens, and neither sends the prompt by itself. So the
-// prompt ends with a marker, and the thread is the local session whose first owner message carries it. Only
+// prompt ends with a marker, and the thread is the local session whose first owner message carries it. A
+// thread that attaches itself (skills/start-issue) gives its own session id instead. Only
 // sessions a board record points at are ever read: other threads never show up. Their files are the apps'
 // own (undocumented) session logs, read-only; a changed format shows as "not found", never as a wrong state.
 //
@@ -130,6 +132,14 @@ function findClaude(thread, projectRoot, since) {
   return null;
 }
 
+// The session a running Claude thread names as its own, or null when it has no transcript here.
+function claudeSession({ session, desktop }) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session || '')) return null;
+  const projects = path.join(os.homedir(), '.claude', 'projects');
+  const file = list(projects).filter((d) => d.isDirectory()).map((d) => path.join(projects, d.name, `${session}.jsonl`)).find((x) => stat(x));
+  return file ? { session, desktop: /^local_[0-9a-f-]{36}$/.test(desktop || '') ? desktop : '', file } : null;
+}
+
 function findCodex(thread, since) {
   const pad = (n) => String(n).padStart(2, '0');
   for (const home of list(os.homedir()).filter((d) => d.isDirectory() && /^\.codex(?:-|$)/.test(d.name))) {
@@ -244,4 +254,4 @@ function inspect(store, thread, projectRoot) {
   };
 }
 
-module.exports = { APPS, createStore, prompt, newThreadLink, openLink, openUrl, inspect, newState, applyClaude, say, textOf, toolLine };
+module.exports = { APPS, createStore, claudeSession, prompt, newThreadLink, openLink, openUrl, inspect, newState, applyClaude, say, textOf, toolLine };

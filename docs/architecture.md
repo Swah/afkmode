@@ -15,6 +15,7 @@ afkmode is a set of separately installable tools that let coding agents keep wor
 | `packs/godot/` | `afkmode-godot` | `afkmode_godot` | Godot checks (resource paths, parser warnings, engine version, import cache), code map and symbol index, launcher helpers. |
 | `point-and-talk/skills/` | — | — | Agent skills that review Point and Talk recordings (`point-and-talk-review`) and triage the findings into issues (`point-and-talk-triage`). |
 | `skills/backlog-discovery/` | — | — | An on-demand agent skill, with a read-only standard-library helper (`scan_backlog.py`), that suggests forgotten work in one project from its notes, TODO comments, agent sessions, issues and commits. It never files or queues anything by itself. |
+| `skills/start-issue/` | — | — | A Claude Code skill that files an issue (or takes an existing one) and works on it in the current thread. Its helper (`attach.js`) puts that thread on the issue's card through the dashboard's `attach` action. |
 | `examples/` | — | — | A sample profile, project config and plugin. |
 
 Rules:

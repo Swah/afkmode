@@ -31,6 +31,7 @@ Use any of them on their own. All are in development.
 | 🎙️ **Point and Talk** | Records your screen while you point and talk, then reviews the session as findings and turns the ones you approve into tasks. | [point-and-talk/README.md](point-and-talk/README.md) |
 | 🗂️ **Triage Desk** | An alternative to Point and Talk's default Triage Board: a local page where you decide a set of items one at a time, with their frames, related items, an agent's suggestion and the recording; your choices go to one file your project applies. | [triage-desk/README.md](triage-desk/README.md) |
 | 🧭 **Backlog discovery** | An agent skill you invoke now and then: it reads one project's notes, TODOs, agent sessions, issues and commits and suggests forgotten work, ranked, with sources. It never files or queues anything by itself. | [skills/backlog-discovery/README.md](skills/backlog-discovery/README.md) |
+| 📌 **Start issue** | A Claude Code skill: `/start-issue <what you want>` files the issue, shows that thread as working on it on the queue's board, and does the work there. | [skills/start-issue/SKILL.md](skills/start-issue/SKILL.md) |
 | 🎮 **Godot pack** | Ready-made checks for Godot projects, such as missing resources and script parse errors, and a code map that lets agents explore without grepping. | [packs/godot/README.md](packs/godot/README.md) |
 | 🧩 **Core** | The shared `afkmode` command, layered config and project registry. | [core/README.md](core/README.md) |
 
