@@ -11,8 +11,8 @@
     ['waiting', 'Waiting for you', 'Answer, test or decide.'],
     ['done', 'Done', 'Closed in the last 7 days.'],
   ];
-  const BY = { queue: 'Queue', claude: 'Claude app', codex: 'Codex app' };
-  const APP = { claude: 'Claude', codex: 'Codex' };
+  const BY = { queue: 'Queue', claude: 'Claude app', codex: 'Codex app', antigravity: 'Antigravity app' };
+  const APP = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
   const DONE_SHOWN = 15;
 
   // The key that allows actions arrives once in the link's fragment (never sent to a server) and stays in
@@ -261,7 +261,7 @@
   }
 
   const button = (text, action, extra = {}, cls = '') => el('button', { type: 'button', class: cls, text, disabled: !key || busy ? '' : null, onclick: () => act(action, typeof extra === 'function' ? extra() : extra) });
-  const starts = (primary) => ['claude', 'codex'].map((app) => button(`Start in ${APP[app]}`, 'start', { app }, primary && app === 'claude' ? 'primary' : ''));
+  const starts = (primary) => Object.keys(APP).map((app) => button(`Start in ${APP[app]}`, 'start', { app }, primary && app === 'claude' ? 'primary' : ''));
 
   let headSeen = '';
   function renderHead(card) {
@@ -278,7 +278,7 @@
       const actions = [];
       const onApp = t && card.source === t.app && ['working', 'waiting'].includes(card.lane);
       if (onApp) {
-        if (t.canOpen) actions.push(button(`Open in ${APP[t.app]}`, 'open', {}, 'primary'));
+        if (t.canOpen) actions.push(button(t.app === 'antigravity' ? 'Show Antigravity' : `Open in ${APP[t.app]}`, 'open', {}, 'primary'));   // no link leads to one conversation there
         else if (t.state === 'unsent') actions.push(button(`Open ${APP[t.app]} again`, 'start', { app: t.app }, 'primary'));
         actions.push(button('Take off the board', 'forget'));
       } else if (card.lane === 'queued') actions.push(button('Take out of the queue', 'unqueue'), ...starts(false));

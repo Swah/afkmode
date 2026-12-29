@@ -1,6 +1,6 @@
 /* The board (board.html), over app.css. */
-:root { color-scheme: light dark; --queue: #1f6feb; --claude: #b4532a; --codex: #11795a; }
-@media (prefers-color-scheme: dark) { :root { --queue: #58a6ff; --claude: #e08a5f; --codex: #45b58c; } }
+:root { color-scheme: light dark; --queue: #1f6feb; --claude: #b4532a; --codex: #11795a; --antigravity: #7a45c9; }
+@media (prefers-color-scheme: dark) { :root { --queue: #58a6ff; --claude: #e08a5f; --codex: #45b58c; --antigravity: #b48bf2; } }
 [hidden] { display: none !important; }
 .board-page { font-size: 14px; }
 .grow { flex: 1; }
@@ -45,7 +45,7 @@ button:disabled { opacity: .5; cursor: default; }
 .item.owned { border: 1px solid var(--line); border-left: 4px solid var(--by); background: var(--panel); }
 .item:hover { border-color: var(--by, var(--muted)); }
 .item.on { outline: 2px solid var(--queue); }
-.by-queue { --by: var(--queue); } .by-claude { --by: var(--claude); } .by-codex { --by: var(--codex); }
+.by-queue { --by: var(--queue); } .by-claude { --by: var(--claude); } .by-codex { --by: var(--codex); } .by-antigravity { --by: var(--antigravity); }
 .item .t { font-weight: 600; margin: 3px 0; }
 .item .who { font-size: 12px; font-weight: 500; }
 .item .n { font-size: 12px; color: var(--muted); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }

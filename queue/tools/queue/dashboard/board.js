@@ -4,7 +4,7 @@
 //
 //   backlog   open, not queued: nobody works on it
 //   queued    agent:ready: the watcher takes it when a slot and an account are free
-//   working   a queue run is alive, or an app thread is in the middle of a turn
+//   working   a queue run is alive, or an app thread is in the middle of a turn or has agents in the background
 //   waiting   the owner has to do something: a thread ended its turn, or the queue parked the issue
 //   done      closed in the last DONE_DAYS days
 
@@ -313,9 +313,10 @@ function createBoard({ sharedState }) {
           store.remove(project.id, number);
         } else if (action === 'start' || action === 'attach') {
           // attach: a thread that is already open puts itself on the card, so there is nothing to send.
-          const session = action === 'attach' ? threads.claudeSession(input) : null;
-          if (action === 'attach' && !session) throw new Refused('This Claude thread was not found on this computer.', 400);
-          if (action === 'start' && !threads.APPS[input.app]) throw new Refused('Choose Claude or Codex.', 400);
+          const own = input.app === 'antigravity' ? 'antigravity' : 'claude';
+          const session = action !== 'attach' ? null : own === 'antigravity' ? threads.antigravitySession(input) : threads.claudeSession(input);
+          if (action === 'attach' && !session) throw new Refused(`This ${threads.APPS[own]} thread was not found on this computer.`, 400);
+          if (action === 'start' && !Object.hasOwn(threads.APPS, input.app)) throw new Refused('Choose Claude, Codex or Antigravity.', 400);
           if (session && record?.session === session.session) return result;
           if (record && threads.inspect(store, record, project.projectRoot).state === 'working') throw new Refused('A thread is already working on it.');
           // Out of the queue first, so the watcher and the thread never work on the same issue.
@@ -323,7 +324,7 @@ function createBoard({ sharedState }) {
             await github.labels(s, number, { remove: ['agent:ready'] });
             if (github.names(await github.issue(s, number)).includes('agent:running')) throw new Refused('The queue has just started on it.');
           }
-          const thread = store.add(project.id, number, session ? 'claude' : input.app);
+          const thread = store.add(project.id, number, session ? own : input.app);
           if (session) store.update(thread, session);
           const parked = Object.keys(PARKED).some((l) => labels.includes(l));
           const text = threads.prompt(thread, { repository: s.repository, trusted: s.trusted, author: issue.author?.login || '',

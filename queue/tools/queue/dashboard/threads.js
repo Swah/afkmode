@@ -1,8 +1,8 @@
 'use strict';
-// Threads started from the board in the Claude and Codex desktop apps, and Claude threads that put themselves
-// on it (README.md, "Dashboard").
+// Threads started from the board in the Claude, Codex and Antigravity desktop apps, and Claude and Antigravity
+// threads that put themselves on it (README.md, "Dashboard").
 //
-// Neither app's link returns the id of the thread it opens, and neither sends the prompt by itself. So the
+// No app's link returns the id of the thread it opens, and none sends the prompt by itself. So the
 // prompt ends with a marker, and the thread is the local session whose first owner message carries it. A
 // thread that attaches itself (skills/start-issue) gives its own session id instead. Only
 // sessions a board record points at are ever read: other threads never show up. Their files are the apps'
@@ -11,7 +11,10 @@
 //   <shared>/dashboard/threads.json     { version, threads: [{ id, project, issue, app, started, ... }] }
 //   %APPDATA%\Claude\claude-code-sessions\*\*\local_*.json   desktop thread -> transcript id
 //   ~/.claude/projects/<folder>/<id>.jsonl                   Claude transcript
+//   ~/.claude/projects/<folder>/<id>/subagents/**            what its subagents and workflows write
 //   ~/.codex*/sessions/<y>/<m>/<d>/rollout-*-<id>.jsonl      Codex transcript
+//   ~/.gemini/antigravity*/brain/<id>/.system_generated/     Antigravity: logs/transcript_full.jsonl, tasks/<task>.log
+//   ~/.gemini/config/projects/<id>.json                      Antigravity's projects and their folders
 
 const fs = require('fs');
 const os = require('os');
@@ -20,8 +23,10 @@ const { randomBytes } = require('crypto');
 const { execFile } = require('child_process');
 const { readLines } = require('./model.js');
 
-const APPS = { claude: 'Claude', codex: 'Codex' };
+const APPS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const MAX_MESSAGES = 400, MAX_TEXT = 20000;
+const LOST_MS = 30 * 60000;   // background work that wrote nothing for this long is taken for dead
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const marker = (id) => `Board thread: ${id}`;
 
 function list(dir) { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return []; } }
@@ -77,17 +82,38 @@ function prompt(thread, { repository, trusted, author, state }) {
 
 function newThreadLink(thread, projectRoot, text) {
   const q = encodeURIComponent(text), dir = encodeURIComponent(projectRoot);
+  if (thread.app === 'antigravity') {
+    const id = antigravityProject(projectRoot);   // without one the owner picks the project in the app
+    return `antigravity://open?prompt=${q}${id ? `&project=${id}` : ''}`;
+  }
   return thread.app === 'claude' ? `claude://code/new?q=${q}&folder=${dir}` : `codex://threads/new?prompt=${q}&path=${dir}`;
 }
 
+const geminiHome = () => path.join(os.homedir(), '.gemini');
+
+function antigravityProject(projectRoot) {
+  const dir = path.join(geminiHome(), 'config', 'projects');
+  for (const f of list(dir)) {
+    const id = f.name.slice(0, -5);
+    if (!f.name.endsWith('.json') || !UUID.test(id)) continue;
+    try {
+      const folders = [].concat(JSON.parse(fs.readFileSync(path.join(dir, f.name), 'utf8')).projectResources?.resources || []).map((x) => Object.values(x)[0]?.folderUri).filter(Boolean);
+      if (folders.length === 1 && path.resolve(decodeURIComponent(folders[0].replace(/^file:\/\/\//, ''))).toLowerCase() === path.resolve(projectRoot).toLowerCase()) return id;
+    } catch (e) { /* not a project of this kind */ }
+  }
+  return '';
+}
+
 function openLink(thread) {
+  // Antigravity has no link to one conversation. Its app comes forward on any link and ignores this one.
+  if (thread.app === 'antigravity') return thread.session ? 'antigravity://show' : '';
   if (thread.app === 'codex') return thread.session ? `codex://threads/${thread.session}` : '';
   return thread.desktop ? `claude://code/continue?session=${thread.desktop}` : thread.session ? `claude://resume?session=${thread.session}` : '';
 }
 
 function openUrl(url) {
   // No shell: the link is one argument and percent-encoded, so nothing in it can become a command.
-  if (!/^(?:claude|codex):\/\/[\w/?=&%.~!*'()-]+$/.test(url)) return Promise.reject(new Error('unexpected link'));
+  if (!/^(?:claude|codex|antigravity):\/\/[\w/?=&%.~!*'()-]+$/.test(url)) return Promise.reject(new Error('unexpected link'));
   return new Promise((resolve, reject) => execFile('rundll32.exe', ['url.dll,FileProtocolHandler', url], { windowsHide: true, timeout: 15000 }, (e) => (e ? reject(new Error('Windows could not open the app')) : resolve())));
 }
 
@@ -111,7 +137,7 @@ function firstOwnerText(app, file) {
 
 const inside = (dir, root) => { const d = String(dir || '').toLowerCase(), r = root.toLowerCase(); return d === r || d.startsWith(r + path.sep); };
 
-function findClaude(thread, projectRoot, since) {
+function findClaude(thread, since, projectRoot) {
   const base = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Claude', 'claude-code-sessions');
   const slug = projectRoot.replace(/[^A-Za-z0-9]/g, '-').toLowerCase();
   const projects = path.join(os.homedir(), '.claude', 'projects');
@@ -134,10 +160,26 @@ function findClaude(thread, projectRoot, since) {
 
 // The session a running Claude thread names as its own, or null when it has no transcript here.
 function claudeSession({ session, desktop }) {
-  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(session || '')) return null;
+  if (!UUID.test(session || '')) return null;
   const projects = path.join(os.homedir(), '.claude', 'projects');
   const file = list(projects).filter((d) => d.isDirectory()).map((d) => path.join(projects, d.name, `${session}.jsonl`)).find((x) => stat(x));
   return file ? { session, desktop: /^local_[0-9a-f-]{36}$/.test(desktop || '') ? desktop : '', file } : null;
+}
+
+// Antigravity's app, command line and editor each keep their own conversations, in the same shape.
+function antigravityLogs(known) {
+  const out = [];
+  for (const home of list(geminiHome()).filter((d) => /^antigravity(?:-cli|-ide)?$/.test(d.name))) {
+    const brain = path.join(geminiHome(), home.name, 'brain');
+    for (const id of known ? [known] : list(brain).map((d) => d.name).filter((x) => UUID.test(x))) out.push({ session: id, file: path.join(brain, id, '.system_generated', 'logs', 'transcript_full.jsonl') });
+  }
+  return out;
+}
+
+const antigravitySession = ({ session }) => (UUID.test(session || '') && antigravityLogs(session).find((x) => stat(x.file))) || null;
+
+function findAntigravity(thread, since) {
+  return antigravityLogs().find((x) => (stat(x.file)?.mtimeMs || 0) >= since && firstOwnerText('antigravity', x.file).includes(marker(thread.id))) || null;
 }
 
 function findCodex(thread, since) {
@@ -159,7 +201,7 @@ function findCodex(thread, since) {
 
 // ---- Reading the session -----------------------------------------------------------------------
 
-function newState(app) { return { app, turn: 'idle', messages: [], pending: new Map(), model: '', effort: '' }; }
+function newState(app) { return { app, turn: 'idle', messages: [], pending: new Map(), background: new Map(), subagents: new Set(), calls: [], error: '', model: '', effort: '' }; }
 
 function say(state, who, text, at) {
   text = String(text || '').trim();
@@ -177,10 +219,28 @@ function toolLine(name, input) {
 
 function apply(state, line) {
   let j; try { j = JSON.parse(line); } catch (e) { return; }
-  if (state.app === 'claude') applyClaude(state, j); else applyCodex(state, j);
+  ({ claude: applyClaude, codex: applyCodex, antigravity: applyAntigravity })[state.app](state, j);
+}
+
+// Subagents and workflows outlive the turn that starts them, and their end starts the next one. Commands left
+// in the background do not count: many are servers that never end.
+function claudeBackground(state, j) {
+  const note = j.type === 'queue-operation' ? j.operation === 'enqueue' && j.content : j.type === 'user' && textOf(j.message?.content);
+  if (/^\s*<task-notification>/.test(note || '')) {
+    const id = (/<task-id>([^<]+)</.exec(note) || [])[1];
+    if (id && /<status>/.test(note)) state.background.delete(id);
+    return;
+  }
+  const r = j.type === 'user' && j.toolUseResult;
+  if (!r || typeof r !== 'object') return;
+  const at = Date.parse(j.timestamp) || 0;
+  if (r.status === 'async_launched' && (r.agentId || r.taskId)) state.background.set(r.agentId || r.taskId, { workflow: String(r.workflowName || ''), at });
+  else if (r.resumedAgentId) state.background.set(r.resumedAgentId, { workflow: '', at });
+  else if (r.task_id && r.task_type) state.background.delete(r.task_id);   // TaskStop
 }
 
 function applyClaude(state, j) {
+  if (!j.isSidechain) claudeBackground(state, j);
   if (j.isSidechain || j.isMeta || j.parent_tool_use_id || !j.message) return;
   const content = j.message.content;
   if (j.type === 'user') {
@@ -189,7 +249,7 @@ function applyClaude(state, j) {
     const text = textOf(content);
     if (/^\s*\[Request interrupted by user/.test(text)) { state.turn = 'idle'; state.pending.clear(); return; }
     if (!results.length && /^\s*<(?:local-command|command-name|bash-)/.test(text)) return;
-    if (!results.length) say(state, 'you', text, j.timestamp);
+    if (!results.length && !/^\s*<task-notification>/.test(text)) say(state, 'you', text, j.timestamp);
     state.turn = 'working';
   } else if (j.type === 'assistant') {
     if (/^[\w.:-]+$/.test(j.message.model || '')) { state.model = j.message.model; state.effort = String(j.effort || ''); }   // the app's own notes say <synthetic>
@@ -218,7 +278,73 @@ function applyCodex(state, j) {
   }
 }
 
-const ASKS = /^(?:AskUserQuestion|ExitPlanMode|request_user_input)$/;
+// A turn ends with a message that calls no tool. Tasks and subagents in the background report as a system message
+// whose sender is their id.
+function applyAntigravity(state, j) {
+  const text = String(j.content || ''), at = j.created_at;
+  state.pending.clear();
+  state.error = '';
+  if (j.type === 'USER_INPUT') {
+    say(state, 'you', (/<USER_REQUEST>\n?([\s\S]*?)\n?<\/USER_REQUEST>/.exec(text) || [])[1] ?? text, at);
+    state.turn = 'working';
+  } else if (j.type === 'PLANNER_RESPONSE') {
+    const m = /^([\w.-]+?)(?:-tiered)?(?:-(minimal|low|medium|high|xhigh|max))?$/.exec(j.model || '');
+    if (m) { state.model = m[1]; state.effort = m[2] || ''; }
+    say(state, 'agent', text, at);
+    for (const call of j.tool_calls || []) {
+      const a = call.args || {};
+      state.pending.set(call.name, call.name);
+      if (call.name === 'send_message' && state.subagents.has(a.Recipient)) state.background.set(a.Recipient, { at: Date.parse(at) || 0 });   // revives it
+      if (!/^update_(?:focus|steps)$/.test(call.name)) say(state, 'step', toolLine(call.name, { description: a.Description || a.CommandLine || a.Path || a.query || a.Query }), at);
+    }
+    state.calls = [...j.tool_calls || []];
+    state.turn = state.calls.length ? 'working' : 'idle';
+  } else if (j.type === 'GENERIC') {
+    const task = j.status === 'RUNNING' && (/task id: ([\w-]+\/task-\d+)/.exec(text) || [])[1];
+    const call = state.calls.shift();
+    const daemon = call?.args?.IsDaemon;   // a server: nobody waits for its end
+    if (task && String(daemon) !== 'true') state.background.set(task, { task: true, at: Date.parse(at) || 0 });
+    if (/^Created the following subagent/m.test(text)) for (const [, id] of text.matchAll(/"conversationId": "([0-9a-f-]{36})"/g)) { state.subagents.add(id); state.background.set(id, { at: Date.parse(at) || 0 }); }
+    state.turn = j.status === 'CANCELED' || call?.name === 'finish' ? 'idle' : 'working';
+  } else if (j.type === 'ERROR_MESSAGE') state.error = String(j.error || text).split('\n')[0].slice(0, 200);
+  else if (j.type === 'SYSTEM_MESSAGE') {
+    const head = /\[Message\] timestamp=\S+ sender=(\S+) priority=(\S+) content=([\s\S]*)/.exec(text);
+    if (!head) return;
+    const [, sender, priority, content] = head;
+    if (sender === 'system') {
+      if (/^\[Notice\] All your subagents and background tasks have been stopped/.test(content)) state.background.clear();
+      const failed = (/^The subagent [\s\S]*? with id "([0-9a-f-]{36})" encountered an error/.exec(content) || [])[1];
+      if (failed) state.background.delete(failed);
+    } else if (!/^Background command is still running/.test(content)) state.background.delete(sender);
+    if (priority === 'MESSAGE_PRIORITY_HIGH') state.turn = 'working';
+  }
+}
+
+// The newest write in a file or folder, 0 when there is none.
+function lastWrite(file) {
+  const st = stat(file);
+  if (!st) return 0;
+  return st.isDirectory() ? Math.max(0, ...list(file).map((f) => lastWrite(path.join(file, f.name)))) : st.mtimeMs;
+}
+
+// What a thread whose turn has ended still has running: { note, last }, or null.
+function stillRunning(thread, state) {
+  if (!state.background.size) return null;
+  const running = [], logs = thread.app === 'claude' ? lastWrite(path.join(thread.file.replace(/\.jsonl$/, ''), 'subagents')) : 0;
+  let last = 0;
+  for (const [id, b] of state.background) {
+    // <brain>/<id>/.system_generated/logs/transcript_full.jsonl
+    const own = b.task ? path.join(path.dirname(thread.file), '..', 'tasks', `${id.split('/')[1]}.log`) : path.join(path.dirname(thread.file), '..', '..', '..', id, '.system_generated', 'logs', 'transcript_full.jsonl');
+    const wrote = Math.max(b.at, thread.app === 'claude' ? logs : lastWrite(own));
+    if (Date.now() - wrote < LOST_MS) { running.push(b); last = Math.max(last, wrote); }
+  }
+  if (!running.length) return null;
+  const count = (n, word) => (n ? `${n} ${word}${n > 1 ? 's' : ''}` : '');
+  const flows = running.filter((b) => b.workflow).map((b) => `workflow ${b.workflow}`), tasks = running.filter((b) => b.task).length;
+  return { last, note: `In the background: ${[...flows, count(running.length - flows.length - tasks, 'subagent'), count(tasks, 'task')].filter(Boolean).join(', ')}.` };
+}
+
+const ASKS = /^(?:AskUserQuestion|ExitPlanMode|request_user_input|ask_question)$/;
 const reads = new Map();   // thread id -> { file, pos, state }
 const finds = new Map();   // thread id -> when its session was last looked for
 
@@ -230,7 +356,7 @@ function inspect(store, thread, projectRoot) {
       finds.set(thread.id, Date.now());
       const since = Date.parse(thread.started) - 5000;
       // An unsent draft is looked for during a week.
-      const found = Date.now() - since < 7 * 86400000 && (thread.app === 'claude' ? findClaude(thread, projectRoot, since) : findCodex(thread, since));
+      const found = Date.now() - since < 7 * 86400000 && ({ claude: findClaude, codex: findCodex, antigravity: findAntigravity })[thread.app](thread, since, projectRoot);
       if (found) store.update(thread, found);
     }
   }
@@ -246,12 +372,14 @@ function inspect(store, thread, projectRoot) {
   const asks = [...r.state.pending.values()].some((name) => ASKS.test(name));
   const quiet = Date.now() - st.mtimeMs;
   const app = APPS[thread.app];
-  const state = asks || r.state.turn === 'idle' ? 'waiting' : 'working';
+  const behind = !asks && r.state.turn === 'idle' ? stillRunning(thread, r.state) : null;
+  const failed = r.state.error && quiet > 2 * 60000;   // Antigravity tries again by itself at first
+  const state = asks || failed || (r.state.turn === 'idle' && !behind) ? 'waiting' : 'working';
   return {
-    state, model: r.state.model, effort: r.state.effort, lastActivity: st.mtime.toISOString(), messages: r.state.messages,
-    note: asks ? `Asked you a question in ${app}.` : state === 'waiting' ? 'Finished its turn.'
+    state, model: r.state.model, effort: r.state.effort, lastActivity: new Date(Math.max(st.mtimeMs, behind?.last || 0)).toISOString(), messages: r.state.messages,
+    note: failed ? `Stopped on an error: ${r.state.error}` : behind ? behind.note : asks ? `Asked you a question in ${app}.` : state === 'waiting' ? 'Finished its turn.'
       : quiet > 10 * 60000 ? `Quiet for ${Math.round(quiet / 60000)} min: it may need a permission in ${app}.` : '',
   };
 }
 
-module.exports = { APPS, createStore, claudeSession, prompt, newThreadLink, openLink, openUrl, inspect, newState, applyClaude, say, textOf, toolLine };
+module.exports = { APPS, createStore, claudeSession, antigravitySession, prompt, newThreadLink, openLink, openUrl, inspect, newState, applyClaude, say, textOf, toolLine };

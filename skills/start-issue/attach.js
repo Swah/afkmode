@@ -1,8 +1,8 @@
 'use strict';
-// Puts the Claude thread that runs this on an issue's card, on the queue dashboard's board:
+// Puts the Claude or Antigravity thread that runs this on an issue's card, on the queue dashboard's board:
 //   node attach.js <issue> [--port <n>]
 // Run it inside the project's checkout. Starts the dashboard when it is not running. The board then follows
-// the thread by itself: Working during a turn, Waiting for you after it (queue/README.md, "The board").
+// the thread by itself: Working during a turn or while its subagents run, Waiting for you after it (queue/README.md, "The board").
 
 const fs = require('fs');
 const path = require('path');
@@ -15,8 +15,10 @@ async function main() {
   const args = process.argv.slice(2);
   const issue = Number(args[0]);
   if (!Number.isSafeInteger(issue) || issue <= 0) stop('Usage: node attach.js <issue> [--port <n>]');
-  const session = process.env.CLAUDE_CODE_SESSION_ID;
-  if (!session) stop('Only a Claude Code thread can attach itself: CLAUDE_CODE_SESSION_ID is not set.');
+  // Antigravity first: started from a Claude thread, its commands carry both ids.
+  const antigravity = process.env.ANTIGRAVITY_CONVERSATION_ID;
+  const session = antigravity || process.env.CLAUDE_CODE_SESSION_ID;
+  if (!session) stop('Only a Claude Code or Antigravity thread can attach itself: neither CLAUDE_CODE_SESSION_ID nor ANTIGRAVITY_CONVERSATION_ID is set.');
 
   const root = read('git', ['rev-parse', '--show-toplevel']);
   const repository = (/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(read('git', ['remote', 'get-url', 'origin'])) || [])[1];
@@ -42,7 +44,7 @@ async function main() {
   const key = fs.readFileSync(path.join(sharedState, 'dashboard', 'action-key'), 'utf8').trim();
   const answer = await fetch(`${base}/api/act/attach?p=${project.id}`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-board-key': key },
-    body: JSON.stringify({ issue, session, desktop: process.env.CLAUDE_CODE_HOST_SESSION_ID || '' }),
+    body: JSON.stringify(antigravity ? { issue, app: 'antigravity', session } : { issue, session, desktop: process.env.CLAUDE_CODE_HOST_SESSION_ID || '' }),
   });
   if (!answer.ok) stop(`The board refused: ${(await answer.json()).error}`);
   process.stdout.write(`#${issue} is on the board as this thread's work: ${base}/?repo=${encodeURIComponent(project.label)}\n`);

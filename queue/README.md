@@ -65,7 +65,7 @@ Each repository has its own board; the tabs at the top switch between them. Acti
 |---|---|
 | **Backlog** | Open issues that are not queued: a dashed outline and *Not queued* |
 | **Queued** | Tasks the queue takes by itself, in priority order |
-| **Working** | An agent is on it, tagged *Queue*, *Claude app* or *Codex app* |
+| **Working** | An agent is on it, tagged *Queue*, *Claude app*, *Codex app* or *Antigravity app*. A Claude or Antigravity thread stays here after its turn while its subagents or workflows still run |
 | **Waiting for you** | An app thread finished its turn, asked something or was never sent, or the queue needs a decision or a test |
 | **Done** | Issues closed in the last seven days |
 
@@ -75,13 +75,15 @@ Images show when they are uploaded to GitHub or stored in the same repository. O
 Click a card for its chat, details and logs. From there you can:
 
 - **Send a message.** It is posted as a comment on the issue, from your account. A running queue agent gets it at its next step, in about 20 seconds. An app thread is told to read new comments between steps; one that has stopped does not see them, so reply in the app.
-- **Start in Claude** or **Start in Codex.** The app opens with the task filled in, and you press Send there. A queued task leaves the queue first. The app uses whichever account it is signed in to.
+- **Start in Claude**, **Codex** or **Antigravity.** The app opens with the task filled in, and you press Send there. A queued task leaves the queue first. The app uses whichever account it is signed in to. Antigravity is where Gemini models run: pick the model there. It has no link to one conversation, so **Show Antigravity** only brings its app forward.
 - **Add to the queue**, **Return to the queue** or **Take out of the queue.** Adding completes the title and metadata when they are missing. Only issues written by a trusted author can be queued.
 - **Close issue**, or drag its card to Done. This closes it on GitHub as completed, and **Undo** puts a queued task back in the queue. The board refuses while an agent is working on it. Done cards have **Reopen issue**.
 
-**From a Claude thread that is already open**, the [`start-issue`](../skills/start-issue/SKILL.md) skill goes the other way: `/start-issue <what you want>` files the issue, puts that thread on its card and starts the work. `/start-issue 123` does the same for an existing issue.
+**From a Claude or Antigravity thread that is already open**, the [`start-issue`](../skills/start-issue/SKILL.md) skill goes the other way: `/start-issue <what you want>` files the issue, puts that thread on its card and starts the work. `/start-issue 123` does the same for an existing issue.
 
-The board follows only the app threads it started or that attached themselves this way, by reading the apps' own session files on this computer. Those formats are not documented, so an app update can break this. A thread that waits for a permission stays in Working, with a note after 10 quiet minutes.
+The board follows only the app threads it started or that attached themselves this way, by reading the apps' own session files on this computer. Those formats are not documented, so an app update can break this. A thread that waits for a permission stays in Working, with a note after 10 quiet minutes. Subagents that write nothing for 30 minutes no longer count as running. A command a Claude thread leaves in the background does not count either, because many are servers that never end.
+
+The Gemini desktop app keeps its chats online, so the board cannot follow them.
 
 GitHub is read with the GitHub CLI login of the project's queue account, about every 20 seconds while a board is open. When it cannot be read, the board says so and shows what it knows.
 
