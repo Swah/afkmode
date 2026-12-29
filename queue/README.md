@@ -39,7 +39,7 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 | `START_AGENT_QUEUE.cmd /dry-run /once` | Previews what each slot would claim right now (claims nothing) |
 | `START_AGENT_QUEUE.cmd` | ▶️ **Starts the watcher.** Add `/parallel:2` to run 2 slots (the default is 5) |
 | `START_AGENT_QUEUE.cmd /status` | Shows what every slot is doing |
-| `START_AGENT_QUEUE.cmd /dashboard` | Opens the [dashboard](#dashboard): every project's runs and their complete logs in your browser |
+| `START_AGENT_QUEUE.cmd /dashboard` | Opens the [dashboard](#dashboard) in your browser: a board per project, with chat, start buttons and complete logs |
 | `START_AGENT_QUEUE.cmd /stats` | [Local cost history](#local-cost-history) by model, effort and difficulty |
 | `START_AGENT_QUEUE.cmd /usage` | Shows each account's 5-hour and weekly usage |
 | `START_AGENT_QUEUE.cmd /pause` and `/resume` | Keeps polling but claims nothing, and undoes that |
@@ -55,16 +55,48 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 Starting a parallel watcher starts the server if needed and opens **http://127.0.0.1:8765/** in your default browser, once.
 `START_AGENT_QUEUE.cmd /dashboard` does the same at any time. Starting or finishing a task never opens a tab or window.
 Use `/dashboard:status` to check the server and `/dashboard:stop` to stop it, including before switching engine versions.
-Closing the page, stopping the server or a dashboard failure leaves workers alone.
+Closing the page, stopping the server or a dashboard failure leaves workers alone. `/dashboard` also replaces a server left running by an older version.
 
-The page refreshes from local files every two seconds. Filter by repository, status, time period or text.
+### The board
+
+Each repository has its own board; the tabs at the top switch between them. Active repositories, where the queue is on or a thread started from the board is working, are green and come first.
+
+| Lane | What is in it |
+|---|---|
+| **Backlog** | Open issues that are not queued: a dashed outline and *Not queued* |
+| **Queued** | Tasks the queue takes by itself, in priority order |
+| **Working** | An agent is on it, tagged *Queue*, *Claude app* or *Codex app* |
+| **Waiting for you** | An app thread finished its turn, asked something or was never sent, or the queue needs a decision or a test |
+| **Done** | Issues closed in the last seven days |
+
+A card shows the agent and model, the issue's labels in their GitHub colors and its first image. During a review it names only the reviewer's agent, because a run does not record the reviewer's model.
+Images show when they are uploaded to GitHub or stored in the same repository. Others stay links.
+
+Click a card for its chat, details and logs. From there you can:
+
+- **Send a message.** It is posted as a comment on the issue, from your account. A running queue agent gets it at its next step, in about 20 seconds. An app thread is told to read new comments between steps; one that has stopped does not see them, so reply in the app.
+- **Start in Claude** or **Start in Codex.** The app opens with the task filled in, and you press Send there. A queued task leaves the queue first. The app uses whichever account it is signed in to.
+- **Add to the queue**, **Return to the queue** or **Take out of the queue.** Adding completes the title and metadata when they are missing. Only issues written by a trusted author can be queued.
+- **Close issue**, or drag its card to Done. This closes it on GitHub as completed, and **Undo** puts a queued task back in the queue. The board refuses while an agent is working on it. Done cards have **Reopen issue**.
+
+The board follows only the app threads it started, by reading the apps' own session files on this computer. Those formats are not documented, so an app update can break this. A thread that waits for a permission stays in Working, with a note after 10 quiet minutes.
+
+GitHub is read with the GitHub CLI login of the project's queue account, about every 20 seconds while a board is open. When it cannot be read, the board says so and shows what it knows.
+
+### All runs and logs
+
+**All runs** (`/runs`) lists every attempt in every project, with accounts and costs.
+
+It refreshes from local files every two seconds. Filter by repository, status, time period or text.
 Each project, issue and run ID identifies a separate attempt. Select **all time** and enable **waits** to include older runs and deferred starts.
 The watcher reports ready issues only while idle. Account readings and cooldowns are snapshots.
 Costs show recorded tokens and available quota changes, which can include other account activity. A dash indicates unavailable data.
 
-Click a run to read its slot trace from line one. Use the file selector for provider events, agent errors, checks, reviews and publication output.
-The viewer loads chunks, renders visible lines and searches loaded text. **Follow** tracks new output until you scroll back.
-**Raw** and **Download** serve the original bytes. Bookmark the page to reopen the same run and file.
+Click a run, or open a card's Logs, to read its slot trace. Use the file selector for provider events, agent errors, checks, reviews and publication output.
+The viewer loads chunks, renders visible lines and searches loaded text. **Follow** is on by default: a log opens at its newest line and tracks new output until you scroll back.
+**Raw** and **Download** serve the original bytes. Bookmark a run in All runs to reopen the same run and file.
+
+### Checkouts and kept files
 
 Watchers on the same PC create worktrees one at a time, including any Git LFS fetch. A slot shows `waiting for another checkout`, then `syncing` when its turn starts. If no checkout finishes for 30 minutes, waiting slots proceed anyway. Agents still run in parallel.
 
@@ -72,10 +104,16 @@ Retries and normal worktree cleanup keep `.agent-run/slots/<issue>-<run>.log`, `
 Only `slots/<issue>.json` describes the current slot. Missing or never-recorded logs cannot be recovered.
 Legacy serial runs may have only provider output. A missing process marks a stale slot interrupted. Missing outcomes are shown as unknown.
 
+### Server and access
+
 Watchers register their state directories in `<SharedState>\projects.json`. Use the same shared state and port across projects.
 For explicit roots, stop the server first and run `node queue/tools/queue/dashboard/server.js --root <project>` from the engine checkout. Repeat `--root` for more projects.
-The server needs only Node.js. It binds to IPv4 loopback, rejects foreign hosts and cross-origin data requests, and offers read-only access to known run logs.
-Local programs can read those logs, which may contain sensitive output. Do not forward the port. Server diagnostics go to `<SharedState>\dashboard\server.log` when launched by the queue.
+The server needs Node.js, and the GitHub CLI for the board. It binds to IPv4 loopback and rejects foreign hosts and cross-origin data requests.
+Local programs can read what the pages show, issues of private repositories and logs included, which may contain sensitive output. Do not forward the port.
+
+Actions need a key, because a comment from your account steers a running agent. The key is `<SharedState>\dashboard\action-key`. `/dashboard` and a watcher's start hand it to the page, which keeps it in that browser; a page opened any other way for the first time is read-only.
+Queue workers are refused that file. Other programs running as you can read it, so do not share it.
+Server diagnostics go to `<SharedState>\dashboard\server.log` when launched by the queue.
 
 | `Dashboard.` key | Default | Meaning |
 |---|---|---|
