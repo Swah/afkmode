@@ -34,7 +34,7 @@ if ($QueueArguments.Count -and $QueueArguments[0] -ieq '/stats') {
     & (Join-Path $PSScriptRoot 'tools\queue\Show-QueueStats.ps1') -ProjectRoot $projectRoot -Options $QueueArguments
     exit $LASTEXITCODE
 }
-# The dashboard is local and read-only too: /dashboard starts it if needed and opens it, /dashboard:stop and
+# The dashboard is local too: /dashboard starts it if needed and opens it, /dashboard:stop and
 # /dashboard:status manage the server. Like /stats it fetches no engine and starts no watcher.
 if ($QueueArguments.Count -and $QueueArguments[0] -imatch '^/dashboard(:stop|:status)?$') {
     $dashboardCommand = $Matches[1]

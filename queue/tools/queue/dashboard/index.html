@@ -3,12 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Queue dashboard</title>
+<title>Queue runs</title>
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <header id="top">
-  <h1>Queue dashboard</h1>
+  <h1>All runs</h1>
+  <a href="/">Boards</a>
   <span id="conn" class="conn">connecting…</span>
   <div class="filters">
     <label>Repository <select id="f-repo"><option value="">All</option></select></label>
@@ -63,6 +64,7 @@
     <button id="v-new" class="v-new" type="button" hidden></button>
   </section>
 </main>
+<script src="/viewer.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

@@ -12,7 +12,7 @@ if /i "%~1"=="/stats" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Show-QueueStats.ps1" %*
     exit /b
 )
-rem /dashboard opens the read-only local dashboard (started hidden if needed); /dashboard:stop, /dashboard:status.
+rem /dashboard opens the local dashboard (started hidden if needed); /dashboard:stop, /dashboard:status.
 if /i "%~1"=="/dashboard" (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0Start-QueueDashboard.ps1" -Open
     exit /b
@@ -72,8 +72,8 @@ rem Helper actions (run instead of the watcher):
 rem   /test, test         the queue checks (seconds; offline): a stranger cannot give the agent
 rem                       orders, and the queue's GitHub token never reaches an agent
 rem   /status             every slot of the running watcher (Supervise-AgentQueue.ps1 status)
-rem   /dashboard          open the read-only local dashboard (http://127.0.0.1:8765/): every project's
-rem                       runs and their complete logs; /dashboard:stop ends the server, never a task
+rem   /dashboard          open the local dashboard (http://127.0.0.1:8765/): a board per project with
+rem                       chat, start buttons and complete logs; /dashboard:stop ends the server, never a task
 rem   /ready              admissible issues, pick order and dependency waits (reads GitHub)
 rem   /usage              print every account's real 5-hour and weekly usage; add /raw
 rem                       to include the provider's raw reply

@@ -566,4 +566,36 @@ function readChunk(file, from, max, previousVersion) {
   } finally { if (fd !== null) try { fs.closeSync(fd); } catch (e) { } }
 }
 
-module.exports = { discoverProjects, scanProject, readCosts, readAccounts, listRunFiles, resolveRunFile, readChunk, RUN_ID };
+function watcherAlive(project) {
+  const watcher = readJson(path.join(project.root, 'watcher.json'));
+  return !!(watcher && pidAlive(watcher.pid));
+}
+
+function lastQueueActivity(project) {
+  // The ledger grows when a run starts or ends.
+  return statOrNull(path.join(project.root, 'queue-ledger.jsonl'))?.mtimeMs || 0;
+}
+
+function readLines(file, from, each, max = 16 * 1024 * 1024) {
+  // Whole lines from byte `from`; returns where the next read starts (an unfinished last line stays).
+  let fd = null;
+  try {
+    fd = fs.openSync(file, 'r');
+    const buf = Buffer.alloc(Math.max(0, Math.min(max, fs.fstatSync(fd).size - from)));
+    const n = buf.length ? fs.readSync(fd, buf, 0, buf.length, from) : 0;
+    const end = buf.subarray(0, n).lastIndexOf(10);
+    if (end < 0) return n === max ? from + n : from;   // one line longer than max: skipped
+    for (const line of buf.subarray(0, end).toString('utf8').split('\n')) if (line) each(line);
+    return from + end + 1;
+  } catch (e) { return from; } finally { if (fd !== null) try { fs.closeSync(fd); } catch (e) { } }
+}
+
+function eventFiles(project, issue, run) {
+  // The implementer's provider events, first round first.
+  const listing = listRunFiles(project, issue, run);
+  const round = (id) => Number((/^task\/round-(\d+)\//.exec(id) || [])[1] || 1);
+  return (listing ? listing.files : []).filter((f) => /^task\/(?:round-\d+\/)?events\.jsonl$/.test(f.id))
+    .sort((a, b) => round(a.id) - round(b.id)).map((f) => ({ path: f.path, size: f.size, mtime: Date.parse(f.mtime) }));
+}
+
+module.exports = { watcherAlive, lastQueueActivity, readLines, eventFiles, discoverProjects, scanProject, readCosts, readAccounts, listRunFiles, resolveRunFile, readChunk, RUN_ID };

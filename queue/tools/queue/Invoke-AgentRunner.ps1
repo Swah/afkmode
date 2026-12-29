@@ -62,7 +62,9 @@ $ErrorActionPreference = 'Stop'
 if ($null -eq (Get-Command node -ErrorAction SilentlyContinue)) { throw 'The queue worker guard requires node; refusing an unguarded run.' }
 # The guard's denied paths come from the host checkout's configuration (Get-QueueRepoRoot), never from
 # the worktree the agent edits. Inherited by the CLI and therefore by its hooks.
-$env:AGENT_QUEUE_DENIED_PATHS = ConvertTo-Json -Compress -InputObject @(Get-QueueWorkerDeniedPaths -Config (Get-QueueConfig) -Checkout (Get-QueueRepoRoot))
+# The dashboard's action key is always among them: with it a worker could write comments as the owner. A
+# relative name, so a path spelled through an environment variable matches too.
+$env:AGENT_QUEUE_DENIED_PATHS = ConvertTo-Json -Compress -InputObject (@(Get-QueueWorkerDeniedPaths -Config (Get-QueueConfig) -Checkout (Get-QueueRepoRoot)) + 'dashboard/action-key')
 
 $RepoRoot = [IO.Path]::GetFullPath($RepoRoot)
 $PromptPath = [IO.Path]::GetFullPath($PromptPath)

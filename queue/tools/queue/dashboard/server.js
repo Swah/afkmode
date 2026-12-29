@@ -1,17 +1,22 @@
 'use strict';
-// The queue dashboard: one read-only local web page for every project's queue on this machine.
+// The queue dashboard: a local web page with one board per project, and every project's runs at /runs.
 //   node server.js [--port 8765] [--shared-state <dir>] [--root <project or .agent-run>]... [--log <file>]
-// Binds 127.0.0.1 only and serves its three page files and a read-only JSON API over the queue's
-// local state (model.js). It never starts, stops or changes a run, and never contacts GitHub or a
-// provider. A second copy exits at once when this one already holds the port. README.md, "Dashboard".
+// Binds 127.0.0.1 only. Reading is open to any local program, as the files it reads are. An action (POST
+// /api/act/...: comment as the owner, label or close an issue, open an app thread) needs the board's key, because
+// an owner comment steers a running agent and a worker on this machine must not be able to write one.
+// The key is the action-key file in the shared state's dashboard folder: Start-QueueDashboard.ps1 -Open hands it to the page in the
+// link's fragment, and workers are refused that path (Invoke-AgentRunner.ps1). The server never contacts
+// a provider. A second copy exits at once when this one already holds the port. README.md, "Dashboard".
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { randomUUID } = require('crypto');
+const { randomUUID, randomBytes, timingSafeEqual } = require('crypto');
 const model = require('./model.js');
+const { createBoard, Refused, ACTIONS } = require('./board.js');
 
 const APP = 'afkmode-queue-dashboard';
+const VERSION = 4;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
 const DEFAULT_PORT = 8765;
 
 function parseArgs(argv) {
@@ -31,7 +36,11 @@ function parseArgs(argv) {
 }
 
 const PAGE_FILES = {
-  '/': ['index.html', 'text/html; charset=utf-8'],
+  '/': ['board.html', 'text/html; charset=utf-8'],
+  '/runs': ['index.html', 'text/html; charset=utf-8'],
+  '/page.js': ['page.js', 'text/javascript; charset=utf-8'],
+  '/board.css': ['board.css', 'text/css; charset=utf-8'],
+  '/viewer.js': ['viewer.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/app.css': ['app.css', 'text/css; charset=utf-8'],
 };
@@ -46,7 +55,22 @@ const SECURITY_HEADERS = {
   'Cache-Control': 'no-store',
 };
 
+// Kept across restarts, so an open or bookmarked board keeps working.
+function actionKey(sharedState) {
+  if (!sharedState) return '';
+  const file = path.join(sharedState, 'dashboard', 'action-key');
+  const read = () => { try { return (/^[0-9a-f]{64}$/.exec(fs.readFileSync(file, 'utf8').trim()) || [''])[0]; } catch (e) { return ''; } };
+  if (read()) return read();
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o600 });
+  } catch (e) { /* no key: the board stays read-only */ }
+  return read();
+}
+
 function createServer(opts) {
+  const key = actionKey(opts.sharedState);
+  const board = opts.sharedState ? createBoard({ sharedState: opts.sharedState }) : null;
   const started = new Date().toISOString();
   const instance = randomUUID();
   // Read once: an engine update or cleanup of the folder this runs from never mixes page versions.
@@ -79,9 +103,54 @@ function createServer(opts) {
     const origin = req.headers.origin;
     if (origin !== undefined && origin !== `http://${req.headers.host}`) return [403, 'cross-origin request refused'];
     const site = req.headers['sec-fetch-site'];
-    if (url.pathname !== '/' && site !== undefined && !['same-origin', 'none'].includes(String(site))) return [403, 'cross-site request refused'];
-    if (req.method !== 'GET' && req.method !== 'HEAD') return [405, 'read-only: GET only'];
+    if (!['/', '/runs'].includes(url.pathname) && site !== undefined && !['same-origin', 'none'].includes(String(site))) return [403, 'cross-site request refused'];
+    if (url.pathname.startsWith('/api/act/')) {
+      if (req.method !== 'POST') return [405, 'POST only'];
+      const given = Buffer.from(String(req.headers['x-board-key'] || '')), want = Buffer.from(key);
+      if (!key || given.length !== want.length || !timingSafeEqual(given, want)) return [403, 'Open the board with START_AGENT_QUEUE.cmd /dashboard to use its actions.'];
+      return null;
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') return [405, 'GET only'];
     return null;
+  }
+
+  function readBody(req) {
+    return new Promise((resolve, reject) => {
+      const parts = []; let size = 0;
+      req.on('data', (c) => { size += c.length; if (size > 256 * 1024) { reject(new Refused('message too long', 413)); req.destroy(); } else parts.push(c); });
+      req.on('end', () => { try { resolve(JSON.parse(Buffer.concat(parts).toString('utf8'))); } catch (e) { reject(new Refused('bad request', 400)); } });
+      req.on('error', reject);
+    });
+  }
+
+  const boardScans = new Map();
+  function boardScan(project) {
+    const cached = boardScans.get(project.id);
+    if (cached && Date.now() - cached.at < 1000) return cached.value;
+    const costs = model.readCosts([opts.sharedState, ...projects().filter((p) => p.available).map((p) => p.root)].filter(Boolean));
+    const value = model.scanProject(project, { days: 30, costs });
+    boardScans.set(project.id, { at: Date.now(), value });
+    return value;
+  }
+
+  async function handleBoard(req, res, url) {
+    const project = projects().find((p) => p.id === url.searchParams.get('p'));
+    if (!board || !project) return fail(res, 400, 'unknown project');
+    if (!project.available) return fail(res, 404, 'This project\'s folder is missing.');
+    if (url.pathname === '/api/board') return send(res, 200, await board.state(project, boardScan(project)));
+    if (url.pathname === '/api/image') {
+      const { data, type } = await board.image(project, String(url.searchParams.get('id')));
+      return send(res, 200, data, type, { 'Cache-Control': 'private, max-age=604800, immutable' });
+    }
+    const input = req.method === 'POST' ? await readBody(req) : null;
+    const issue = Number(input ? input && input.issue : url.searchParams.get('i'));
+    if (!Number.isSafeInteger(issue) || issue <= 0) return fail(res, 400, 'bad issue');
+    if (url.pathname === '/api/issue') return send(res, 200, await board.detail(project, boardScan(project), issue));
+    const action = url.pathname.slice('/api/act/'.length);
+    if (!ACTIONS.includes(action)) return fail(res, 404, 'unknown action');
+    const result = await board.act(project, boardScan(project), action, { ...input, issue });
+    log(`${action} ${project.label}#${issue}`);
+    return send(res, 200, result);
   }
 
   function runParams(url) {
@@ -119,9 +188,17 @@ function createServer(opts) {
     if (refusal) return fail(res, refusal[0], refusal[1]);
     const page = Object.prototype.hasOwnProperty.call(pages, url.pathname) ? pages[url.pathname] : null;
     if (page) return send(res, 200, page[0], page[1]);
+    if (['/api/board', '/api/issue', '/api/image'].includes(url.pathname) || url.pathname.startsWith('/api/act/')) {
+      return handleBoard(req, res, url).catch((e) => {
+        if (!(e instanceof Refused)) log(`${url.pathname} failed: ${e.message}`);
+        if (!res.headersSent) fail(res, e instanceof Refused ? e.status : 502, e.message); else res.destroy();
+      });
+    }
     switch (url.pathname) {
+      case '/api/projects':
+        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}) })) });
       case '/api/health':
-        return send(res, 200, { app: APP, version: 1, pid: process.pid, port, started, instance });
+        return send(res, 200, { app: APP, version: VERSION, pid: process.pid, port, started, instance });
       case '/api/state': {
         const days = Number(url.searchParams.get('days') ?? 3);
         if (![0, 1, 3, 7, 30].includes(days)) return fail(res, 400, 'invalid history period');
@@ -194,7 +271,7 @@ function main() {
   try { opts = parseArgs(process.argv.slice(2)); } catch (e) { process.stderr.write(`${e.message}\n`); process.exit(2); }
   if (opts.log) try { fs.mkdirSync(path.dirname(opts.log), { recursive: true }); } catch (e) { /* no log then */ }
   const { server, log, instance } = createServer(opts);
-  // The helper can request shutdown only through local filesystem access. No HTTP control
+  // The helper can request shutdown only through local filesystem access. No HTTP shutdown
   // endpoint, PID lookup or process termination. A stale request never affects a later server.
   if (opts.sharedState) {
     const stop = path.join(opts.sharedState, 'dashboard', `stop-${instance}`);

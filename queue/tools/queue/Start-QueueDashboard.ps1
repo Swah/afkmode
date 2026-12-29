@@ -1,12 +1,13 @@
 <#
 .SYNOPSIS
-  Starts the read-only queue dashboard once per machine, silently, and opens it when asked (-Open).
+  Starts the queue dashboard once per machine, silently, and opens it when asked (-Open).
 
 .DESCRIPTION
-  The dashboard (dashboard\server.js, Node.js) shows every registered project's runs and their
-  complete logs at http://127.0.0.1:<Port>/ (default 8765). README.md, "Dashboard".
+  The dashboard (dashboard\server.js, Node.js) shows a board per registered project, with every
+  run's complete logs, at http://127.0.0.1:<Port>/ (default 8765). README.md, "Dashboard".
 
-  Starting is idempotent: when the dashboard already answers on the port nothing new is started, and
+  Starting is idempotent: when the dashboard already answers on the port nothing new is started (only an
+  older version is replaced), and
   two starts racing for the port leave one server (the other exits). The server runs hidden, with no
   console window, and is not tied to the caller: closing the watcher's window, the page or the server
   never touches a run, and a dashboard failure is only a warning. Nothing opens a browser unless -Open:
@@ -36,6 +37,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $app = 'afkmode-queue-dashboard'
+# VERSION in dashboard\server.js: a running server with a lower one is replaced. Raise both together.
+$serverVersion = 4
 if ($Port -le 0) { $Port = 8765 }
 if (-not $SharedState) { $SharedState = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_SHARED_STATE') }
 if (-not $SharedState) {
@@ -106,6 +109,10 @@ if ($health -is [string]) {
     Write-Warning "The queue dashboard cannot start: port $Port on 127.0.0.1 is used by another program. Set queue.Dashboard.Port to a free port."
     exit 1
 }
+if ($null -ne $health -and [int]$health.version -lt $serverVersion) {
+    & $PSCommandPath -Stop -Port $Port -SharedState $SharedState -Quiet
+    $health = Get-DashboardHealth
+}
 if ($null -eq $health) {
     $node = Get-Command node -ErrorAction SilentlyContinue
     if ($null -eq $node) { Write-Warning 'The queue dashboard needs Node.js on PATH; it was not started.'; exit 1 }
@@ -136,13 +143,17 @@ if ($null -eq $health) {
         Write-Warning "The queue dashboard did not start ($why). See $(Join-Path $logDir 'server.log')."
         exit 1
     }
-    Say "Queue dashboard started at $url (read-only; it runs in the background, no window)."
+    Say "Queue dashboard started at $url (it runs in the background, no window)."
 }
 else { Say "Queue dashboard already running at $url." }
 
 if ($Open) {
     # The only place the dashboard ever opens a browser: /dashboard, or a watcher's start (Dashboard.OpenOnStart).
     # The server runs either way, so a missing default browser is only a warning.
-    try { Start-Process $url }
+    # The key in the fragment lets the page act (comment, label, start a thread). A browser never sends a
+    # fragment to a server, and the page moves it to its own storage at once. Never print this address.
+    $key = ''
+    try { $key = ([IO.File]::ReadAllText((Join-Path $SharedState 'dashboard\action-key'))).Trim() } catch { }
+    try { Start-Process $(if ($key -match '\A[0-9a-f]{64}\z') { "$url#key=$key" } else { $url }) }
     catch { Write-Warning "Could not open the browser ($($_.Exception.Message)). The dashboard is at $url." }
 }
