@@ -6,6 +6,11 @@ the owner sets Queue / Discuss / Drop per finding, picks options, changes the qu
 compact JSON handoff back into the agent's chat. Every finding they can queue shows its fix as a picture or an animation
 (``mockup`` makes them quickly), and one about the interface shows at least two proposals. Images are paths inside the session folder only, so the page never loads anything remote.
 
+A finding whose fix depends on timing, an amount or a gesture can also have a ``preview``: a small HTML page the owner
+plays with in the board, and the amounts they can adjust in it. The board draws the sliders and hands their values to
+the page, and the chosen values are part of the decisions. The page runs in a sandboxed frame and the board never
+listens to it, so it cannot change a decision.
+
 ``build_page`` writes the same board as one file an agent can publish to a private page (a claude.ai artifact), for an
 owner in the Claude desktop app or away from this machine. That page saves the choices with itself, and its Send button
 tells the agent, so nothing has to be copied.
@@ -21,6 +26,8 @@ import hashlib
 import html
 import io
 import json
+import math
+import mimetypes
 import re
 from pathlib import Path
 from urllib.parse import quote
@@ -45,9 +52,15 @@ DECISION_KEYS = {"queue": "Q", "discuss": "D", "drop": "X"}
 DEFAULT_DECISION = {"discuss": "queue", "queue": "queue", "no_action": "drop"}
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 FINDING_KEYS = {"id", "section", "title", "kind", "size", "priority", "timestamp", "quote", "issue_image", "full_image",
-                "fix_preview_image", "no_preview", "ui", "proposed_fix", "cause", "options", "existing_issue", "depends_on"}
+                "fix_preview_image", "no_preview", "ui", "proposed_fix", "cause", "options", "existing_issue", "depends_on",
+                "preview"}
 OPTION_KEYS = {"id", "label", "description", "recommended", "image"}
 MIN_UI_OPTIONS = 2
+PREVIEW_KEYS = {"page", "amounts", "note"}
+AMOUNT_KEYS = {"id", "label", "min", "max", "step", "value", "unit"}
+MAX_AMOUNTS = 5
+# A picture a preview page names, in its HTML, CSS or script: a quoted path or url(path).
+PREVIEW_PICTURE = re.compile(r"""(?<=["'(])[^"'()<>\s:]+\.(?:png|jpe?g|gif|webp|svg)(?=["')])""", re.I)
 # The session's best and worst moments, shown above the findings. Every board has them.
 HIGHLIGHTS = {"good": "Best moments", "bad": "Worst moments"}
 HIGHLIGHT_KEYS = {"timestamp", "text", "quote", "finding"}
@@ -163,6 +176,62 @@ def _check_pictures(f: dict, w: str, problems: list[str]) -> None:
                         "makes one), or say in no_preview why there is nothing to see")
 
 
+def _preview_page(session: Path, value, where: str, problems: list[str]) -> str:
+    """The preview's HTML with its pictures packed inside, because its sandboxed frame can load nothing."""
+    ref = _image(session, value, where, problems, [])
+    if not ref or not ref["exists"]:
+        problems.append(f"{where}: required, the path of an existing HTML page in the session folder")
+        return ""
+    page = session / ref["path"]
+
+    def pack(m: re.Match) -> str:
+        path = (page.parent / m[0]).resolve()
+        if not path.is_relative_to(session.resolve()) or not path.is_file():
+            problems.append(f"{where}: its picture {m[0]!r} is not a file in the session folder")
+            return m[0]
+        kind = mimetypes.guess_type(path.name)[0] or "image/webp"
+        return f"data:{kind};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+
+    return PREVIEW_PICTURE.sub(pack, page.read_text(encoding="utf-8-sig"))
+
+
+def _preview(session: Path, value, where: str, problems: list[str], warnings: list[str]) -> dict:
+    if not isinstance(value, dict):
+        problems.append(f"{where}: must be an object {{page, amounts, note}}")
+        return {"html": "", "note": "", "amounts": []}
+    extra = sorted(set(value) - PREVIEW_KEYS)
+    if extra:
+        warnings.append(f"{where}: unknown field(s) ignored: {', '.join(extra)}")
+    given = value.get("amounts")
+    if not isinstance(given, list) or not 1 <= len(given) <= MAX_AMOUNTS:
+        problems.append(f"{where}.amounts: a preview needs 1 to {MAX_AMOUNTS} amounts the owner can adjust, each "
+                        "{id, label, min, max, step, value, unit}")
+        given = []
+    amounts, seen = [], set()
+    for n, a in enumerate(given):
+        w = f"{where}.amounts[{n}]"
+        if not isinstance(a, dict):
+            problems.append(f"{w}: must be an object")
+            continue
+        extra = sorted(set(a) - AMOUNT_KEYS)
+        if extra:
+            warnings.append(f"{w}: unknown field(s) ignored: {', '.join(extra)}")
+        aid = _text(a.get("id"), f"{w}.id", problems, required=True)
+        if aid and (not ID_RE.match(aid) or aid in seen):
+            problems.append(f"{w}.id: {aid!r} must be unique, in short letters, digits, '.', '_' or '-'")
+        seen.add(aid)
+        numbers = {k: a.get(k) for k in ("min", "max", "step", "value")}
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) for v in numbers.values()):
+            problems.append(f"{w}: min, max, step and value must be numbers")
+        elif not numbers["min"] <= numbers["value"] <= numbers["max"] or not 0 < numbers["step"] <= (
+                numbers["max"] - numbers["min"]):
+            problems.append(f"{w}: value must be between min and max, and step must fit between them")
+        amounts.append({"id": aid, "label": _text(a.get("label"), f"{w}.label", problems, required=True),
+                        "unit": _text(a.get("unit"), f"{w}.unit", problems), **numbers})
+    return {"html": _preview_page(session, value.get("page"), f"{where}.page", problems),
+            "note": _text(value.get("note"), f"{where}.note", problems), "amounts": amounts}
+
+
 def _highlights(value, ids: set, problems: list[str], warnings: list[str]) -> dict:
     """The best and worst moments: ``{"good": [...], "bad": [...]}``, most important first. Both lists are required,
     so that a review never leaves them out; an empty one says that it looked and found none."""
@@ -274,6 +343,9 @@ def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
             "existing_issue": (_refs(f.get("existing_issue"), f"{w}.existing_issue", problems) or [""])[0],
             "depends_on": _refs(f.get("depends_on"), f"{w}.depends_on", problems),
         })
+        # Only on findings that have one, so that the others keep their key and the choices made on them.
+        if f.get("preview") is not None:
+            findings[-1]["preview"] = _preview(session, f["preview"], f"{w}.preview", problems, warnings)
         if actionable:
             _check_pictures(findings[-1], w, problems)
     highlights = _highlights(raw.get("highlights"), ids, problems, warnings)
@@ -370,6 +442,14 @@ def _options_html(f: dict) -> str:
             '<p class="option-status" role="status" hidden>No option picked</p>')
 
 
+def _play(f: dict) -> str:
+    """Opens the finding's preview. The amounts chosen in it stand beside the button."""
+    if "preview" not in f:
+        return ""
+    return ('<p class="play-line"><button type="button" class="play" data-play title="Play the preview (P)">'
+            '&#9654; Play preview</button><span class="amounts"></span></p>')
+
+
 def _facts(f: dict) -> str:
     rows = []
     if f["cause"]:
@@ -418,7 +498,7 @@ def _card(f: dict) -> str:
             f'<div class="thumbs">{thumbs}</div><div class="body">'
             f'<header class="head"><span class="fid">{_e(f["id"])}</span><h3>{_e(f["title"])}</h3>'
             f'<span class="tags">{_tags(f)}</span></header>'
-            f'{_quote(f)}{fix}{_options_html(f)}{_facts(f)}'
+            f'{_quote(f)}{fix}{_options_html(f)}{_play(f)}{_facts(f)}'
             f'<div class="controls">{_decide(f)}{_size(f)}{_mic(f)}</div>{_note(f, True)}</div></article>')
 
 
@@ -439,7 +519,7 @@ def _row(f: dict) -> str:
             f'<span class="tags">{_tags(f)}</span>'
             f'<div class="controls">{_decide(f)}{_size(f)}<button type="button" class="note-btn" '
             f'aria-label="Add a note" title="Add a note">Note</button>{_mic(f)}</div></div>'
-            f'{detail}{_note(f, False)}</article>')
+            f'{_play(f)}{detail}{_note(f, False)}</article>')
 
 
 def _moments(highlights: dict) -> str:
@@ -477,6 +557,8 @@ def render(doc: dict, online: bool = False) -> str:
             "options": [o["id"] for o in f["options"]],
             "rec": next((o["id"] for o in f["options"] if o["recommended"]), None),
             "size": f["size"] or "high", "views": _views(f),
+            "choices": [{"id": o["id"], "label": o["label"]} for o in f["options"]] if "preview" in f else [],
+            "preview": f.get("preview"),
         } for f in findings],
     }
     head = [doc["project"], doc["session_id"], f"round {doc['round']}" if doc["round"] > 1 else ""]
@@ -696,7 +778,7 @@ TEMPLATE = """<!doctype html>
 </head>
 <body>
 <header class="top"><h1>Triage Board</h1><p class="sub">{{SUB}}</p>
-<p class="keys"><kbd>J</kbd> <kbd>K</kbd> next, previous &middot; <kbd>Q</kbd> Queue &middot; <kbd>D</kbd> Discuss &middot; <kbd>X</kbd> Drop &middot; <kbd>1</kbd>&ndash;<kbd>9</kbd> option &middot; <kbd>L</kbd> difficulty &middot; <kbd>N</kbd> note, <kbd>Esc</kbd> to leave it<span class="mic-key" hidden> &middot; <kbd>S</kbd> speak</span> &middot; <kbd>E</kbd> details &middot; <kbd>I</kbd> image</p></header>
+<p class="keys"><kbd>J</kbd> <kbd>K</kbd> next, previous &middot; <kbd>Q</kbd> Queue &middot; <kbd>D</kbd> Discuss &middot; <kbd>X</kbd> Drop &middot; <kbd>1</kbd>&ndash;<kbd>9</kbd> option &middot; <kbd>L</kbd> difficulty &middot; <kbd>N</kbd> note, <kbd>Esc</kbd> to leave it<span class="mic-key" hidden> &middot; <kbd>S</kbd> speak</span> &middot; <kbd>E</kbd> details &middot; <kbd>I</kbd> image<span class="play-key" hidden> &middot; <kbd>P</kbd> play preview</span></p></header>
 <main>{{SECTIONS}}</main>
 <footer class="bar">
   <div class="counts" aria-live="polite"><b data-count="queue">0</b> Queue &middot; <b data-count="discuss">0</b> Discuss &middot; <b data-count="drop">0</b> Drop<span class="changed-count" hidden></span></div>
@@ -712,6 +794,16 @@ TEMPLATE = """<!doctype html>
     <button type="button" class="lb-close" aria-label="Close">&times;</button>
   </div>
   <div class="lb-body"></div>
+</dialog>
+<dialog id="player" aria-label="Preview">
+  <div class="lb-head">
+    <strong class="lb-title"></strong>
+    <div class="tabs" role="group" aria-label="Options"></div>
+    <button type="button" class="lb-close" aria-label="Close">&times;</button>
+  </div>
+  <div class="stage"></div>
+  <div class="knobs"></div>
+  <p class="limits"><span></span><button type="button" class="link" data-proposed>Back to the proposed amounts</button></p>
 </dialog>
 <script id="triage-data" type="application/json">{{DATA}}</script>
 {{PICTURES}}<script>{{SCRIPT}}</script>
@@ -829,7 +921,19 @@ dialog::backdrop{background:rgba(0,0,0,.72)}
 .lb-body:not(.side) figcaption{display:none}.lb-body.side{flex-wrap:wrap}.lb-body.side .pane{flex:1 1 40%}
 .pane img{cursor:zoom-in}.pane.zoom{align-items:flex-start;overflow:auto}
 .pane.zoom img{cursor:zoom-out;max-width:none;width:max(200%,1100px);max-height:none}
+.play-line{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0}.row .play-line{padding-left:116px}
+.play{border:1px solid var(--accent);background:var(--panel);color:var(--accent);border-radius:7px;padding:5px 12px;font:inherit;font-weight:600;cursor:pointer}
+.play:hover{background:var(--accent);color:#fff}.amounts{color:var(--muted);font-size:13px}
+#player[open]{display:flex;flex-direction:column;height:94vh}
+.stage{flex:1;min-height:0;background:#000}.stage iframe{display:block;width:100%;height:100%;border:0;background:#fff}
+.knobs{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px 24px;padding:12px 16px 4px}
+.knob{display:grid;grid-template-columns:1fr auto;gap:2px 8px}.knob input{grid-column:1/-1;width:100%;margin:0;accent-color:var(--accent)}
+.knob output{font-weight:600;font-variant-numeric:tabular-nums}.knob.edited output{color:var(--accent)}
+.limits{display:flex;gap:16px;align-items:center;justify-content:space-between;margin:0;padding:4px 16px 12px;color:var(--muted);font-size:13px}
+.limits .link{flex:none}
 @media (max-width:760px){
+.row .play-line{padding-left:0}.play{min-height:44px;font-size:15px}.amounts{font-size:15px}
+#player[open]{height:100dvh}.knobs{grid-template-columns:minmax(0,1fr);max-height:38dvh;overflow:auto}.knob input{height:36px}
 body{font-size:16px;padding-bottom:128px}
 .top{padding:14px 14px 4px}main{padding:0 10px}.keys{display:none}.sub{font-size:13px;overflow-wrap:anywhere}
 .sec{margin:20px 0}.item{scroll-margin:12px 0 140px}
@@ -876,7 +980,9 @@ SCRIPT = r"""
   // its defaults, keeps the note, and stays marked as changed until the owner decides on it again.
   const SIZES = ['low', 'high'];         // what the button goes through; a finding proposed as another size keeps it too
   const sizes = f => SIZES.includes(f.size) ? SIZES : [...SIZES, f.size];
-  const fresh = f => ({d: f.def, o: f.rec || null, z: f.size, n: '', k: f.key});
+  const amounts = f => f.preview ? f.preview.amounts : [];
+  const proposed = f => Object.fromEntries(amounts(f).map(a => [a.id, a.value]));
+  const fresh = f => ({d: f.def, o: f.rec || null, z: f.size, n: '', k: f.key, a: proposed(f)});
   function take(f, saved) {
     const s = saved || {};
     const base = fresh(f);
@@ -887,7 +993,12 @@ SCRIPT = r"""
       z: same && sizes(f).includes(s.z) ? s.z : base.z,
       n: typeof s.n === 'string' ? s.n : base.n,
       k: typeof s.k === 'string' ? s.k : base.k,
+      a: base.a,
     };
+    for (const a of amounts(f)) {
+      const v = same && s.a ? s.a[a.id] : null;
+      if (typeof v === 'number' && v >= a.min && v <= a.max) base.a[a.id] = v;
+    }
   }
   const here = read(storeKey);
   data.findings.forEach(f => take(f, here[f.id]));
@@ -898,6 +1009,8 @@ SCRIPT = r"""
     keep(storeKey, state);
     if (cloud) cloud.changed(id ? [id] : data.findings.map(f => f.id));
   }
+
+  const shown = (a, v) => v + (a.unit ? (/^\w/.test(a.unit) ? ' ' : '') + a.unit : '');
 
   function render(id) {
     const el = items.get(id), s = state[id];
@@ -917,6 +1030,8 @@ SCRIPT = r"""
       fix.querySelector('img').src = pictures[pick.src] || pick.src;
     }
     el.querySelectorAll('.option-status').forEach(status => { status.hidden = Boolean(s.o); });
+    const line = el.querySelector('.amounts');
+    if (line) line.textContent = amounts(byId.get(id)).map(a => a.label + ' ' + shown(a, s.a[a.id])).join(' \u00b7 ');
     const note = el.querySelector('.note');
     if (note && note.value !== s.n) note.value = s.n;
     // Only a queue or discuss item (its default is not drop) asks why it is dropped.
@@ -939,17 +1054,19 @@ SCRIPT = r"""
 
   function payload() {
     const out = {triage: data.session, queue: [], discuss: [], drop: []};
-    const option = {}, difficulty = {}, note = {};
+    const option = {}, difficulty = {}, amount = {}, note = {};
     for (const f of data.findings) {
       const s = state[f.id];
       out[s.d].push(f.id);
       if (s.d !== 'drop' && s.o) option[f.id] = s.o;
       if (s.d !== 'drop') difficulty[f.id] = s.z;
+      if (s.d !== 'drop' && f.preview) amount[f.id] = s.a;
       const n = s.n.trim();
       if (n) note[f.id] = n;
     }
     if (Object.keys(option).length) out.option = option;
     if (Object.keys(difficulty).length) out.difficulty = difficulty;
+    if (Object.keys(amount).length) out.amounts = amount;
     if (Object.keys(note).length) out.note = note;
     return JSON.stringify(out);
   }
@@ -1255,9 +1372,83 @@ SCRIPT = r"""
     if (ev.target === lb || ev.target.closest('.lb-close')) lb.close();
   });
 
+  // The preview player. The page runs in a sandboxed frame. It is told the picked option and the amounts when it loads
+  // and at each change; nothing it sends back is read.
+  const player = document.getElementById('player');
+  let playing = null;                     // {id, frame}
+  function tell() {
+    const s = state[playing.id];
+    playing.frame.contentWindow.postMessage({option: s.o, amounts: {...s.a}}, '*');
+  }
+  function drawPlayer() {
+    const f = byId.get(playing.id), s = state[playing.id];
+    player.querySelectorAll('[data-pick]').forEach(b => b.setAttribute('aria-selected', String(b.dataset.pick === s.o)));
+    for (const a of amounts(f)) {
+      const knob = player.querySelector('[data-amount="' + a.id + '"]');
+      knob.value = s.a[a.id];
+      knob.parentNode.classList.toggle('edited', s.a[a.id] !== a.value);
+      knob.parentNode.querySelector('output').textContent = shown(a, s.a[a.id]);
+    }
+    player.querySelector('[data-proposed]').hidden = amounts(f).every(a => s.a[a.id] === a.value);
+  }
+  function play(id) {
+    const f = byId.get(id), frame = document.createElement('iframe');
+    playing = {id, frame};
+    player.querySelector('.lb-title').textContent = id + ' \u00b7 ' + f.title;
+    player.querySelector('.tabs').hidden = !f.choices.length;
+    player.querySelector('.tabs').replaceChildren(...f.choices.map(o => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.pick = o.id;
+      b.textContent = o.id + '. ' + o.label;
+      return b;
+    }));
+    player.querySelector('.knobs').replaceChildren(...amounts(f).map(a => {
+      const knob = document.createElement('label'), name = document.createElement('span'), input = document.createElement('input');
+      knob.className = 'knob';
+      name.textContent = a.label;
+      input.type = 'range';
+      input.dataset.amount = a.id;
+      input.min = a.min; input.max = a.max; input.step = a.step;
+      knob.append(name, document.createElement('output'), input);
+      return knob;
+    }));
+    player.querySelector('.limits span').textContent = f.preview.note || 'A mockup, not the real thing.';
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.title = 'Preview of ' + f.title;
+    frame.onload = () => { if (playing && playing.frame === frame) tell(); };
+    frame.srcdoc = f.preview.html;
+    player.querySelector('.stage').replaceChildren(frame);
+    drawPlayer();
+    player.showModal();
+  }
+  function chose() {
+    const id = playing.id;
+    state[id].k = byId.get(id).key;
+    drawPlayer(); tell(); render(id); counts(); save(id);
+  }
+  player.addEventListener('input', ev => {
+    if (!ev.target.dataset.amount) return;
+    state[playing.id].a[ev.target.dataset.amount] = Number(ev.target.value);
+    chose();
+  });
+  player.addEventListener('click', ev => {
+    const t = ev.target.closest('button');
+    if (ev.target === player || (t && t.classList.contains('lb-close'))) { player.close(); stopPlaying(); }
+    else if (t && t.dataset.pick) { state[playing.id].o = t.dataset.pick; chose(); }
+    else if (t && 'proposed' in t.dataset) { state[playing.id].a = proposed(byId.get(playing.id)); chose(); }
+  });
+  // Esc closes it too, and that event can arrive after another preview was opened.
+  player.addEventListener('close', () => { if (!player.open) stopPlaying(); });
+  function stopPlaying() {
+    playing = null;
+    player.querySelector('.stage').replaceChildren();
+  }
+  document.querySelector('.play-key').hidden = !data.findings.some(f => f.preview);
+
   document.addEventListener('click', ev => {
     const t = ev.target.closest('button');
-    if (!t || lb.contains(t)) return;
+    if (!t || lb.contains(t) || player.contains(t)) return;
     const el = t.closest('.item');
     const id = el && el.dataset.id;
     if (t.dataset.decide && id) {
@@ -1273,6 +1464,8 @@ SCRIPT = r"""
       state[id].z = all[(all.indexOf(state[id].z) + 1) % all.length];
       state[id].k = byId.get(id).key;
       render(id); counts(); save(id);
+    } else if ('play' in t.dataset && id) {
+      play(id);
     } else if (t.dataset.lightbox && id) {
       openLightbox(id, t.dataset.lightbox);
     } else if (t.classList.contains('expand') && el) {
@@ -1340,13 +1533,13 @@ SCRIPT = r"""
     if (el) select(el, true);
   }
   const KEYS = {q: '[data-decide=queue]', d: '[data-decide=discuss]', x: '[data-decide=drop]', s: '.mic:not([hidden])',
-    l: '[data-size]:not([hidden])', e: '.expand', i: '[data-lightbox]'};
+    l: '[data-size]:not([hidden])', e: '.expand', i: '[data-lightbox]', p: '[data-play]'};
   document.addEventListener('focusin', ev => {
     const el = ev.target.closest('.item');
     if (el) select(el);
   });
   document.addEventListener('keydown', ev => {
-    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing || lb.open) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.isComposing || lb.open || player.open) return;
     if (ev.target.closest('textarea')) {
       if (ev.key === 'Escape' && current && current.contains(ev.target)) select(current, true);
       return;

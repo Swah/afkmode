@@ -9,6 +9,7 @@ cut up. So an animation takes about as long as a still, and needs no recording.
 from __future__ import annotations
 
 import html
+import json
 import os
 import shutil
 import subprocess
@@ -25,6 +26,9 @@ MARGIN = 200                                      # headless browsers keep some 
 FREEZE = """<script>addEventListener('load', () => { const t = %d;
 document.getAnimations().forEach(a => { a.pause(); a.currentTime = t; });
 document.querySelectorAll('svg').forEach(s => { s.pauseAnimations(); s.setCurrentTime(t / 1000); }); });</script>"""
+
+# Picks an option of a page that is also a finding's preview, the way the Triage Board does.
+PICK = "<script>addEventListener('load', () => postMessage({option: %s, amounts: {}}, '*'));</script>"
 
 
 def _browser() -> str:
@@ -66,7 +70,7 @@ def render(session: Path, fid: str, source: Path, option: str | None = None, wid
     if rows * height > MAX_SIDE:
         raise ValueError("Too many large frames; lower --width, --height or --fps")
     base = f'<base href="{html.escape(source.resolve().parent.as_uri())}/">'
-    text = source.read_text(encoding="utf-8")
+    text = source.read_text(encoding="utf-8") + (PICK % json.dumps(option) if option else "")
     out_dir = session / IMAGE_DIR
     out_dir.mkdir(exist_ok=True)
     out = out_dir / f"{fid}_{option or 'fix'}.{'gif' if seconds else 'png'}"

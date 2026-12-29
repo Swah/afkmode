@@ -38,8 +38,18 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
    - **Any other finding** (`"ui": false`): one picture of the result as `fix_preview_image`, or an `image` on every option. Only when there is truly nothing to see (a crash, a save, a sound), give `no_preview` a short reason instead.
    - **Use whatever is quickest to make and still shows the idea**: an arrow or a repaint on the frame (Pillow), a capture of the project's own build when the result already exists somewhere, or a small HTML page over a frame. `afkmode talk mockup <session> page.html --id F1 --option a` photographs that page into `triage/F1_a.png`; without `--option` it writes `F1_fix.png`.
    - **Animate it when the fix is about motion or timing** (feedback, a transition, an order of events): use CSS animations in the page and add `--seconds 3 --fps 12`, which writes a looping GIF. Keep it under about 4 seconds. A still is better for everything else.
+   - **Make it playable when a picture cannot settle it**: the choice depends on how something feels, on timing, on an amount (speed, size, strength, delay) or on a gesture. Add a `preview` (below) next to the pictures. Most findings do not need one: wording, icons, colours and layout are decided from a still.
    - Look at every picture before you show it. It must match what the option says, and the finding's text must not promise more than the picture shows.
-3. **Write `<session>/findings.json`.** Write data only; never write HTML. Paths are relative to the session folder.
+
+   **Playable previews.** A preview is one HTML page in `<session>/triage/` that shows the fix working, before anything is built in the project. The board opens it with **Play preview** and draws a slider for each amount you list, so every preview has one to five **adjustable amounts**: the numbers the owner would otherwise correct after the feature is built.
+   - **The page** draws the scene and reacts to `message` events, which the board sends when the page loads and at every change: `addEventListener('message', e => { const {option, amounts} = e.data; ... })`. `option` is the picked option's id (`null` without options), `amounts` maps each amount's id to its number. Give the page the proposed values as its own defaults, draw no sliders or option buttons in it, and make it fit any window size, a phone's included. Use plain HTML, CSS, SVG or Canvas.
+   - **It can load nothing**: no library, font, sound or address. The board packs in the pictures it names (`'coin.png'`, `url(F1_full.jpg)`: png, jpg, gif, webp or svg, relative to the page, inside the session folder, no spaces in the name). Copy sprites from the project into `triage/`. It has no storage and cannot answer the board.
+   - **Make it a fair test.** Read the current values and the rule in the project's code, and start from them. Use the real frame and sprites. Change only what is being decided between options, let the owner replay the moment, and include the case where the recommended option could lose. Say in the preview's `note` what the mockup leaves out or only imitates.
+   - **Choose units the code uses** (seconds, pixels, percent of today's value), so that the chosen numbers can be built as they are.
+   - **Use the same page for the options' pictures**: `afkmode talk mockup <session> <page> --id F1 --option b` photographs it with option `b` picked.
+   - **Who makes it.** Make a small one yourself (one effect, a few states). When it needs a real simulation (the game's rules, several things interacting, physics, a long sequence), hand it to a subagent if your runtime has them, one per preview and in parallel, while you go on with the other findings. Give it the decision to make, the options, the amounts with their ranges, the frames, where the current rule and values are in the code, these rules, and the page's path. It writes only in `<session>/triage/`. Without subagents, make it last.
+   - **Play it before you show it**: open the board, move each amount to both ends, and switch options. Fix or remove a preview that misleads; a finding can always go out with its pictures alone.
+3. **Write `<session>/findings.json`.** Write data only; never write the board's HTML. Paths are relative to the session folder.
 
    ```json
    {"schema": 1,
@@ -53,6 +63,8 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
       "proposed_fix": "Show the unlock condition under each locked level.",
       "options": [{"id": "a", "label": "Text under the lock", "description": "Finish level 3, in small text.", "image": "triage/F1_a.png", "recommended": true},
                   {"id": "b", "label": "Tooltip on hover", "description": "Hidden until the player points at it.", "image": "triage/F1_b.gif"}],
+      "preview": {"page": "triage/F1_preview.html", "note": "Mockup: the real lock also shakes.",
+                  "amounts": [{"id": "delay", "label": "Delay before the text", "min": 0, "max": 2, "step": 0.1, "value": 0.4, "unit": "s"}]},
       "existing_issue": 12, "depends_on": []}
    ]}
    ```
@@ -73,6 +85,7 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
    | `proposed_fix` | The solution in plain language, one or two sentences. No code, file names or implementation details. Required except for `no_action`, where it says why (for example "Already tracked in #9."). |
    | `cause` | Optional. Only when it changes the decision. |
    | `options` | For every UX or UI finding, and for others with several reasonable fixes: two or three `{id, label, description, image, recommended}`. The picture appears inside the option's button. Mark one `recommended: true` and ensure it can be built as written. For an unconfirmed report, describe what you would need to confirm it and mark one concrete, buildable fix `recommended: true` if confirmed. |
+   | `preview` | Optional: `{page, amounts, note}`, see "Playable previews". Each amount is `{id, label, min, max, step, value, unit}`; `value` is what you propose. It does not replace the pictures. |
    | `existing_issue`, `depends_on` | A duplicate or related issue; finding IDs this one needs first. |
 
 4. **Show the board.** Choose the form without asking:
@@ -102,12 +115,12 @@ The summary file and `findings.json` exist before the owner sees anything (step 
 On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Ready to queue and Needs discussion items start as Queue, no-action items as Drop), picks an option, and adds notes. The recommended option starts selected. The difficulty beside the buttons (**low difficulty**, key `L`) is the one the task is queued with; a click changes it. **Send decisions** or **Copy triage decisions** produces one line of JSON:
 
 ```json
-{"triage":"<session id>","queue":["F3","F5"],"discuss":["F1"],"drop":["F4","F6"],"option":{"F1":"b"},"difficulty":{"F1":"high","F3":"low","F5":"low"},"note":{"F1":"keep it short"}}
+{"triage":"<session id>","queue":["F3","F5"],"discuss":["F1"],"drop":["F4","F6"],"option":{"F1":"b"},"difficulty":{"F1":"high","F3":"low","F5":"low"},"amounts":{"F1":{"delay":0.6}},"note":{"F1":"keep it short"}}
 ```
 
-`option` holds the chosen option of each item that is not dropped, and `difficulty` its difficulty, whether or not the owner changed it. `note` holds only the notes the owner wrote.
+`option` holds the chosen option of each item that is not dropped, and `difficulty` its difficulty, whether or not the owner changed it. `amounts` holds every amount of each item that has a preview and is not dropped, also when the owner left it as proposed. `note` holds only the notes the owner wrote.
 
-- **The payload, pasted in chat or sent from the private page, is the owner's explicit approval** of every item in `queue`, with its chosen option, difficulty and note. It covers this session's list only. Check that `triage` is this session's id and that every finding ID appears exactly once. Otherwise say what is wrong and ask again. Never treat silence, the board being open, or a "go ahead" without the payload as approval.
+- **The payload, pasted in chat or sent from the private page, is the owner's explicit approval** of every item in `queue`, with its chosen option, amounts, difficulty and note. It covers this session's list only. Check that `triage` is this session's id and that every finding ID appears exactly once. Otherwise say what is wrong and ask again. Never treat silence, the board being open, or a "go ahead" without the payload as approval.
 - **Apply the notes.** A note on a Queue item that only adds a requirement amends that task; re-read the code if it moves the scope. A note that asks a question, contradicts the selected option, or leaves the fix unclear makes that item a Discuss item.
 - **Queue items without a picked option.** The board shows `No option picked` when an item has options but none is recommended or selected. If the owner queues it without picking one, file the written proposal when it is unambiguous. Otherwise, treat it as Discuss and ask in chat.
 - **File the Queue items now** (step 4), with the chosen options. A Queue item that depends on a Discuss item waits for that decision.
@@ -121,6 +134,7 @@ On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Rea
    - A fenced `yaml` metadata block with at least `queue_schema: 1`, `priority`, `difficulty` (the payload's, which wins over the finding's `size`, even when the project's rule would say otherwise: mention that in the wrap-up instead), `agent: any`, `run_tests`, `validation`, `depends_on` and `target_branch` (the queue's `DefaultBranch`), as in the queue documentation. Add `origin: owner-design` only to a task that carries a decision the owner just settled, and use the adapter's own `origin` values if it defines any.
    - A short summary, then a `## Reference images` section right after it that embeds every image with Markdown image syntax and a one-line caption: `![caption](./frame.jpg)`. A plain link does not show the picture. Every finding about something remotely visual carries at least one image.
    - The owner's quote with its timestamp and the session id, the commit and build, existing behaviour, investigation findings (hypotheses labelled as such), required changes, non-goals, any user-facing text in every language the project ships, and acceptance checks a worker can run.
+   - For an item with a preview, the required changes list each amount with the payload's number and unit, as the owner's decision, and name the value in the code it replaces. Add what the preview left out (its `note`), and that the mockup is a guide for the look, not code to copy. Never attach the preview page.
    - `depends_on` lists the issue numbers of tasks in this batch that must land first. File those tasks first so their numbers are known. Never ask a worker to wait for the owner: split the work instead.
 3. **File each issue without the queue label.** Follow `<review>` section 6 with the queue repository and `afkmode talk file-issue`. The title is the queue's `TitlePrefix`, a space, then a short imperative title of the finding. Re-read its title, metadata block and acceptance checks. After the command verifies the saved attachment URLs, add `agent:ready` as a separate final step, preserving the other labels.
 4. **Items the owner did not settle** (a decision still open, or deferred) are filed in the adapter's decision form if it has one, never as queue tasks, and never with `agent:ready`.
