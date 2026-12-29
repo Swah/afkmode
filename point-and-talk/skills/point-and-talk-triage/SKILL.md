@@ -1,6 +1,6 @@
 ---
 name: point-and-talk-triage
-description: "Triage the latest Point and Talk recording of the current project with the owner on a local visual Triage Board, file the approved batch as queue tasks with screenshots, and discuss in chat only the findings the owner marked Discuss."
+description: "Triage the latest Point and Talk recording of the current project with the owner on a visual Triage Board with a picture of every proposed fix, file the approved batch as queue tasks with screenshots, and discuss in chat only the findings the owner marked Discuss."
 disable-model-invocation: true
 ---
 

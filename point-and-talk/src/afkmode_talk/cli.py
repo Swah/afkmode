@@ -332,7 +332,7 @@ def cmd_triage_page(cfg, a):
     from . import triage
     try:
         session = _session(cfg, a.session, a.project)
-        result = triage.build_phone(session, Path(a.phone) if a.phone is not True else None) if a.phone else triage.build(session, open_browser=not a.no_open)
+        result = triage.build_page(session, Path(a.page) if a.page is not True else None) if a.page else triage.build(session, open_browser=not a.no_open)
     except triage.FindingsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -343,6 +343,12 @@ def cmd_thumb(cfg, a):
     from . import frames, triage
     _print(triage.thumbnail(_session(cfg, a.session), a.id, t=frames.parse_time(a.t) if a.t is not None else None,
                             image=a.image, center=a.center, crop=a.crop, zoom=a.zoom, width=a.width))
+
+
+def cmd_mockup(cfg, a):
+    from . import mockup
+    _print(mockup.render(_session(cfg, a.session), a.id, a.html, option=a.option, width=a.width, height=a.height,
+                         seconds=a.seconds, fps=a.fps))
 
 
 def cmd_file_issue(cfg, a):
@@ -729,14 +735,27 @@ def add_commands(sub) -> None:
     sp.add_argument("--width", type=int, default=480, help="maximum thumbnail width in pixels (default 480)")
     sp.set_defaults(fn=cmd_thumb)
 
+    sp = sub.add_parser("mockup", help="photograph an HTML mockup of a proposed fix for the Triage Board, as a picture "
+                                       "or a looping GIF")
+    sp.add_argument("session")
+    sp.add_argument("html", type=Path, help="the page to photograph; its links are relative to its own folder")
+    sp.add_argument("--id", required=True, help="finding id")
+    sp.add_argument("--option", help="option id; the file is triage/<id>_<option>, or triage/<id>_fix without one")
+    sp.add_argument("--width", type=int, default=800)
+    sp.add_argument("--height", type=int, default=500)
+    sp.add_argument("--seconds", type=float, default=0, help="make a looping GIF this long of the page's CSS or SVG "
+                                                             "animations (default: a still picture)")
+    sp.add_argument("--fps", type=int, default=10)
+    sp.set_defaults(fn=cmd_mockup)
+
     sp = sub.add_parser("triage-page", help="build the Triage Board (triage.html) from a session's findings.json "
                                             "and open it in the browser")
     sp.add_argument("session", nargs="?", default="latest")
     sp.add_argument("--project")
     sp.add_argument("--no-open", action="store_true", help="write the page without opening a browser")
-    sp.add_argument("--phone", nargs="?", const=True, metavar="FOLDER",
-                    help="write the board as one index.html for an agent to publish as a private page, for an owner on "
-                         "another device (default folder: triage-phone/ in the session)")
+    sp.add_argument("--page", "--phone", nargs="?", const=True, metavar="FOLDER",
+                    help="write the board as one index.html for an agent to publish as a private page, for an owner in "
+                         "the Claude desktop app or on another device (default folder: triage-page/ in the session)")
     sp.set_defaults(fn=cmd_triage_page)
 
     sp = sub.add_parser("file-issue", help="file an approved private GitHub issue with verified native attachments")

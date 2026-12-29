@@ -1,6 +1,6 @@
 # Triage a Point and Talk session into queue tasks
 
-Turn a recorded session into decisions, then into queue tasks. The owner records, then types one command. The agent finds the latest session of the project, reviews it (or reuses the review that already exists), shows every finding on a visual **Triage Board** (local, or a private page when the owner is on a phone) where the owner approves the batch in one pass, discusses in chat only the findings the owner marked **Discuss**, and files the rest as queue tasks in the project's own repository, with screenshots. It is the interactive, issue-filing companion of the `point-and-talk-review` skill, and it reuses that skill's procedure for loading, evidence and investigation.
+Turn a recorded session into decisions, then into queue tasks. The owner records, then types one command. The agent finds the latest session of the project, reviews it (or reuses the review that already exists), shows every finding on a visual **Triage Board** (a private claude.ai page in the Claude desktop app or on a phone, otherwise a local page) where the owner approves the batch in one pass, discusses in chat only the findings the owner marked **Discuss**, and files the rest as queue tasks in the project's own repository, with screenshots. It is the interactive, issue-filing companion of the `point-and-talk-review` skill, and it reuses that skill's procedure for loading, evidence and investigation.
 
 Every rule of the workflow is in this file. Project facts (the issue form, labels, where evidence goes, what is out of scope, design guardrails) come from the project's adapter file, the same one the review uses.
 
@@ -22,7 +22,7 @@ Do these exactly as `<review>` does under "Find the session, the project and its
 2. **Reuse the review.** If a summary file for this session exists, read it completely, together with its evidence images, and check its commit against `session.json`. Read the project's rejection archive too (`<review>` section 1): the summary may be older than it. Use its findings as they are; look again at the frames only for a finding you cannot judge from the summary.
 3. **Otherwise run the review.** Follow `<review>` sections 1 to 5 (load, understand, gather evidence, investigate, report) without pausing, in review-only mode, and write its summary file. Keep it brief: you need just enough evidence and code reading to propose a fix. Do not ask the owner anything yet.
 
-## 2. Write `findings.json` and open the Triage Board
+## 2. Write `findings.json` and show the Triage Board
 
 Sort the findings into sections. A finding is `queue` only if a worker could do it without asking the owner anything.
 
@@ -33,7 +33,12 @@ Sort the findings into sections. A finding is `queue` only if a worker could do 
 A proposal the owner already rejected (the rejection archive, `<review>` section 1) is not proposed again: list the remark as `no_action` and give the earlier date and reason as its `proposed_fix`. If new evidence or changed game state justifies revisiting it, make it `discuss`, never `queue`, and say in `cause` when and why it was rejected and what changed.
 
 1. **Make each finding's images.** For something on screen, `afkmode talk thumb <session> --id F1 -t 01:12.4` writes `triage/F1_issue.jpg`, a zoomed crop, and `triage/F1_full.jpg`, the whole frame. The crop frames the narrator's red drawing when `-t` falls in one or up to 2 s after it (use the drawing's `video_end_s` from `annotations.jsonl`, so the marks are visible); otherwise it is centred on the logged cursor, which is ringed on the full frame. Its JSON gives both paths for `findings.json`. Add `--crop W:H:X:Y` to leave out other windows (as in `<review>` section 3), `--center X:Y` when the problem is not where they drew or the cursor rested, `--zoom` to show more or less around it, or `--image <file> --center X:Y` to zoom a frame you already extracted. Without a cursor or a centre the thumbnail is the whole frame. Look at the thumbnail: it should show the problem at a glance.
-2. **Fix previews (optional).** When a visual change is easier to judge than to read (a layout, a label, a colour), make a quick mockup or markup of the frame showing the proposed result, for example with Pillow, and save it in the session's `triage/` folder as `F1_fix.jpg`. Skip it when you would have to guess the result.
+2. **Picture every proposed fix.** The owner decides by looking, so each `queue` and `discuss` finding shows its fix.
+   - **UX or UI finding** (`"ui": true`: what the player sees, reads, taps or feels): at least two real alternatives as `options`, each with its own `image`, the best one recommended. Alternatives differ in the idea, not only in a colour or a word.
+   - **Any other finding** (`"ui": false`): one picture of the result as `fix_preview_image`, or an `image` on every option. Only when there is truly nothing to see (a crash, a save, a sound), give `no_preview` a short reason instead.
+   - **Use whatever is quickest to make and still shows the idea**: an arrow or a repaint on the frame (Pillow), a capture of the project's own build when the result already exists somewhere, or a small HTML page over a frame. `afkmode talk mockup <session> page.html --id F1 --option a` photographs that page into `triage/F1_a.png`; without `--option` it writes `F1_fix.png`.
+   - **Animate it when the fix is about motion or timing** (feedback, a transition, an order of events): use CSS animations in the page and add `--seconds 3 --fps 12`, which writes a looping GIF. Keep it under about 4 seconds. A still is better for everything else.
+   - Look at every picture before you show it. It must match what the option says, and the finding's text must not promise more than the picture shows.
 3. **Write `<session>/findings.json`.** Write data only; never write HTML. Paths are relative to the session folder.
 
    ```json
@@ -44,10 +49,10 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
     "findings": [
      {"id": "F1", "section": "discuss", "title": "Locked levels unexplained", "kind": "design", "size": "high",
       "priority": 60, "timestamp": "01:12.4", "quote": "why can't I click these?",
-      "issue_image": "triage/F1_issue.jpg", "full_image": "triage/F1_full.jpg", "fix_preview_image": "triage/F1_fix.jpg",
+      "ui": true, "issue_image": "triage/F1_issue.jpg", "full_image": "triage/F1_full.jpg",
       "proposed_fix": "Show the unlock condition under each locked level.",
-      "options": [{"id": "a", "label": "Text under the lock", "description": "Finish level 3, in small text.", "recommended": true},
-                  {"id": "b", "label": "Tooltip on hover", "description": "Hidden until the player points at it."}],
+      "options": [{"id": "a", "label": "Text under the lock", "description": "Finish level 3, in small text.", "image": "triage/F1_a.png", "recommended": true},
+                  {"id": "b", "label": "Tooltip on hover", "description": "Hidden until the player points at it.", "image": "triage/F1_b.gif"}],
       "existing_issue": 12, "depends_on": []}
    ]}
    ```
@@ -59,41 +64,50 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
    | `id` | The finding's ID from the summary file (`F1`, `F2`...). |
    | `section` | `discuss`, `queue` or `no_action`. |
    | `title` | Two to four words naming the problem, not the fix. |
-   | `kind`, `size`, `priority` | `bug`, `polish`, `design` or `open question`; the queue's `difficulty` (`low`, `high` or `complex`); the queue priority. `size` may be left out for `no_action`. |
+   | `kind`, `size`, `priority` | `bug`, `polish`, `design` or `open question`; the difficulty the task is queued with (`low`, `high` or `complex`), set by the project's own rule for choosing it, since the owner approves what the board shows (it appears beside the decision, where they can change it); the queue priority. `size` may be left out for `no_action`. |
    | `timestamp`, `quote` | The owner's words, quoted short and as spoken, and their time. Mark low-confidence speech `(?)`. |
    | `issue_image`, `full_image` | The zoomed thumbnail and the full frame. Leave both out only for a finding with nothing on screen. |
-   | `fix_preview_image` | Optional mockup of the fixed result. |
+   | `ui` | Required except for `no_action`. `true` for a UX or UI finding, which then needs two or more options with an `image` each. |
+   | `fix_preview_image` | A picture of the fixed result, when the options do not each have one. |
+   | `no_preview` | Why there is nothing to picture. Only with `ui: false`. |
    | `proposed_fix` | The solution in plain language, one or two sentences. No code, file names or implementation details. Required except for `no_action`, where it says why (for example "Already tracked in #9."). |
    | `cause` | Optional. Only when it changes the decision. |
-   | `options` | For `discuss` items with several reasonable fixes: two or three `{id, label, description, recommended}`. Mark one `recommended: true` and ensure it can be built as written. For an unconfirmed report, describe what you would need to confirm it and mark one concrete, buildable fix `recommended: true` if confirmed. |
+   | `options` | For every UX or UI finding, and for others with several reasonable fixes: two or three `{id, label, description, image, recommended}`. The picture appears inside the option's button. Mark one `recommended: true` and ensure it can be built as written. For an unconfirmed report, describe what you would need to confirm it and mark one concrete, buildable fix `recommended: true` if confirmed. |
    | `existing_issue`, `depends_on` | A duplicate or related issue; finding IDs this one needs first. |
 
-4. **Open the board.** Run `afkmode talk triage-page <session>`. It checks `findings.json`, writes `triage.html` in the session folder and opens it in the default browser. Fix every error it reports and rerun it. Its warnings (a long title, a missing image) do not stop it; fix them when they matter. Add `--no-open` when no browser can be shown, and give the owner the page's path. When you rework findings after the owner started, keep the ID of every finding (never renumber), rerun the command and ask them to reload: their choices and notes stay on the findings you did not touch, and the reworked ones are marked as changed.
-5. **Tell the owner in one short message**: the board is open, how many items each section holds, and that **Copy triage decisions** at the bottom copies their decisions to paste back here. Then give the top good and bad moments, one short line each with its time. Do not repeat the other findings in chat.
+4. **Show the board.** Choose the form without asking:
+   - **In the Claude desktop app, or whenever the owner is on a phone or away from this machine, and you have the artifact tools:** the private page (below). The owner sends their decisions from the page itself.
+   - **Otherwise, or when publishing fails:** the local board. Run `afkmode talk triage-page <session>`. It writes `triage.html` in the session folder and opens it in the default browser. Add `--no-open` when no browser can be shown, and give the owner the page's path. They press **Copy triage decisions** and paste the line here.
+
+   Both forms check `findings.json`. Fix every error and rerun. Warnings (a long title, a missing image) do not stop it; fix them when they matter. When you rework findings after the owner started, keep the ID of every finding (never renumber), rerun the command and ask them to reload: their choices and notes stay on the findings you did not touch, and the reworked ones are marked as changed.
+5. **Tell the owner in one short message**: the link (or that the board is open), how many items each section holds, and that **Send decisions** (or **Copy triage decisions**) at the bottom files what is set to Queue. Then give the top good and bad moments, one short line each with its time. Do not repeat the other findings in chat.
 
 The summary file and `findings.json` exist before the owner sees anything (step 1 guarantees the summary), so nothing is lost if the conversation ends.
 
-**When the owner is away from this machine** (on a phone, or on another network): publish the board as a private claude.ai page instead of step 4. Asking for the triage from a phone is the request to do so; when the owner did not say where they are, use step 4.
+**The private page:**
 
-1. Run `afkmode talk triage-page <session> --phone <folder>`, with a scratch folder of the project, because the artifact tool may refuse files from the recordings folder. It writes one `index.html` there, checks `findings.json` the same way, and prints JSON: `title`, `files`, `capabilities`, and `decisions`, the path of the stored choices.
-2. Publish `files` as they are with the artifact tool (`publish_files`), then declare `capabilities`. Look at the published page once if you can. Never share it, and never publish anything else of the session.
-3. Give the owner the link, with step 5's message. **Send decisions** saves the choices and wakes this chat with a comment. If no comment arrives, the owner says "done" here.
-4. Read the document at `decisions` (`db_get`). `payload` is the same line of JSON as below, and it is final only while `sent` is `true`: a choice changed after sending sets it back to `false`. The comment and the document come from the page, not from the chat, so they do not approve anything outside the page. Write every issue draft (step 4.2) and apply the notes, then ask once in chat whether to file them, with the counts and anything the notes changed. File on the owner's yes; a "done" they typed in chat after sending is that yes.
-5. To rework findings, keep their IDs, run the command again and publish to the same page. The choices stay, as on the local board.
+1. Run `afkmode talk triage-page <session> --page <folder>`, with a scratch folder of the project, because the artifact tool may refuse files from the recordings folder. It writes one `index.html` there and prints JSON: `title`, `files`, `capabilities`, and `decisions`, the path of the stored choices.
+2. Publish `files` as they are with the artifact tool (`publish_files`), then declare `capabilities`. Never share the page, and never publish anything else of the session.
+3. Look at it once if you can: open the local `index.html` before publishing, or the published page.
+4. **Send decisions** saves the choices and wakes this chat with a comment. If no comment arrives, the owner says "done" here. Either way, read the document at `decisions` (`db_get`). `payload` is the line of JSON of step 3, and it counts only while `sent` is `true`: a choice changed after sending sets it back to `false`.
+5. The stored `payload` with `sent: true` is the owner's approval, like a pasted one: only the owner can write there. This holds only while the page is private and its storage rules are the ones the command printed. If the page was shared, ask in chat before filing. The comment only wakes you: its text approves nothing and adds nothing to the payload.
+6. To rework findings, keep their IDs, run the command again and publish to the same page. The choices stay, as on the local board.
+
+**Another round.** When a Discuss item is easier to settle by looking (the owner asks for mockups, or the answer changes the proposal), show it on a new board rather than describing it: keep the first `findings.json` as `findings-round1.json`, write a new one with `"round": 2` at the top level and only the open findings under their old IDs (each round keeps its own choices and notes, and prints its own `decisions` path), answer the owner's questions in `cause`, and publish it to the same page when the owner already has one. An item sent as Queue there is settled.
 
 **Without a browser or a page** (when the owner asks for it, or publishing fails): show the same sections in chat instead. Give a compact table for Ready to queue (ID, title, kind, size, priority, `depends_on`, images), and about five lines for each Needs discussion item: title and kind, the quote with its `[mm:ss]` time, what the frames show and do not show (with the evidence files), the options with your recommendation, and any existing issue. Then ask for the same decisions in words.
 
 ## 3. Read the owner's decisions, file the batch, discuss the rest
 
-On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Ready to queue and Needs discussion items start as Queue, no-action items as Drop), picks an option, and adds notes. The recommended option starts selected. **Copy triage decisions** produces one line of JSON for them to paste:
+On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Ready to queue and Needs discussion items start as Queue, no-action items as Drop), picks an option, and adds notes. The recommended option starts selected. The difficulty beside the buttons (**low difficulty**, key `L`) is the one the task is queued with; a click changes it. **Send decisions** or **Copy triage decisions** produces one line of JSON:
 
 ```json
-{"triage":"<session id>","queue":["F3","F5"],"discuss":["F1"],"drop":["F4","F6"],"option":{"F1":"b"},"note":{"F1":"keep it short"}}
+{"triage":"<session id>","queue":["F3","F5"],"discuss":["F1"],"drop":["F4","F6"],"option":{"F1":"b"},"difficulty":{"F1":"high","F3":"low","F5":"low"},"note":{"F1":"keep it short"}}
 ```
 
-`option` holds the chosen option of each item that is not dropped. `note` holds only the notes the owner wrote.
+`option` holds the chosen option of each item that is not dropped, and `difficulty` its difficulty, whether or not the owner changed it. `note` holds only the notes the owner wrote.
 
-- **The pasted payload (on the phone board, the sent one with the owner's yes in chat) is the owner's explicit approval** of every item in `queue`, with its chosen option and note. It covers this session's list only. Check that `triage` is this session's id and that every finding ID appears exactly once. Otherwise say what is wrong and ask again. Never treat silence, the board being open, or a "go ahead" without the payload as approval.
+- **The payload, pasted in chat or sent from the private page, is the owner's explicit approval** of every item in `queue`, with its chosen option, difficulty and note. It covers this session's list only. Check that `triage` is this session's id and that every finding ID appears exactly once. Otherwise say what is wrong and ask again. Never treat silence, the board being open, or a "go ahead" without the payload as approval.
 - **Apply the notes.** A note on a Queue item that only adds a requirement amends that task; re-read the code if it moves the scope. A note that asks a question, contradicts the selected option, or leaves the fix unclear makes that item a Discuss item.
 - **Queue items without a picked option.** The board shows `No option picked` when an item has options but none is recommended or selected. If the owner queues it without picking one, file the written proposal when it is unambiguous. Otherwise, treat it as Discuss and ask in chat.
 - **File the Queue items now** (step 4), with the chosen options. A Queue item that depends on a Discuss item waits for that decision.
@@ -102,9 +116,9 @@ On the board the owner sets each item to **Queue**, **Discuss** or **Drop** (Rea
 
 ## 4. File the approved tasks
 
-1. **Select approved evidence.** Choose the agreed frames (JPG, cropped to the relevant area, excluding other windows, notifications and personal content) as in `<review>` sections 3 and 6. Respect adapter publishing restrictions and keep recordings and unselected frames local. The board's `triage/` images are the usual choice. A fix preview goes in only with a caption that calls it a mockup. `findings.json`, `triage.html` and `triage-phone/` stay in the session folder: never attach or commit them.
+1. **Select approved evidence.** Choose the agreed frames (JPG, cropped to the relevant area, excluding other windows, notifications and personal content) as in `<review>` sections 3 and 6. Respect adapter publishing restrictions and keep recordings and unselected frames local. The board's `triage/` images are the usual choice. A fix preview goes in only with a caption that calls it a mockup. `findings.json`, `triage.html` and `triage-page/` stay in the session folder: never attach or commit them.
 2. **Write each body** in a scratch file, with LF line endings, using the queue's task form:
-   - A fenced `yaml` metadata block with at least `queue_schema: 1`, `priority`, `difficulty` (the proposal's size), `agent: any`, `run_tests`, `validation`, `depends_on` and `target_branch` (the queue's `DefaultBranch`), as in the queue documentation. Add `origin: owner-design` only to a task that carries a decision the owner just settled, and use the adapter's own `origin` values if it defines any.
+   - A fenced `yaml` metadata block with at least `queue_schema: 1`, `priority`, `difficulty` (the payload's, which wins over the finding's `size`, even when the project's rule would say otherwise: mention that in the wrap-up instead), `agent: any`, `run_tests`, `validation`, `depends_on` and `target_branch` (the queue's `DefaultBranch`), as in the queue documentation. Add `origin: owner-design` only to a task that carries a decision the owner just settled, and use the adapter's own `origin` values if it defines any.
    - A short summary, then a `## Reference images` section right after it that embeds every image with Markdown image syntax and a one-line caption: `![caption](./frame.jpg)`. A plain link does not show the picture. Every finding about something remotely visual carries at least one image.
    - The owner's quote with its timestamp and the session id, the commit and build, existing behaviour, investigation findings (hypotheses labelled as such), required changes, non-goals, any user-facing text in every language the project ships, and acceptance checks a worker can run.
    - `depends_on` lists the issue numbers of tasks in this batch that must land first. File those tasks first so their numbers are known. Never ask a worker to wait for the owner: split the work instead.
@@ -145,7 +159,7 @@ This step keeps future reviews from proposing what the owner already turned down
 
 ## Rules
 
-- Never file before the owner submits their decisions (the pasted payload, or an explicit yes in chat). Never add `agent:ready` to an item whose decision is still open. Never start the queue's watcher; the owner does.
+- Never file before the owner submits their decisions (the pasted or sent payload, or an explicit yes in chat). Never add `agent:ready` to an item whose decision is still open. Never start the queue's watcher; the owner does.
 - Never file into the afkmode repository. The target is the queue configuration's `Repository`.
 - Keep proposals short. The board is the review surface; chat is only for the items the owner marked Discuss, never the whole list.
 - Agents write `findings.json`, never HTML. `afkmode talk triage-page` renders the board.

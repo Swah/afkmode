@@ -2,11 +2,13 @@
 
 The triage agent writes structured findings; this module validates them and renders ``triage.html`` in the session
 folder, deterministically, so no agent spends tokens on markup. The page is static (no server, nothing to wait on):
-the owner sets Queue / Discuss / Drop per finding, picks options, adds notes, and copies a compact JSON handoff back
-into the agent's chat. Images are paths inside the session folder only, so the page never loads anything remote.
+the owner sets Queue / Discuss / Drop per finding, picks options, changes the queue difficulty, adds notes, and copies a
+compact JSON handoff back into the agent's chat. Every finding they can queue shows its fix as a picture or an animation
+(``mockup`` makes them quickly), and one about the interface shows at least two proposals. Images are paths inside the session folder only, so the page never loads anything remote.
 
-``build_phone`` writes the same board as one file an agent can publish to a private page (a claude.ai artifact), for an
-owner who is away from this machine. That page saves the choices with itself, and its Send button tells the agent.
+``build_page`` writes the same board as one file an agent can publish to a private page (a claude.ai artifact), for an
+owner in the Claude desktop app or away from this machine. That page saves the choices with itself, and its Send button
+tells the agent, so nothing has to be copied.
 
 ``thumbnail`` makes the images a finding shows: a zoomed crop around what the narrator drew, the logged cursor or a
 given point for the board's thumbnail, and the full frame for its lightbox.
@@ -28,11 +30,12 @@ from . import sessions
 SCHEMA = 1
 FILE = "findings.json"
 PAGE = "triage.html"
-PHONE_DIR = "triage-phone"
-PHONE_IMAGE_WIDTH = 1600
+PAGE_DIR = "triage-page"
+PAGE_IMAGE_WIDTH = 1600
+PAGE_ANIMATION_WIDTH = 800
 # What the published page may use: its own small store for the choices, which only its owner can read or write (the
 # choices decide what gets filed), and comments, so that Send can wake the agent.
-PHONE_CAPABILITIES = {"db": {"rules": [{"path": "triage", "read": "owner", "write": "owner"}]}, "comments": {}}
+PAGE_CAPABILITIES = {"db": {"rules": [{"path": "triage", "read": "owner", "write": "owner"}]}, "comments": {}}
 IMAGE_DIR = "triage"
 SECTIONS = ("discuss", "queue", "no_action")
 SIZES = ("low", "high", "complex")
@@ -41,8 +44,9 @@ DECISION_KEYS = {"queue": "Q", "discuss": "D", "drop": "X"}
 DEFAULT_DECISION = {"discuss": "queue", "queue": "queue", "no_action": "drop"}
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 FINDING_KEYS = {"id", "section", "title", "kind", "size", "priority", "timestamp", "quote", "issue_image", "full_image",
-                "fix_preview_image", "proposed_fix", "cause", "options", "existing_issue", "depends_on"}
-OPTION_KEYS = {"id", "label", "description", "recommended"}
+                "fix_preview_image", "no_preview", "ui", "proposed_fix", "cause", "options", "existing_issue", "depends_on"}
+OPTION_KEYS = {"id", "label", "description", "recommended", "image"}
+MIN_UI_OPTIONS = 2
 # The session's best and worst moments, shown above the findings. Every board has them.
 HIGHLIGHTS = {"good": "Best moments", "bad": "Worst moments"}
 HIGHLIGHT_KEYS = {"timestamp", "text", "quote", "finding"}
@@ -107,7 +111,7 @@ def _timestamp(value, where: str, problems: list[str]) -> str:
     return f"{t // 3600}:{t % 3600 // 60:02d}:{t % 60:02d}" if t >= 3600 else f"{t // 60:02d}:{t % 60:02d}"
 
 
-def _options(value, where: str, problems: list[str], warnings: list[str]) -> list[dict]:
+def _options(session: Path, value, where: str, problems: list[str], warnings: list[str]) -> list[dict]:
     if value is None:
         return []
     if not isinstance(value, list):
@@ -130,12 +134,32 @@ def _options(value, where: str, problems: list[str], warnings: list[str]) -> lis
         seen.add(oid)
         out.append({"id": oid, "label": _text(opt.get("label"), f"{w}.label", problems, required=True),
                     "description": _text(opt.get("description"), f"{w}.description", problems),
+                    "image": _image(session, opt.get("image"), f"{w}.image", problems, warnings),
                     "recommended": opt.get("recommended") is True})
     if sum(o["recommended"] for o in out) > 1:
         problems.append(f"{where}: at most one option can be recommended")
     elif out and not any(o["recommended"] for o in out):
         warnings.append(f"{where}: no option is recommended; the board will leave it unpicked")
     return out
+
+
+def _shown(img: dict | None) -> bool:
+    return bool(img and img["exists"])
+
+
+def _check_pictures(f: dict, w: str, problems: list[str]) -> None:
+    """The owner judges a fix by looking at it: each one they can queue has a picture, and one about the interface has
+    at least two proposals to choose from, each with its own."""
+    pictured = [o for o in f["options"] if _shown(o["image"])]
+    if f["ui"] is None:
+        problems.append(f"{w}.ui: required, true when the fix changes what the person sees or does on screen, else false")
+    elif f["ui"] and (len(f["options"]) < MIN_UI_OPTIONS or len(pictured) < len(f["options"])):
+        problems.append(f"{w}.options: an interface finding needs at least {MIN_UI_OPTIONS} proposals, each with an "
+                        "image (afkmode talk mockup makes one)")
+    elif not f["ui"] and not f["no_preview"] and not _shown(f["fix_preview_image"]) and (
+            not pictured or len(pictured) < len(f["options"])):
+        problems.append(f"{w}: show the fix, with fix_preview_image or an image on every option (afkmode talk mockup "
+                        "makes one), or say in no_preview why there is nothing to see")
 
 
 def _highlights(value, ids: set, problems: list[str], warnings: list[str]) -> dict:
@@ -196,6 +220,11 @@ def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
     schema = raw.get("schema", SCHEMA)
     if schema != SCHEMA:
         problems.append(f"schema: {schema!r} is not supported (expected {SCHEMA})")
+    # Each round of the same session keeps its own choices, so an answered note does not come back.
+    round_no = raw.get("round", 1)
+    if isinstance(round_no, bool) or not isinstance(round_no, int) or not 1 <= round_no <= 99:
+        problems.append("round: must be a whole number, 1 or more")
+        round_no = 1
     findings, ids = [], set()
     for n, f in enumerate(raw["findings"]):
         if not isinstance(f, dict):
@@ -222,6 +251,10 @@ def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
         size = _text(f.get("size"), f"{w}.size", problems, required=actionable)
         if size and size not in SIZES:
             problems.append(f"{w}.size: must be one of {', '.join(SIZES)}")
+        ui = f.get("ui")
+        if ui is not None and not isinstance(ui, bool):
+            problems.append(f"{w}.ui: must be true or false")
+            ui = False
         findings.append({
             "id": fid, "section": section, "title": title,
             "kind": _text(f.get("kind"), f"{w}.kind", problems, required=True),
@@ -233,12 +266,15 @@ def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
             "full_image": _image(session, f.get("full_image"), f"{w}.full_image", problems, warnings),
             "fix_preview_image": _image(session, f.get("fix_preview_image"), f"{w}.fix_preview_image", problems,
                                         warnings),
+            "no_preview": _text(f.get("no_preview"), f"{w}.no_preview", problems), "ui": ui,
             "proposed_fix": _text(f.get("proposed_fix"), f"{w}.proposed_fix", problems, required=actionable),
             "cause": _text(f.get("cause"), f"{w}.cause", problems),
-            "options": _options(f.get("options"), f"{w}.options", problems, warnings),
+            "options": _options(session, f.get("options"), f"{w}.options", problems, warnings),
             "existing_issue": (_refs(f.get("existing_issue"), f"{w}.existing_issue", problems) or [""])[0],
             "depends_on": _refs(f.get("depends_on"), f"{w}.depends_on", problems),
         })
+        if actionable:
+            _check_pictures(findings[-1], w, problems)
     highlights = _highlights(raw.get("highlights"), ids, problems, warnings)
     session_id = _text(raw.get("session_id"), "session_id", problems)
     if not findings and not problems:
@@ -247,7 +283,7 @@ def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
         raise FindingsError(problems + [f"(warning) {w}" for w in warnings])
     meta = sessions.read_json(session / "session.json", {}) or {}
     project = meta.get("project") or {}
-    doc = {"session_id": session_id or meta.get("session_id") or session.name,
+    doc = {"round": round_no, "session_id": session_id or meta.get("session_id") or session.name,
            "project": project.get("name") or "", "branch": project.get("branch") or "",
            "commit": (project.get("commit") or "")[:10],
            "duration_s": (meta.get("recording") or {}).get("duration_s"), "highlights": highlights, "findings": findings}
@@ -264,24 +300,44 @@ def _before(f: dict) -> dict | None:
     return f["full_image"] or f["issue_image"]
 
 
+def _views(f: dict) -> list[dict]:
+    """Every picture of a finding, in the order the image viewer shows them."""
+    views = [{"key": "before", "label": "Now", "src": _before(f)["src"]}] if _shown(_before(f)) else []
+    if _shown(f["fix_preview_image"]):
+        views.append({"key": "after", "label": "Fix preview", "src": f["fix_preview_image"]["src"]})
+    return views + [{"key": f"option:{o['id']}", "label": f"{o['id']}. {o['label']}", "src": o["image"]["src"]}
+                    for o in f["options"] if _shown(o["image"])]
+
+
+def _fix_view(f: dict) -> dict | None:
+    """The picture that stands for the fix: its preview, else the recommended option's, else the first option's."""
+    fixes = [v for v in _views(f) if v["key"] != "before"]
+    rec = next((f"option:{o['id']}" for o in f["options"] if o["recommended"]), None)
+    return next((v for v in fixes if v["key"] in ("after", rec)), fixes[0] if fixes else None)
+
+
 def _thumb(f: dict, which: str, small: bool = False) -> str:
-    img = f["issue_image"] if which == "before" else f["fix_preview_image"]
-    label = "Issue" if which == "before" else "Fix preview"
+    label = "Now" if which == "before" else "Fix"
     cls = "thumb small" if small else "thumb"
-    if not img or not img["exists"]:
-        reason = "No image" if not img else "Image missing"
-        if which == "before" and _before(f) and _before(f)["exists"]:
-            img = _before(f)                                    # only the full frame exists: show it
-        else:
-            return f'<div class="{cls} empty" title="{_e(img["path"]) if img else ""}"><span>{reason}</span></div>'
-    view = "before" if which == "before" else "after"
-    caption = "" if small else f'<span class="cap">{label}</span>'
-    return (f'<button type="button" class="{cls}" data-lightbox="{view}" aria-label="{label}: open full size">'
-            f'<img src="{img["src"]}" alt="{label}: {_e(f["title"])}" loading="lazy">{caption}</button>')
+    if which == "before":
+        # Without a crop, the full frame.
+        img = f["issue_image"] if _shown(f["issue_image"]) else _before(f) if _shown(_before(f)) else None
+        missing = f["issue_image"] or f["full_image"]
+        src, view = img and img["src"], "before"
+        reason = "Image missing" if missing else "No image"
+    else:
+        shown = _fix_view(f)
+        src, view = shown and shown["src"], shown and shown["key"]
+        reason = f["no_preview"] or "No preview"
+    if not src:
+        return f'<div class="{cls} empty"><span>{_e(reason)}</span></div>'
+    mark = " data-fix" if which == "after" else ""
+    return (f'<button type="button" class="{cls}" data-lightbox="{_e(view)}"{mark} aria-label="{label}: open full size">'
+            f'<img src="{src}" alt="{label}: {_e(f["title"])}" loading="lazy"><span class="cap">{label}</span></button>')
 
 
 def _tags(f: dict) -> str:
-    parts = [f["kind"], f["size"], (f"P{f['priority']}" if f["priority"].isdigit() else f["priority"])]
+    parts = [f["kind"], (f"P{f['priority']}" if f["priority"].isdigit() else f["priority"])]
     return "".join(f'<span class="tag">{_e(p)}</span>' for p in parts if p)
 
 
@@ -300,10 +356,16 @@ def _options_html(f: dict) -> str:
     for o in f["options"]:
         rec = '<span class="rec">Recommended</span>' if o["recommended"] else ""
         desc = f'<span class="odesc">{_e(o["description"])}</span>' if o["description"] else ""
-        cards.append(f'<button type="button" class="option" data-option="{_e(o["id"])}" aria-pressed="false">'
-                     f'<span class="ohead"><span class="oid">{_e(o["id"])}</span>'
-                     f'<span class="olabel">{_e(o["label"])}</span>{rec}</span>{desc}</button>')
-    return (f'<div class="options" role="group" aria-label="Options">{"".join(cards)}</div>'
+        # The picture is part of the button: clicking it picks the option. Its corner opens it full size.
+        shown = _shown(o["image"])
+        pic = f'<img class="opic" src="{o["image"]["src"]}" alt="{_e(o["label"])}" loading="lazy">' if shown else ""
+        zoom = (f'<button type="button" class="ozoom" data-lightbox="option:{_e(o["id"])}" '
+                f'aria-label="{_e(o["label"])}: open full size" title="Open full size">&#x2922;</button>' if shown else "")
+        cards.append(f'<div class="ocard"><button type="button" class="option" data-option="{_e(o["id"])}" '
+                     f'aria-pressed="false">{pic}<span class="ohead"><span class="oid">{_e(o["id"])}</span>'
+                     f'<span class="olabel">{_e(o["label"])}</span>{rec}</span>{desc}</button>{zoom}</div>')
+    pictured = " pictured" if any(_shown(o["image"]) for o in f["options"]) else ""
+    return (f'<div class="options{pictured}" role="group" aria-label="Options">{"".join(cards)}</div>'
             '<p class="option-status" role="status" hidden>No option picked</p>')
 
 
@@ -325,6 +387,12 @@ def _decide(f: dict) -> str:
     return f'<div class="decide" role="group" aria-label="Decision for {_e(f["id"])}">{buttons}</div>'
 
 
+def _size(f: dict) -> str:
+    """The difficulty the task is queued with (it picks the model). Pressing it changes it."""
+    return ('<button type="button" class="size" data-size title="Queue difficulty: it picks the model that does the '
+            'task. Click to change (L)"></button>')
+
+
 def _mic(f: dict) -> str:
     """Hidden until the page finds that the browser can recognize speech on this machine."""
     return (f'<button type="button" class="mic" hidden aria-pressed="false" aria-label="Dictate a note for {_e(f["id"])}" '
@@ -340,7 +408,9 @@ def _note(f: dict, always: bool) -> str:
 
 
 def _card(f: dict) -> str:
-    thumbs = _thumb(f, "before") + (_thumb(f, "after") if f["fix_preview_image"] else "")
+    # Pictures of the options are on their buttons.
+    options_pictured = any(_shown(o["image"]) for o in f["options"])
+    thumbs = _thumb(f, "before") + (_thumb(f, "after") if _shown(f["fix_preview_image"]) or not options_pictured else "")
     fix = f'<p class="fix"><b>Proposed</b> {_e(f["proposed_fix"])}</p>' if f["proposed_fix"] else ""
     return (f'<article class="item card" id="f-{_e(f["id"])}" data-id="{_e(f["id"])}" '
             f'data-default="{DEFAULT_DECISION[f["section"]]}" data-note-always="1">'
@@ -348,12 +418,11 @@ def _card(f: dict) -> str:
             f'<header class="head"><span class="fid">{_e(f["id"])}</span><h3>{_e(f["title"])}</h3>'
             f'<span class="tags">{_tags(f)}</span></header>'
             f'{_quote(f)}{fix}{_options_html(f)}{_facts(f)}'
-            f'<div class="controls">{_decide(f)}{_mic(f)}</div>{_note(f, True)}</div></article>')
+            f'<div class="controls">{_decide(f)}{_size(f)}{_mic(f)}</div>{_note(f, True)}</div></article>')
 
 
 def _row(f: dict) -> str:
-    badge = ('<button type="button" class="badge" data-lightbox="after">Fix preview</button>'
-             if f["fix_preview_image"] and f["fix_preview_image"]["exists"] else "")
+    fix = _thumb(f, "after", small=True) if f["section"] != "no_action" else ""
     full = _before(f)
     big = (f'<button type="button" class="full" data-lightbox="before"><img src="{full["src"]}" '
            f'alt="Screenshot: {_e(f["title"])}" loading="lazy"></button>' if full and full["exists"] else "")
@@ -362,12 +431,12 @@ def _row(f: dict) -> str:
     line = _e(f["proposed_fix"]) or "&nbsp;"
     return (f'<article class="item row" id="f-{_e(f["id"])}" data-id="{_e(f["id"])}" '
             f'data-default="{DEFAULT_DECISION[f["section"]]}">'
-            f'<div class="row-main">{_thumb(f, "before", small=True)}'
+            f'<div class="row-main"><div class="row-thumbs">{_thumb(f, "before", small=True)}{fix}</div>'
             f'<button type="button" class="expand" aria-expanded="false">'
             f'<span class="row-title"><span class="fid">{_e(f["id"])}</span><span class="title">{_e(f["title"])}</span>'
             f'</span><span class="line">{line}</span></button>'
-            f'<span class="tags">{badge}{_tags(f)}</span>'
-            f'<div class="controls">{_decide(f)}<button type="button" class="note-btn" '
+            f'<span class="tags">{_tags(f)}</span>'
+            f'<div class="controls">{_decide(f)}{_size(f)}<button type="button" class="note-btn" '
             f'aria-label="Add a note" title="Add a note">Note</button>{_mic(f)}</div></div>'
             f'{detail}{_note(f, False)}</article>')
 
@@ -392,22 +461,24 @@ def _script_json(data) -> str:
             .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
 
 
-def render(doc: dict, phone: bool = False) -> str:
+def _store_id(doc: dict) -> str:
+    return doc["session_id"] + (f"_round{doc['round']}" if doc["round"] > 1 else "")
+
+
+def render(doc: dict, online: bool = False) -> str:
     findings = doc["findings"]
     by = {s: [f for f in findings if f["section"] == s] for s in SECTIONS}
     data = {
-        "session": doc["session_id"], "phone": phone,
+        "session": doc["session_id"], "store": _store_id(doc), "online": online,
         "findings": [{
             "id": f["id"], "key": hashlib.sha256(json.dumps(f, sort_keys=True).encode()).hexdigest()[:16],
             "title": f["title"], "def": DEFAULT_DECISION[f["section"]],
             "options": [o["id"] for o in f["options"]],
             "rec": next((o["id"] for o in f["options"] if o["recommended"]), None),
-            "before": _before(f)["src"] if _before(f) and _before(f)["exists"] else None,
-            "after": f["fix_preview_image"]["src"] if f["fix_preview_image"] and f["fix_preview_image"]["exists"]
-            else None,
+            "size": f["size"] or "high", "views": _views(f),
         } for f in findings],
     }
-    head = [doc["project"], doc["session_id"]]
+    head = [doc["project"], doc["session_id"], f"round {doc['round']}" if doc["round"] > 1 else ""]
     if doc["branch"] or doc["commit"]:
         head.append(" ".join(x for x in (doc["branch"], doc["commit"] and f"@ {doc['commit']}") if x))
     if doc["duration_s"]:
@@ -436,9 +507,9 @@ def render(doc: dict, phone: bool = False) -> str:
                      f'<span class="count">{len(by["no_action"])}</span></h2><span class="hint">Dropped unless you '
                      f'change them.</span></summary><div class="rows">'
                      f'{"".join(_row(f) for f in by["no_action"])}</div></details>')
-    return (TEMPLATE.replace("{{HEAD}}", PHONE_HEAD if phone else LOCAL_HEAD)
-            .replace("{{PICTURES}}", PHONE_PICTURES if phone else "")
-            .replace("{{SUBMIT}}", PHONE_SUBMIT if phone else LOCAL_SUBMIT)
+    return (TEMPLATE.replace("{{HEAD}}", PAGE_HEAD if online else LOCAL_HEAD)
+            .replace("{{PICTURES}}", PAGE_PICTURES if online else "")
+            .replace("{{SUBMIT}}", PAGE_SUBMIT if online else LOCAL_SUBMIT)
             .replace("{{TITLE}}", _e(f"Triage · {doc['project'] or doc['session_id']}"))
             .replace("{{SUB}}", sub).replace("{{SECTIONS}}", "".join(parts))
             .replace("{{STYLE}}", STYLE).replace("{{SCRIPT}}", SCRIPT).replace("{{DATA}}", _script_json(data)))
@@ -458,37 +529,49 @@ def build(session: Path, open_browser: bool = True) -> dict:
             "warnings": warnings}
 
 
-def build_phone(session: Path, folder: Path | None = None) -> dict:
-    """Write the board as one file, ``index.html`` in ``folder`` (default: ``triage-phone/`` in the session), and
+def _pack(path: Path) -> str:
+    """A picture as a small data URL. An animation stays one."""
+    from PIL import Image, ImageSequence
+
+    packed = io.BytesIO()
+    with Image.open(path) as im:
+        if getattr(im, "is_animated", False):
+            frames, times = [], []
+            for frame in ImageSequence.Iterator(im):
+                times.append(frame.info.get("duration", 100))
+                small = frame.convert("RGB")
+                small.thumbnail((PAGE_ANIMATION_WIDTH, PAGE_ANIMATION_WIDTH), Image.LANCZOS)
+                frames.append(small)
+            frames[0].save(packed, "WEBP", save_all=True, append_images=frames[1:], duration=times, loop=0, quality=72,
+                           method=4)
+        else:
+            small = im.convert("RGB")
+            small.thumbnail((PAGE_IMAGE_WIDTH, PAGE_IMAGE_WIDTH), Image.LANCZOS)
+            small.save(packed, "WEBP", quality=78, method=6)
+    return "data:image/webp;base64," + base64.b64encode(packed.getvalue()).decode("ascii")
+
+
+def build_page(session: Path, folder: Path | None = None) -> dict:
+    """Write the board as one file, ``index.html`` in ``folder`` (default: ``triage-page/`` in the session), and
     return what an agent needs to publish it. The images the board shows are packed inside, scaled down for a mobile
     connection; nothing else of the session leaves it. ``folder`` is for an agent that may only publish from its own
     project's folders."""
-    from PIL import Image
-
     doc, warnings = load(session)
-    out = (folder or session / PHONE_DIR).resolve()
+    out = (folder or session / PAGE_DIR).resolve()
     out.mkdir(parents=True, exist_ok=True)
     images: dict[str, str] = {}
     for f in doc["findings"]:
-        for key in ("issue_image", "full_image", "fix_preview_image"):
-            img = f[key]
-            if not img or not img["exists"]:
-                continue
-            if img["src"] not in images:
-                with Image.open(session / img["path"]) as im:
-                    small = im.convert("RGB")
-                small.thumbnail((PHONE_IMAGE_WIDTH, PHONE_IMAGE_WIDTH), Image.LANCZOS)
-                packed = io.BytesIO()
-                small.save(packed, "WEBP", quality=78, method=6)
-                images[img["src"]] = "data:image/webp;base64," + base64.b64encode(packed.getvalue()).decode("ascii")
-    text = render(doc, phone=True)
+        for img in (f["issue_image"], f["full_image"], f["fix_preview_image"], *(o["image"] for o in f["options"])):
+            if _shown(img) and img["src"] not in images:
+                images[img["src"]] = _pack(session / img["path"])
+    text = render(doc, online=True)
     # Each picture is stored once; the script gives it to every element that shows it.
-    text = text.replace('<img src="', '<img data-src="').replace("{{IMAGES}}", json.dumps(images))
+    text = re.sub(r'(<img(?: class="opic")?) src="', r'\1 data-src="', text).replace("{{IMAGES}}", json.dumps(images))
     page = out / "index.html"
     page.write_text(text, encoding="utf-8", newline="\n")
     return {"title": f"Triage: {doc['project'] or doc['session_id']}",
             "files": [{"as": "index.html", "path": str(page)}],
-            "capabilities": PHONE_CAPABILITIES, "decisions": f"triage/{doc['session_id']}",
+            "capabilities": PAGE_CAPABILITIES, "decisions": f"triage/{_store_id(doc)}",
             "bytes": page.stat().st_size, "findings": len(doc["findings"]), "warnings": warnings}
 
 
@@ -592,13 +675,13 @@ def thumbnail(session: Path, fid: str, t: float | None = None, image: str | None
 LOCAL_HEAD = """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">"""
 
 # The page's host sets the content security policy of a published board.
-PHONE_HEAD = """<meta name="claude:search" content="A triage board: a list of playtest findings with screenshots and proposed fixes. The owner sets each one to Queue, Discuss or Drop, picks options, adds notes and sends the decisions.">"""
+PAGE_HEAD = """<meta name="claude:search" content="A triage board: a list of playtest findings with screenshots and proposed fixes. The owner sets each one to Queue, Discuss or Drop, picks options, adds notes and sends the decisions.">"""
 
-PHONE_PICTURES = """<script id="images" type="application/json">{{IMAGES}}</script>
+PAGE_PICTURES = """<script id="images" type="application/json">{{IMAGES}}</script>
 """
 
 LOCAL_SUBMIT = """<button type="button" class="submit" data-copy>Copy triage decisions</button>"""
-PHONE_SUBMIT = """<button type="button" class="link" data-copy>Copy</button>
+PAGE_SUBMIT = """<button type="button" class="link" data-copy>Copy</button>
   <button type="button" class="submit" data-send>Send decisions</button>"""
 
 TEMPLATE = """<!doctype html>
@@ -612,7 +695,7 @@ TEMPLATE = """<!doctype html>
 </head>
 <body>
 <header class="top"><h1>Triage Board</h1><p class="sub">{{SUB}}</p>
-<p class="keys"><kbd>J</kbd> <kbd>K</kbd> next, previous &middot; <kbd>Q</kbd> Queue &middot; <kbd>D</kbd> Discuss &middot; <kbd>X</kbd> Drop &middot; <kbd>1</kbd>&ndash;<kbd>9</kbd> option &middot; <kbd>N</kbd> note, <kbd>Esc</kbd> to leave it<span class="mic-key" hidden> &middot; <kbd>S</kbd> speak</span> &middot; <kbd>E</kbd> details &middot; <kbd>I</kbd> image</p></header>
+<p class="keys"><kbd>J</kbd> <kbd>K</kbd> next, previous &middot; <kbd>Q</kbd> Queue &middot; <kbd>D</kbd> Discuss &middot; <kbd>X</kbd> Drop &middot; <kbd>1</kbd>&ndash;<kbd>9</kbd> option &middot; <kbd>L</kbd> difficulty &middot; <kbd>N</kbd> note, <kbd>Esc</kbd> to leave it<span class="mic-key" hidden> &middot; <kbd>S</kbd> speak</span> &middot; <kbd>E</kbd> details &middot; <kbd>I</kbd> image</p></header>
 <main>{{SECTIONS}}</main>
 <footer class="bar">
   <div class="counts" aria-live="polite"><b data-count="queue">0</b> Queue &middot; <b data-count="discuss">0</b> Discuss &middot; <b data-count="drop">0</b> Drop<span class="changed-count" hidden></span></div>
@@ -624,17 +707,10 @@ TEMPLATE = """<!doctype html>
 <dialog id="lightbox" aria-label="Image viewer">
   <div class="lb-head">
     <strong class="lb-title"></strong>
-    <div class="tabs" role="tablist">
-      <button type="button" role="tab" data-tab="before">Screenshot (Before)</button>
-      <button type="button" role="tab" data-tab="after">Fix Preview (After)</button>
-      <button type="button" role="tab" data-tab="side">Side-by-Side</button>
-    </div>
+    <div class="tabs" role="tablist"></div>
     <button type="button" class="lb-close" aria-label="Close">&times;</button>
   </div>
-  <div class="lb-body">
-    <figure class="pane" data-pane="before"><img alt="Screenshot (before)"><figcaption>Screenshot (Before)</figcaption></figure>
-    <figure class="pane" data-pane="after"><img alt="Fix preview (after)"><figcaption>Fix Preview (After)</figcaption></figure>
-  </div>
+  <div class="lb-body"></div>
 </dialog>
 <script id="triage-data" type="application/json">{{DATA}}</script>
 {{PICTURES}}<script>{{SCRIPT}}</script>
@@ -674,9 +750,10 @@ font-size:12px;text-align:center;color:var(--ink)}.hint{margin:0;color:var(--mut
 overflow:hidden;background:#000;cursor:zoom-in}
 .thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .thumb .cap{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.7);color:#fff;font-size:11px;padding:1px 6px;border-radius:4px}
-.thumb.small{width:104px;height:66px;border-radius:6px}
+.thumb.small{width:104px;height:66px;border-radius:6px}.thumb.small .cap{left:3px;bottom:3px;font-size:10px;padding:0 4px}
+.row-thumbs{display:flex;gap:4px;flex:none}
 .thumb.empty{display:flex;align-items:center;justify-content:center;background:repeating-linear-gradient(45deg,var(--bg),var(--bg) 6px,var(--panel) 6px,var(--panel) 12px);
-color:var(--muted);font-size:12px;cursor:default}
+color:var(--muted);font-size:12px;text-align:center;padding:4px;cursor:default}
 .body{flex:1;min-width:0}
 .head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.head h3{margin:0;font-size:16px}
 .fid{font:600 11px ui-monospace,Consolas,monospace;color:var(--muted);border:1px solid var(--line);border-radius:4px;padding:0 4px}
@@ -684,15 +761,19 @@ color:var(--muted);font-size:12px;cursor:default}
 .changed-count,.item.changed .fid::after{color:var(--d);font-weight:600}.changed-count{font-size:13px}
 .item.changed .fid::after{content:" changed"}
 .tag{font-size:11px;color:var(--muted);background:var(--bg);border:1px solid var(--line);border-radius:4px;padding:0 5px}
-.badge{font-size:11px;color:var(--accent);background:transparent;border:1px solid var(--accent);border-radius:4px;padding:0 5px;cursor:zoom-in}
 .quote{margin:8px 0;padding:2px 0 2px 10px;border-left:3px solid var(--line);color:var(--muted);font-style:italic}
 .quote time{font-style:normal;font-family:ui-monospace,Consolas,monospace;font-size:12px}
 .fix{margin:6px 0}.fix b,.fact b{display:inline-block;min-width:74px;color:var(--muted);font-weight:600;font-size:12px}
 .fact{margin:4px 0;font-size:13px}
 .options{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px;margin:10px 0}
-.option{text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit}
+.options.pictured{grid-template-columns:repeat(auto-fill,minmax(270px,1fr))}
+.ocard{position:relative;display:flex}.option{flex:1;min-width:0;display:flex;flex-direction:column;text-align:left;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);cursor:pointer;font:inherit}
 .option:hover{border-color:var(--accent)}
 .option[aria-pressed=true]{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);background:var(--panel)}
+.opic{width:100%;aspect-ratio:16/10;object-fit:contain;background:#000;border-radius:5px;margin-bottom:7px}
+.ozoom{position:absolute;top:13px;right:15px;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:rgba(0,0,0,.62);color:#fff;font-size:15px;line-height:1;cursor:zoom-in}
+.size{border:0;background:none;color:var(--muted);font:inherit;font-size:12px;padding:4px 2px;cursor:pointer;text-decoration:underline dotted;text-underline-offset:3px}
+.size:hover{color:var(--accent)}.size.edited{color:var(--accent);font-weight:600}
 .option-status{margin:0 0 8px;color:var(--muted);font-size:12px}
 .ohead{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.oid{font:600 12px ui-monospace,Consolas,monospace;color:var(--accent)}
 .olabel{font-weight:600}.odesc{display:block;margin-top:2px;color:var(--muted);font-size:13px}
@@ -713,7 +794,7 @@ background:var(--bg);color:var(--ink);padding:6px 8px;font:inherit;font-size:13p
 .row-title{display:flex;gap:8px;align-items:center}.row-title .title{font-weight:600}
 .line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:13px}
 .expand[aria-expanded=true] .line{white-space:normal}
-.row .tags{flex:none;max-width:260px;justify-content:flex-end}
+.row .tags{flex:none;max-width:200px;justify-content:flex-end}
 .note-btn{border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:6px;padding:4px 8px;font:inherit;font-size:12px;cursor:pointer}
 .mic{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line);background:var(--panel);color:var(--muted);border-radius:6px;
 padding:4px 8px;font:inherit;font-size:12px;cursor:pointer}.mic svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round}
@@ -744,7 +825,7 @@ dialog::backdrop{background:rgba(0,0,0,.72)}
 .pane{margin:0;flex:1;display:flex;flex-direction:column;align-items:center;min-width:0}
 .pane img{max-width:100%;max-height:calc(94vh - 110px);object-fit:contain;border-radius:6px;background:#000}
 .pane figcaption{margin-top:6px;color:var(--muted);font-size:12px}
-.lb-body:not(.side) figcaption{display:none}
+.lb-body:not(.side) figcaption{display:none}.lb-body.side{flex-wrap:wrap}.lb-body.side .pane{flex:1 1 40%}
 .pane img{cursor:zoom-in}.pane.zoom{align-items:flex-start;overflow:auto}
 .pane.zoom img{cursor:zoom-out;max-width:none;width:max(200%,1100px);max-height:none}
 @media (max-width:760px){
@@ -753,16 +834,16 @@ body{font-size:16px;padding-bottom:128px}
 .sec{margin:20px 0}.item{scroll-margin:12px 0 140px}
 .card{flex-direction:column;gap:12px;padding:12px}
 .thumbs{width:100%}.card .thumb{flex:1;min-width:0;width:auto;height:auto;aspect-ratio:16/10}
-.head h3{font-size:18px}.head .tags{margin-left:0;flex-basis:100%}.tag,.badge{font-size:13px;padding:2px 7px}
+.head h3{font-size:18px}.head .tags{margin-left:0;flex-basis:100%}.tag{font-size:13px;padding:2px 7px}
 .fix b,.fact b{display:block;font-size:13px}.fact,.odesc,.option-status,.hint,.line{font-size:15px}
-.options{grid-template-columns:minmax(0,1fr)}.option{padding:12px}.rec{font-size:12px}
+.options,.options.pictured{grid-template-columns:minmax(0,1fr)}.option{padding:12px}.ozoom{width:44px;height:44px}.rec{font-size:12px}
 .controls,.row .controls{width:100%;margin:10px 0 0;flex-wrap:wrap}
 .decide{flex:1 1 100%;display:flex}.seg{flex:1;min-height:46px;font-size:16px;font-weight:600}
 .note,.payload{font-size:16px}.note{min-height:64px;padding:10px}
-.row{padding:10px}.row-main{display:grid;grid-template-columns:104px minmax(0,1fr);gap:0 12px;align-items:start}
+.row{padding:10px}.row-main{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;align-items:start}
 .row-title{align-items:flex-start}.row-title .fid{flex:none;margin-top:3px}.row .line{white-space:normal;margin-top:4px}
 .row .tags{grid-column:1/-1;max-width:none;justify-content:flex-start;margin-top:8px}.row .controls{grid-column:1/-1}
-.note-btn,.mic{min-height:44px;padding:8px 14px;font-size:15px}
+.note-btn,.mic,.size{min-height:44px;padding:8px 14px;font-size:15px}
 .detail,.row .note-wrap{padding-left:0}.detail{flex-direction:column}.full{max-width:100%}
 .link{min-height:44px;padding:0 6px;font-size:15px}
 .bar{gap:4px 12px;padding:10px 12px}.counts{flex:1 1 auto;font-size:14px}.counts b{font-size:16px}
@@ -770,7 +851,7 @@ body{font-size:16px;padding-bottom:128px}
 dialog{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border-radius:0}
 dialog[open]{display:flex;flex-direction:column}
 .lb-head{flex-wrap:wrap;gap:8px}.lb-title{order:0}.lb-close{order:1;min-width:44px;min-height:44px}.tabs{order:2;flex:1 1 100%}
-.tabs button{flex:1;min-height:44px;font-size:14px}
+.tabs{overflow-x:auto}.tabs button{flex:1;min-height:44px;font-size:14px;white-space:nowrap}
 .lb-body{flex:1;max-height:none;min-height:0;padding:8px;align-items:center}.lb-body.side{flex-direction:column;justify-content:flex-start}
 .pane{width:100%;max-height:100%}.lb-body.side .pane{flex:none;max-height:none}.pane img{max-height:none}
 }
@@ -784,7 +865,7 @@ SCRIPT = r"""
   const DROP_HINT = "Why drop this? (optional \u2014 archived so future reviews don't repeat it)";
   const data = JSON.parse(document.getElementById('triage-data').textContent);
   const byId = new Map(data.findings.map(f => [f.id, f]));
-  const storeKey = 'afkmode-triage:' + data.session;
+  const storeKey = 'afkmode-triage:' + data.store;
   const packed = document.getElementById('images');        // a published board carries its pictures
   const pictures = packed ? JSON.parse(packed.textContent) : {};
   document.querySelectorAll('img[data-src]').forEach(i => { i.src = pictures[i.dataset.src]; });
@@ -792,7 +873,9 @@ SCRIPT = r"""
   const read = key => { try { return JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (e) { return {}; } };
   // k: the finding's content (its key) that the choices were made on. A finding reworked since then starts over from
   // its defaults, keeps the note, and stays marked as changed until the owner decides on it again.
-  const fresh = f => ({d: f.def, o: f.rec || null, n: '', k: f.key});
+  const SIZES = ['low', 'high'];         // what the button goes through; a finding proposed as another size keeps it too
+  const sizes = f => SIZES.includes(f.size) ? SIZES : [...SIZES, f.size];
+  const fresh = f => ({d: f.def, o: f.rec || null, z: f.size, n: '', k: f.key});
   function take(f, saved) {
     const s = saved || {};
     const base = fresh(f);
@@ -800,6 +883,7 @@ SCRIPT = r"""
     state[f.id] = {
       d: same && DECISIONS.includes(s.d) ? s.d : base.d,
       o: same && f.options.includes(s.o) ? s.o : base.o,
+      z: same && sizes(f).includes(s.z) ? s.z : base.z,
       n: typeof s.n === 'string' ? s.n : base.n,
       k: typeof s.k === 'string' ? s.k : base.k,
     };
@@ -821,6 +905,16 @@ SCRIPT = r"""
     el.classList.toggle('changed', s.k !== byId.get(id).key);
     el.querySelectorAll('[data-decide]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.decide === s.d)));
     el.querySelectorAll('[data-option]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.option === s.o)));
+    const size = el.querySelector('[data-size]');
+    size.hidden = s.d === 'drop';
+    size.textContent = s.z + ' difficulty';
+    size.classList.toggle('edited', s.z !== byId.get(id).size);
+    // The small picture of the fix follows the picked option.
+    const fix = el.querySelector('[data-fix]'), pick = byId.get(id).views.find(v => v.key === 'option:' + s.o);
+    if (fix && pick && fix.dataset.lightbox !== pick.key) {
+      fix.dataset.lightbox = pick.key;
+      fix.querySelector('img').src = pictures[pick.src] || pick.src;
+    }
     el.querySelectorAll('.option-status').forEach(status => { status.hidden = Boolean(s.o); });
     const note = el.querySelector('.note');
     if (note && note.value !== s.n) note.value = s.n;
@@ -844,15 +938,17 @@ SCRIPT = r"""
 
   function payload() {
     const out = {triage: data.session, queue: [], discuss: [], drop: []};
-    const option = {}, note = {};
+    const option = {}, difficulty = {}, note = {};
     for (const f of data.findings) {
       const s = state[f.id];
       out[s.d].push(f.id);
       if (s.d !== 'drop' && s.o) option[f.id] = s.o;
+      if (s.d !== 'drop') difficulty[f.id] = s.z;
       const n = s.n.trim();
       if (n) note[f.id] = n;
     }
     if (Object.keys(option).length) out.option = option;
+    if (Object.keys(difficulty).length) out.difficulty = difficulty;
     if (Object.keys(note).length) out.note = note;
     return JSON.stringify(out);
   }
@@ -862,8 +958,8 @@ SCRIPT = r"""
   function flash(text) { status.textContent = text; }
 
   // Dictation. processLocally keeps the audio on this machine: a browser that would send it to a server gets no button.
-  // A published page may not use the microphone; the phone's own keyboard dictates into the note box.
-  const SR = data.phone ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
+  // A published page may not use the microphone; the device's own dictation writes into the note box.
+  const SR = data.online ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
   const speech = {langs: [navigator.language || 'en-US'], processLocally: true};
   const MIC_ERRORS = {
     'not-allowed': 'The browser blocked the microphone. Allow it for this page, then try again.',
@@ -974,7 +1070,7 @@ SCRIPT = r"""
 
   // The published board keeps the choices in the page's own store, so every device of the owner and the agent see the
   // same ones. Until the store has answered, and whenever it cannot, they stay in this browser and Copy still works.
-  const cloud = data.phone ? (() => {
+  const cloud = data.online ? (() => {
     const unsentKey = storeKey + ':unsaved';
     const mine = new Set(Object.keys(read(unsentKey)).filter(id => byId.has(id)));   // changed here, not stored yet
     let doc = null, timer = 0, writing = null, thread = null, sentAt = '', first = true;
@@ -1021,7 +1117,7 @@ SCRIPT = r"""
     (async () => {
       const db = window.claude && window.claude.use ? await window.claude.use('db') : null;
       if (!db) { flash('Choices stay on this device. Use Copy, then paste in the chat.'); return; }
-      const ref = db.doc('triage/' + data.session);
+      const ref = db.doc('triage/' + data.store);
       ref.onSnapshot(snap => { if (!snap.metadata.fromCache) doc = ref; arrived(snap); },
         () => { doc = null; flash('Online saving stopped. Use Copy, then paste in the chat.'); });
     })().catch(() => flash('Choices stay on this device. Use Copy, then paste in the chat.'));
@@ -1068,19 +1164,27 @@ SCRIPT = r"""
   }
   function openLightbox(id, view) {
     const f = byId.get(id);
-    if (!f) return;
-    const imgs = {before: f.before, after: f.after};
-    if (!imgs[view]) view = imgs.before ? 'before' : 'after';
-    if (!imgs[view]) return;
+    if (!f || !f.views.length) return;
+    if (!f.views.some(v => v.key === view)) view = f.views[0].key;
     lb.querySelector('.lb-title').textContent = id + ' \u00b7 ' + f.title;
-    lb.querySelectorAll('.pane').forEach(p => {
-      const src = imgs[p.dataset.pane];
-      const img = p.querySelector('img');
-      if (src) img.src = pictures[src] || src; else img.removeAttribute('src');
-    });
-    lb.querySelector('[data-tab=before]').hidden = !f.before;
-    lb.querySelector('[data-tab=after]').hidden = !f.after;
-    lb.querySelector('[data-tab=side]').hidden = !(f.before && f.after);
+    const tabs = f.views.length > 1 ? [...f.views, {key: 'side', label: 'Side by side'}] : [];
+    lb.querySelector('.tabs').replaceChildren(...tabs.map(v => {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.setAttribute('role', 'tab');
+      tab.dataset.tab = v.key;
+      tab.textContent = v.label;
+      return tab;
+    }));
+    lbBody.replaceChildren(...f.views.map(v => {
+      const pane = document.createElement('figure'), img = document.createElement('img'), cap = document.createElement('figcaption');
+      pane.className = 'pane';
+      pane.dataset.pane = v.key;
+      img.src = pictures[v.src] || v.src;
+      img.alt = cap.textContent = v.label;
+      pane.append(img, cap);
+      return pane;
+    }));
     show(view);
     if (typeof lb.showModal === 'function') lb.showModal(); else lb.setAttribute('open', '');
   }
@@ -1102,6 +1206,11 @@ SCRIPT = r"""
       render(id); counts(); save(id);
     } else if (t.dataset.option && id) {
       state[id].o = t.dataset.option;      // an option never changes the Queue / Discuss / Drop decision
+      state[id].k = byId.get(id).key;
+      render(id); counts(); save(id);
+    } else if ('size' in t.dataset && id) {
+      const all = sizes(byId.get(id));
+      state[id].z = all[(all.indexOf(state[id].z) + 1) % all.length];
       state[id].k = byId.get(id).key;
       render(id); counts(); save(id);
     } else if (t.dataset.lightbox && id) {
@@ -1171,7 +1280,7 @@ SCRIPT = r"""
     if (el) select(el, true);
   }
   const KEYS = {q: '[data-decide=queue]', d: '[data-decide=discuss]', x: '[data-decide=drop]', s: '.mic:not([hidden])',
-    e: '.expand', i: '[data-lightbox]'};
+    l: '[data-size]:not([hidden])', e: '.expand', i: '[data-lightbox]'};
   document.addEventListener('focusin', ev => {
     const el = ev.target.closest('.item');
     if (el) select(el);
