@@ -18,6 +18,24 @@ We build afkmode the same way (see [AGENTS.md](AGENTS.md)).
 - 🔐 **Permission prompts stall the agent.** Permission recovery steers it toward a simpler command instead of waiting for you.
 - 🔀 **Juggling several accounts.** The queue tracks each account's usage and picks the one with capacity to spare.
 - 🎙️ **Feedback is slow to write up.** With Point and Talk, you point at the screen and talk. afkmode turns the recording into separate findings, each with its own frames.
+- 🎚️ **You can't judge a fix from a description.** The Triage Board pictures each proposed fix. When timing, an amount or a gesture matters, it can include a playable preview: adjust the sliders, and your numbers go into the task.
+- 👀 **You lose track of what's running.** A Kanban board per repository shows what is queued, being worked on, waiting for you and done, across the queue and the Claude, Codex and Antigravity app threads linked to its cards.
+
+## 👀 See it
+
+These examples come from a game built with afkmode.
+
+**Decide by looking.** The Triage Board shows each finding with pictures of the possible fixes. Queue it, discuss it or drop it.
+
+![The Triage Board: a finding with a picture of the problem, two pictured fixes, a Play preview button and Queue, Discuss and Drop](docs/images/triage-board.png)
+
+**Adjust the fix before it is built.** Play the preview and move the sliders. The numbers you choose go into the task.
+
+![A playable preview: sliders change how long the area picture takes to fly into the Map button, its size and the bounce](docs/images/triage-preview.gif)
+
+**Follow the work.** The Kanban board shows what is queued, in progress, waiting for you and done.
+
+![The Kanban board with its five lanes: Backlog, Queued, Working, Waiting for you and Done](docs/images/kanban-board.png)
 
 ## 🧰 Tools
 
@@ -26,10 +44,12 @@ Use any of them on their own. All are in development.
 | Tool | What it does | Docs |
 |---|---|---|
 | 🤖 **Task queue** | Turns `[agent-task]` issues into checked commits on your branch: one worktree per task, with account selection, fix rounds and crash recovery. | [queue/README.md](queue/README.md) |
+| 📊 **Kanban board** | The queue's local dashboard, one board per repository. Queue or close issues, message a running queue agent, start a thread in the Claude, Codex or Antigravity app, read full logs and check each account's usage. Open it with `START_AGENT_QUEUE.cmd /dashboard`. | [queue/README.md](queue/README.md#dashboard) |
 | 🔍 **Project checks** | Runs your project's rules on what an agent changed. Existing problems are debt and don't block; new ones do. | [check/README.md](check/README.md) |
 | 🪝 **Session hooks** | Runs those checks when an agent stops, and steers it past permission prompts. Works in Claude Code and Codex. | [hooks/README.md](hooks/README.md) |
-| 🎙️ **Point and Talk** | Records your screen while you point and talk, then reviews the session as findings and turns the ones you approve into tasks. | [point-and-talk/README.md](point-and-talk/README.md) |
-| 🗂️ **Triage Desk** | An alternative to Point and Talk's default Triage Board: a local page where you decide a set of items one at a time, with their frames, related items, an agent's suggestion and the recording; your choices go to one file your project applies. | [triage-desk/README.md](triage-desk/README.md) |
+| 🎙️ **Point and Talk** | Records your screen while you point, draw and talk, then reviews the session as findings and turns the ones you approve into tasks. | [point-and-talk/README.md](point-and-talk/README.md) |
+| 🎚️ **Triage Board** | Where you review a Point and Talk session: queue, discuss or drop each finding, compare pictured options, play with adjustable previews, set the difficulty and dictate notes. It can also be a private claude.ai page, so you can triage from your phone. | [point-and-talk/README.md](point-and-talk/README.md#triage-board) |
+| 🗂️ **Triage Desk** | An alternative to the Triage Board: a local page where you decide a set of items one at a time, with their frames, related items, an agent's suggestion and the recording; your choices go to one file your project applies. | [triage-desk/README.md](triage-desk/README.md) |
 | 🧭 **Backlog discovery** | An agent skill you invoke now and then: it reads one project's notes, TODOs, agent sessions, issues and commits and suggests forgotten work, ranked, with sources. It never files or queues anything by itself. | [skills/backlog-discovery/README.md](skills/backlog-discovery/README.md) |
 | 📌 **Start issue** | A skill for Claude Code and Antigravity: `/start-issue <what you want>` files the issue, shows that thread as working on it on the queue's board, and does the work there. | [skills/start-issue/SKILL.md](skills/start-issue/SKILL.md) |
 | 🎮 **Godot pack** | Ready-made checks for Godot projects, such as missing resources and script parse errors, and a code map that lets agents explore without grepping. | [packs/godot/README.md](packs/godot/README.md) |
