@@ -16,7 +16,7 @@ const model = require('./model.js');
 const { createBoard, Refused, ACTIONS } = require('./board.js');
 
 const APP = 'afkmode-queue-dashboard';
-const VERSION = 9;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
+const VERSION = 10;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
 const DEFAULT_PORT = 8765;
 
 function parseArgs(argv) {
@@ -284,6 +284,10 @@ function main() {
       server.closeAllConnections?.();
     }, 500);
     timer.unref();
+    // Where this computer's board is, for a start that names no port (Start-QueueDashboard.ps1, skills/start-issue).
+    server.on('listening', () => {
+      try { fs.writeFileSync(path.join(opts.sharedState, 'dashboard', 'port'), String(server.address().port)); } catch (e) { log(`port not recorded: ${e.message}`); }
+    });
   }
   server.on('error', async (e) => {
     if (e.code === 'EADDRINUSE') {

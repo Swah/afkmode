@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   The dashboard (dashboard\server.js, Node.js) shows a board per registered project, with every
-  run's complete logs, at http://127.0.0.1:<Port>/ (default 8765). README.md, "Dashboard".
+  run's complete logs, at http://127.0.0.1:<Port>/ (default: where it last ran, else 8765). README.md, "Dashboard".
 
   Starting is idempotent: when the dashboard already answers on the port nothing new is started (only an
   older version is replaced), and
@@ -38,8 +38,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $app = 'afkmode-queue-dashboard'
 # VERSION in dashboard\server.js: a running server with a lower one is replaced. Raise both together.
-$serverVersion = 9
-if ($Port -le 0) { $Port = 8765 }
+$serverVersion = 10
 if (-not $SharedState) { $SharedState = [Environment]::GetEnvironmentVariable('AGENT_QUEUE_SHARED_STATE') }
 if (-not $SharedState) {
     $base = [Environment]::GetEnvironmentVariable('LOCALAPPDATA')
@@ -47,6 +46,12 @@ if (-not $SharedState) {
     $SharedState = Join-Path $base 'AgentQueue'
 }
 $SharedState = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($SharedState)
+if ($Port -le 0) {
+    # No port named: the one this computer's board last ran on, whatever project set it.
+    $Port = 8765
+    $last = 0
+    try { if ([int]::TryParse([IO.File]::ReadAllText((Join-Path $SharedState 'dashboard\port')).Trim(), [ref]$last) -and $last -gt 0 -and $last -le 65535) { $Port = $last } } catch { }
+}
 $url = "http://127.0.0.1:$Port/"
 
 function Say([string]$Text) { if (-not $Quiet) { Write-Host $Text } }

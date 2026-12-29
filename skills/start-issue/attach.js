@@ -25,9 +25,12 @@ async function main() {
   const repository = (/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(read('git', ['remote', 'get-url', 'origin'])) || [])[1];
   if (!repository) stop('This checkout has no GitHub origin.');
   const queue = JSON.parse(read('afkmode', ['config', '--json', '--section', 'queue', '--project', root])) || {};
-  const port = args[1] === '--port' ? Number(args[2]) : queue.Dashboard?.Port || 8765;
   const expand = (dir) => dir.replace(/%([^%]+)%/g, (all, name) => process.env[name] ?? all);
   const sharedState = process.env.AGENT_QUEUE_SHARED_STATE || (queue.SharedState ? expand(queue.SharedState) : path.join(process.env.LOCALAPPDATA, 'AgentQueue'));
+  // One board serves every project on this computer, so where it last ran comes before this project's own setting.
+  let last = 0;
+  try { last = Number(fs.readFileSync(path.join(sharedState, 'dashboard', 'port'), 'utf8')); } catch (e) { /* never ran */ }
+  const port = args[1] === '--port' ? Number(args[2]) : last || queue.Dashboard?.Port || 8765;
 
   // Does nothing when a current dashboard already runs. Its output is not read: the server would hold the pipe open.
   const env = { ...process.env };

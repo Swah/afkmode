@@ -125,7 +125,7 @@ Server diagnostics go to `<SharedState>\dashboard\server.log` when launched by t
 
 | `Dashboard.` key | Default | Meaning |
 |---|---|---|
-| `Port` | `8765` | Loopback port of the page. A port held by another program is reported, and the queue runs on without the dashboard. |
+| `Port` | `8765` | Loopback port of the page. A port held by another program is reported, and the queue runs on without the dashboard. `/dashboard` and `/start-issue` use the port the board last ran on. |
 | `AutoStart` | `true` | A parallel watcher starts the server when it is not running. |
 | `OpenOnStart` | `true` | That watcher start also opens the page in the default browser (once per start, never per task). Set `false` to start the server silently. |
 | `TraceTabs` | `false` | The older per-slot terminal trace tabs (`Watch-QueueTrace.ps1 -All -Follow`). Off by default because each new Windows Terminal tab brings the terminal to the foreground. |
