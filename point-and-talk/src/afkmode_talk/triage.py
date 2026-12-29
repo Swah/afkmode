@@ -34,8 +34,9 @@ PAGE_DIR = "triage-page"
 PAGE_IMAGE_WIDTH = 1600
 PAGE_ANIMATION_WIDTH = 800
 # What the published page may use: its own small store for the choices, which only its owner can read or write (the
-# choices decide what gets filed), and comments, so that Send can wake the agent.
-PAGE_CAPABILITIES = {"db": {"rules": [{"path": "triage", "read": "owner", "write": "owner"}]}, "comments": {}}
+# choices decide what gets filed), comments, so that Send can wake the agent, and dictation, for the Speak buttons.
+PAGE_CAPABILITIES = {"db": {"rules": [{"path": "triage", "read": "owner", "write": "owner"}]}, "comments": {},
+                     "dictation": {}}
 IMAGE_DIR = "triage"
 SECTIONS = ("discuss", "queue", "no_action")
 SIZES = ("low", "high", "complex")
@@ -394,7 +395,7 @@ def _size(f: dict) -> str:
 
 
 def _mic(f: dict) -> str:
-    """Hidden until the page finds that the browser can recognize speech on this machine."""
+    """Hidden until the page finds that it can take dictation: from the browser, or on a published page from Claude."""
     return (f'<button type="button" class="mic" hidden aria-pressed="false" aria-label="Dictate a note for {_e(f["id"])}" '
             f'title="Dictate a note"><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="1" width="5" height="8.5" '
             f'rx="2.5"/><path d="M3 7.5a5 5 0 0 0 10 0M8 12.5V15"/></svg><span>Speak</span></button>')
@@ -958,7 +959,7 @@ SCRIPT = r"""
   function flash(text) { status.textContent = text; }
 
   // Dictation. processLocally keeps the audio on this machine: a browser that would send it to a server gets no button.
-  // A published page may not use the microphone; the device's own dictation writes into the note box.
+  // A published page may not use the microphone itself: Claude listens and gives it the words (claudeSpeech below).
   const SR = data.online ? null : window.SpeechRecognition || window.webkitSpeechRecognition;
   const speech = {langs: [navigator.language || 'en-US'], processLocally: true};
   const MIC_ERRORS = {
@@ -966,7 +967,7 @@ SCRIPT = r"""
     'audio-capture': 'No microphone found.',
     'no-speech': 'No speech heard.',
   };
-  let mic = null;                         // the note being dictated: {id, rec, ended}
+  let mic = null;                         // the note being dictated: {id, rec, ended, stop}
   let finishing = Promise.resolve();      // settles once the last stopped recognition delivered its words
 
   async function speechState() {
@@ -992,7 +993,11 @@ SCRIPT = r"""
     mic = null;
     micButton(m.id, false);
     hear(m.id, '');
-    if (m.rec) {
+    if (m.stop) {
+      m.dropped = Boolean(discard);
+      if (!discard) hear(m.id, 'Finishing\u2026');
+      finishing = Promise.race([m.stop().catch(() => {}), new Promise(ok => setTimeout(ok, 4000))]);
+    } else if (m.rec) {
       if (discard) m.rec.abort(); else { hear(m.id, 'Finishing\u2026'); m.rec.stop(); }
       finishing = Promise.race([m.ended, new Promise(ok => setTimeout(ok, 4000))]);
     }
@@ -1050,9 +1055,64 @@ SCRIPT = r"""
     try { rec.start(); } catch (e) { rec.onend(); flash('Dictation did not start: ' + e.message); }
   }
 
-  if (SR && SR.available) speechState().then(s => {
-    if (s !== 'unavailable') document.querySelectorAll('.mic, .mic-key').forEach(b => { b.hidden = false; });
-  });
+  const showMics = on => document.querySelectorAll('.mic, .mic-key').forEach(b => { b.hidden = !on; });
+  if (SR && SR.available) speechState().then(s => { if (s !== 'unavailable') showMics(true); });
+
+  // Dictation on a published page. One session listens at a time, and its last words arrive after stop(), so the words
+  // go to the note whose session is open (`open`), not to the one just pressed (`mic`).
+  const CLAUDE_ERRORS = {
+    not_granted: 'Dictation is blocked. Allow it in this page\u2019s Permissions menu and in the browser, then try again.',
+    unavailable: 'Dictation is not available here.',
+    rate_limited: 'Dictation is busy. Try again in a moment.',
+    time_limit: 'Dictation stopped after an hour. Press Speak to go on.',
+    stopped: '', viewer_stopped: '', hidden: '', dismissed: '',
+  };
+  let claudeSpeech = null;                // start(id): must be called straight from the click or key press
+  if (data.online && window.claude && window.claude.use) window.claude.use('dictation').then(d => {
+    if (!d) return;                       // the mobile apps, Firefox, Safari: the device's own dictation still works
+    let open = null;
+    const waiting = () => mic === open ? 'Listening\u2026' : 'Finishing\u2026';
+    function failed(code) {
+      const text = CLAUDE_ERRORS[code];
+      if (text !== '') flash(text || 'Dictation stopped working. Try again.');
+      if (code === 'unavailable') showMics(false);
+    }
+    function closed(m) {
+      if (mic === m) { mic = null; micButton(m.id, false); }
+      if (!mic || mic.id !== m.id) hear(m.id, '');
+      if (open === m) open = mic;         // the note pressed while the last words were arriving
+    }
+    d.onPartial(({text}) => { if (open && !open.dropped) hear(open.id, text.trim() || waiting()); });
+    d.onFinal(({text}) => {
+      if (!open || open.dropped) return;
+      const s = state[open.id];
+      const gap = !s.n || /\s$/.test(s.n);
+      s.n += gap ? text.trimStart() : (open.spoke || /^\s/.test(text) ? '' : ' ') + text;
+      open.spoke = true;
+      render(open.id); save(open.id);
+    });
+    d.onState(({state: now, reason}) => {
+      if (!open) return;
+      if (now === 'listening') hear(open.id, waiting());
+      else if (now === 'idle') { closed(open); failed(reason); }
+    });
+    claudeSpeech = id => {
+      stopMic();
+      const m = mic = {id, stop: () => d.stop()};
+      open = open || m;
+      d.start().catch(e => {
+        const live = mic === m || open === m;      // onState may have told already
+        closed(m);
+        if (live) failed(e && e.code);
+      });
+      micButton(id, true);
+      items.get(id).dataset.noteOpen = '1';
+      render(id);
+      flash('');
+      hear(id, 'Starting the microphone\u2026');
+    };
+    showMics(true);
+  }).catch(() => { /* no dictation in this view */ });
 
   async function copy() {
     await stopMic();
@@ -1224,7 +1284,7 @@ SCRIPT = r"""
       render(id);
       el.querySelector('.note').focus();
     } else if (t.classList.contains('mic') && id) {
-      if (mic && mic.id === id) stopMic(); else dictate(id);
+      if (mic && mic.id === id) stopMic(); else if (claudeSpeech) claudeSpeech(id); else dictate(id);
     } else if (t.dataset.all) {
       document.querySelectorAll('.sec-queue .item[data-id]').forEach(el => {
         state[el.dataset.id].d = 'queue';

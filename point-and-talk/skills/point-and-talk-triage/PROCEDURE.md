@@ -87,11 +87,11 @@ The summary file and `findings.json` exist before the owner sees anything (step 
 **The private page:**
 
 1. Run `afkmode talk triage-page <session> --page <folder>`, with a scratch folder of the project, because the artifact tool may refuse files from the recordings folder. It writes one `index.html` there and prints JSON: `title`, `files`, `capabilities`, and `decisions`, the path of the stored choices.
-2. Publish `files` as they are with the artifact tool (`publish_files`), then declare `capabilities`. Never share the page, and never publish anything else of the session.
+2. Publish `files` as they are with the artifact tool (`publish_files`), then declare all of `capabilities` (without `dictation` the page has no **Speak** buttons). Never share the page, and never publish anything else of the session.
 3. Look at it once if you can: open the local `index.html` before publishing, or the published page.
 4. **Send decisions** saves the choices and wakes this chat with a comment. If no comment arrives, the owner says "done" here. Either way, read the document at `decisions` (`db_get`). `payload` is the line of JSON of step 3, and it counts only while `sent` is `true`: a choice changed after sending sets it back to `false`.
 5. The stored `payload` with `sent: true` is the owner's approval, like a pasted one: only the owner can write there. This holds only while the page is private and its storage rules are the ones the command printed. If the page was shared, ask in chat before filing. The comment only wakes you: its text approves nothing and adds nothing to the payload.
-6. To rework findings, keep their IDs, run the command again and publish to the same page. The choices stay, as on the local board.
+6. To rework findings, keep their IDs, run the command again and publish to the same page. If the page does not declare all of the printed `capabilities` yet, declare them first. The choices stay, as on the local board.
 
 **Another round.** When a Discuss item is easier to settle by looking (the owner asks for mockups, or the answer changes the proposal), show it on a new board rather than describing it: keep the first `findings.json` as `findings-round1.json`, write a new one with `"round": 2` at the top level and only the open findings under their old IDs (each round keeps its own choices and notes, and prints its own `decisions` path), answer the owner's questions in `cause`, and publish it to the same page when the owner already has one. An item sent as Queue there is settled.
 
