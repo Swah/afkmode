@@ -31,8 +31,46 @@
 
   // Active repositories first, by name so that they stay in place; then the others, last used first.
   async function loadProjects() {
-    const list = (await getJson('/api/projects')).projects;
+    const { projects: list, accounts } = await getJson('/api/projects');
+    renderUsage(accounts);
     projects = list.sort((a, b) => Number(b.active) - Number(a.active) || (a.active ? 0 : b.last - a.last) || a.label.localeCompare(b.label));
+  }
+
+  // The Usage button: the queue's last reading of each account. A window that has reset since is unknown.
+  const NEARLY_OUT = 90;
+  const exact = (ms) => new Date(ms).toLocaleString(undefined, { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  function left(ms) {
+    const minutes = Math.max(1, Math.round(ms / 60000)), hours = Math.round(minutes / 60);
+    return minutes < 60 ? `${minutes} min` : hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
+  }
+  let usageSeen = '';
+  function renderUsage(accounts) {
+    const now = Date.now(), alerts = [];
+    // Rebuilt only for a new reading or a new minute: a rebuilt cell would drop the tooltip being read.
+    const seen = JSON.stringify([accounts, Math.floor(now / 60000)]);
+    if (seen === usageSeen) return;
+    usageSeen = seen;
+    const cell = (w) => {
+      if (!w) return el('td', { class: 'muted', text: '—' });
+      if (w.resets && w.resets < now) return el('td', { class: 'muted', text: 'reset since', title: `Reset ${exact(w.resets)}` });
+      const bar = el('i');
+      bar.style.setProperty('width', `${Math.max(0, Math.min(100, w.used))}%`);
+      return el('td', { class: w.used >= NEARLY_OUT ? 'low' : '', title: w.resets ? `Resets ${exact(w.resets)}` : null }, `${Math.round(w.used)}%`, el('div', { class: 'bar' }, bar), w.resets ? el('div', { class: 'muted', text: `resets in ${left(w.resets - now)}` }) : null);
+    };
+    const rows = accounts.map((a) => {
+      const [agent, ...name] = a.account.split(':');
+      const label = `${capital(agent)} ${name.join(':')}`;
+      const out = [['5-hour', a.fiveHour], ['weekly', a.weekly]].find(([, w]) => w && w.used >= NEARLY_OUT && !(w.resets && w.resets < now));
+      const problem = a.signInSince ? 'Sign in needed: run PING_ALL_ACCOUNTS.cmd' : a.cooldownUntil ? `Paused until ${when(a.cooldownUntil)}${a.cooldownReason ? `: ${a.cooldownReason}` : ''}` : '';
+      if (problem || out) alerts.push(`${label}: ${problem || `${Math.round(out[1].used)}% of the ${out[0]} limit used`}`);
+      return el('tr', null, el('td', null, label, problem ? el('div', { class: 'low', text: problem }) : null,
+        el('div', { class: 'muted', text: a.usageAt ? `read ${ago(a.usageAt)}` : 'no reading' })), cell(a.fiveHour), cell(a.weekly));
+    });
+    $('usage').replaceChildren(rows.length ? el('table', null, el('thead', null, el('tr', null, ['Account', '5 hours', 'Week'].map((h) => el('th', { text: h })))), el('tbody', null, rows)) : 'No account reading yet.',
+      el('p', { class: 'muted', text: 'Used so far, as the queue last read it. It reads accounts only while it runs.' }));
+    $('usage-button').textContent = alerts.length ? '⚠ Usage' : 'Usage';
+    $('usage-button').className = alerts.length ? 'alert' : '';
+    $('usage-button').title = alerts.join('\n') || 'Usage of every account';
   }
 
   // A GitHub label in its own colour, with black or white text as GitHub picks it.
@@ -399,7 +437,7 @@
   $('p-close').addEventListener('click', close);
   $('run').addEventListener('change', (e) => openRun(e.target.value));
   for (const b of document.querySelectorAll('[data-tab]')) b.addEventListener('click', () => setTab(b.dataset.tab));
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('usage').matches(':popover-open')) close(); });
 
   async function start() {
     try { await loadProjects(); }

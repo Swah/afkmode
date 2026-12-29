@@ -218,7 +218,10 @@ function readAccounts(sharedState, now = Date.now()) {
   if (!sharedState) return out;
   const state = readJson(path.join(sharedState, 'account-state.json')) || {};
   const usage = readJson(path.join(sharedState, 'usage-cache.json')) || {};
-  const keys = new Set([...Object.keys(state), ...Object.keys(usage)]);
+  // Written when an account signs out, cleared when it reads again (AgentQueue.SignIn.ps1). One login can
+  // serve several account names: the record's key is provider|profile folder.
+  const signIn = Object.entries(readJson(path.join(sharedState, 'signin-needed.json')) || {}).filter(([, r]) => r && r.account);
+  const keys = new Set([...Object.keys(state), ...Object.keys(usage), ...signIn.map(([, r]) => String(r.account))]);
   for (const key of [...keys].sort()) {
     if (!/^[\w.-]+:[\w.-]+$/.test(key)) continue;
     const s = state[key] || {};
@@ -226,8 +229,10 @@ function readAccounts(sharedState, now = Date.now()) {
     const observed = usage[key]?.at ?? w.ObservedAt;
     const win = (x) => (x && typeof x.UsedPercent === 'number') ? { used: x.UsedPercent, resets: typeof x.ResetsAt === 'number' ? x.ResetsAt * 1000 : null } : null;
     const until = toTime(s.until);
+    const signedOut = signIn.find(([login, r]) => r.account === key || (usage[key]?.home && login === `${key.split(':')[0]}|${usage[key].home}`));
     out.push({
       account: key,
+      signInSince: signedOut ? String(signedOut[1].since || 'unknown') : '',
       cooldownUntil: until && until > now ? new Date(until).toISOString() : '',
       cooldownReason: until && until > now ? String(s.reason || '') : '',
       lastUsed: s.lastUsed || '',

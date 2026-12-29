@@ -120,7 +120,7 @@
         el('tbody', null, accounts.map((a) => el('tr', null,
           el('td', { text: a.account }), el('td', { text: pct(a.fiveHour) }), el('td', { text: pct(a.weekly) }),
           el('td', { text: a.usageAt ? ago(a.usageAt) : 'never' }),
-          el('td', { text: a.cooldownUntil ? `until ${when(a.cooldownUntil)}: ${a.cooldownReason}` : '' }))))));
+          el('td', { text: a.signInSince ? 'sign in needed: run PING_ALL_ACCOUNTS.cmd' : a.cooldownUntil ? `until ${when(a.cooldownUntil)}: ${a.cooldownReason}` : '' }))))));
   }
 
   function render() {

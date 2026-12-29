@@ -83,6 +83,8 @@ The board follows only the app threads it started, by reading the apps' own sess
 
 GitHub is read with the GitHub CLI login of the project's queue account, about every 20 seconds while a board is open. When it cannot be read, the board says so and shows what it knows.
 
+**Usage**, in the top bar, lists every account's 5-hour and weekly usage as the queue last read it, with the time left until each limit resets; hover over one for the exact date and time. It turns amber when an account has used 90% of a limit, is paused or needs signing in. A limit that has reset since the reading shows *reset since*, because its usage is unknown until the queue reads it again.
+
 ### All runs and logs
 
 **All runs** (`/runs`) lists every attempt in every project, with accounts and costs.
