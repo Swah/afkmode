@@ -37,7 +37,11 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
 3. **Write `<session>/findings.json`.** Write data only; never write HTML. Paths are relative to the session folder.
 
    ```json
-   {"schema": 1, "findings": [
+   {"schema": 1,
+    "highlights": {
+      "good": [{"timestamp": "04:31", "text": "Solved the first puzzle alone, and smiled.", "quote": "oh, that's clever"}],
+      "bad": [{"timestamp": "01:12", "text": "Clicked locked levels for a minute.", "quote": "why can't I click these?", "finding": "F1"}]},
+    "findings": [
      {"id": "F1", "section": "discuss", "title": "Locked levels unexplained", "kind": "design", "size": "high",
       "priority": 60, "timestamp": "01:12.4", "quote": "why can't I click these?",
       "issue_image": "triage/F1_issue.jpg", "full_image": "triage/F1_full.jpg", "fix_preview_image": "triage/F1_fix.jpg",
@@ -47,6 +51,8 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
       "existing_issue": 12, "depends_on": []}
    ]}
    ```
+
+   `highlights` is required: the session's **top good and bad moments**, about three of each (five at most), most important first. The board shows them side by side above the findings, and reports an error without them. A moment is something that happened at one time, not a general opinion: what the person did or felt, in one plain sentence, with its time, their words when they spoke (`quote`), and the `finding` it led to. Pick the ones that mattered most to the person (delight, pride, relief, absorption; being lost, blocked, bored or annoyed), including moments when they said nothing. Leave a list empty only when there really was none, and never invent one to fill it.
 
    | Field | Content |
    |---|---|
@@ -63,7 +69,7 @@ A proposal the owner already rejected (the rejection archive, `<review>` section
    | `existing_issue`, `depends_on` | A duplicate or related issue; finding IDs this one needs first. |
 
 4. **Open the board.** Run `afkmode talk triage-page <session>`. It checks `findings.json`, writes `triage.html` in the session folder and opens it in the default browser. Fix every error it reports and rerun it. Its warnings (a long title, a missing image) do not stop it; fix them when they matter. Add `--no-open` when no browser can be shown, and give the owner the page's path. When you rework findings after the owner started, keep the ID of every finding (never renumber), rerun the command and ask them to reload: their choices and notes stay on the findings you did not touch, and the reworked ones are marked as changed.
-5. **Tell the owner in one short message**: the board is open, how many items each section holds, and that **Copy triage decisions** at the bottom copies their decisions to paste back here. Do not repeat the findings in chat.
+5. **Tell the owner in one short message**: the board is open, how many items each section holds, and that **Copy triage decisions** at the bottom copies their decisions to paste back here. Then give the top good and bad moments, one short line each with its time. Do not repeat the other findings in chat.
 
 The summary file and `findings.json` exist before the owner sees anything (step 1 guarantees the summary), so nothing is lost if the conversation ends.
 

@@ -43,6 +43,10 @@ ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$")
 FINDING_KEYS = {"id", "section", "title", "kind", "size", "priority", "timestamp", "quote", "issue_image", "full_image",
                 "fix_preview_image", "proposed_fix", "cause", "options", "existing_issue", "depends_on"}
 OPTION_KEYS = {"id", "label", "description", "recommended"}
+# The session's best and worst moments, shown above the findings. Every board has them.
+HIGHLIGHTS = {"good": "Best moments", "bad": "Worst moments"}
+HIGHLIGHT_KEYS = {"timestamp", "text", "quote", "finding"}
+MAX_HIGHLIGHTS = 5
 MAX_TITLE_WORDS = 4
 
 
@@ -134,6 +138,35 @@ def _options(value, where: str, problems: list[str], warnings: list[str]) -> lis
     return out
 
 
+def _highlights(value, ids: set, problems: list[str], warnings: list[str]) -> dict:
+    """The best and worst moments: ``{"good": [...], "bad": [...]}``, most important first. Both lists are required,
+    so that a review never leaves them out; an empty one says that it looked and found none."""
+    if not isinstance(value, dict) or any(not isinstance(value.get(k), list) for k in HIGHLIGHTS):
+        problems.append('highlights: required, {"good": [...], "bad": [...]} with the session\'s top moments, each '
+                        "{timestamp, text, quote, finding} (an empty list if there were none)")
+        return {k: [] for k in HIGHLIGHTS}
+    out = {}
+    for kind in HIGHLIGHTS:
+        out[kind] = []
+        if len(value[kind]) > MAX_HIGHLIGHTS:
+            warnings.append(f"highlights.{kind}: more than {MAX_HIGHLIGHTS} moments; keep the top ones")
+        for n, m in enumerate(value[kind]):
+            w = f"highlights.{kind}[{n}]"
+            if not isinstance(m, dict):
+                problems.append(f"{w}: must be an object")
+                continue
+            extra = sorted(set(m) - HIGHLIGHT_KEYS)
+            if extra:
+                warnings.append(f"{w}: unknown field(s) ignored: {', '.join(extra)}")
+            finding = _text(m.get("finding"), f"{w}.finding", problems)
+            if finding and finding not in ids:
+                problems.append(f"{w}.finding: {finding!r} is not the id of a finding")
+            out[kind].append({"timestamp": _timestamp(m.get("timestamp"), f"{w}.timestamp", problems),
+                              "text": _text(m.get("text"), f"{w}.text", problems, required=True),
+                              "quote": _text(m.get("quote"), f"{w}.quote", problems), "finding": finding})
+    return out
+
+
 def _refs(value, where: str, problems: list[str]) -> list[str]:
     if value is None or value == "":
         return []
@@ -156,8 +189,6 @@ def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
         raise FindingsError([f"{path} does not exist; write it first (see the triage skill's PROCEDURE.md)"]) from None
     except json.JSONDecodeError as exc:
         raise FindingsError([f"{path} is not valid JSON: {exc}"]) from None
-    if isinstance(raw, list):
-        raw = {"findings": raw}
     if not isinstance(raw, dict) or not isinstance(raw.get("findings"), list):
         raise FindingsError(['the file must be an object with a "findings" list'])
     problems: list[str] = []
@@ -208,6 +239,7 @@ def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
             "existing_issue": (_refs(f.get("existing_issue"), f"{w}.existing_issue", problems) or [""])[0],
             "depends_on": _refs(f.get("depends_on"), f"{w}.depends_on", problems),
         })
+    highlights = _highlights(raw.get("highlights"), ids, problems, warnings)
     session_id = _text(raw.get("session_id"), "session_id", problems)
     if not findings and not problems:
         problems.append("findings: the list is empty")
@@ -218,7 +250,7 @@ def load(session: Path, path: Path | None = None) -> tuple[dict, list[str]]:
     doc = {"session_id": session_id or meta.get("session_id") or session.name,
            "project": project.get("name") or "", "branch": project.get("branch") or "",
            "commit": (project.get("commit") or "")[:10],
-           "duration_s": (meta.get("recording") or {}).get("duration_s"), "findings": findings}
+           "duration_s": (meta.get("recording") or {}).get("duration_s"), "highlights": highlights, "findings": findings}
     return doc, warnings
 
 
@@ -340,6 +372,21 @@ def _row(f: dict) -> str:
             f'{detail}{_note(f, False)}</article>')
 
 
+def _moments(highlights: dict) -> str:
+    """The best and worst moments, side by side above the findings."""
+    lists = []
+    for kind, title in HIGHLIGHTS.items():
+        rows = []
+        for m in highlights[kind]:
+            when = f'<time>{_e(m["timestamp"])}</time> ' if m["timestamp"] else ""
+            said = f' <q>{_e(m["quote"])}</q>' if m["quote"] else ""
+            link = f' <a class="fid" href="#f-{_e(m["finding"])}">{_e(m["finding"])}</a>' if m["finding"] else ""
+            rows.append(f'<li>{when}{_e(m["text"])}{said}{link}</li>')
+        body = f'<ol>{"".join(rows)}</ol>' if rows else '<p class="hint">None in this session.</p>'
+        lists.append(f'<section class="moments {kind}"><h2>{title}</h2>{body}</section>')
+    return f'<div class="highlights">{"".join(lists)}</div>'
+
+
 def _script_json(data) -> str:
     return (json.dumps(data, ensure_ascii=True, separators=(",", ":"))
             .replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026"))
@@ -376,6 +423,7 @@ def render(doc: dict, phone: bool = False) -> str:
                 f'{body}</section>')
 
     parts = [
+        _moments(doc["highlights"]),
         section("discuss", "Needs discussion", "Design decisions and uncertain fixes. They are queued with the "
                 "selected option unless you change it. Choose Discuss to talk about one first.",
                 "".join(_card(f) for f in by["discuss"])),
@@ -609,6 +657,10 @@ h1{margin:0;font-size:20px}.sub{margin:2px 0 0;color:var(--muted)}
 main{max-width:1180px;margin:0 auto;padding:0 24px}
 .keys{margin:6px 0 0;color:var(--muted);font-size:12px}
 kbd{font:600 11px ui-monospace,Consolas,monospace;border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 4px;background:var(--panel)}
+.highlights{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:16px}
+.moments{padding:12px 16px;background:var(--panel);border:1px solid var(--line);border-top:4px solid var(--q);border-radius:10px;box-shadow:var(--shadow)}
+.moments.bad{border-top-color:var(--d)}.moments ol{margin:8px 0 0;padding-left:20px}.moments li{margin:6px 0}
+.moments time{font-weight:600;font-variant-numeric:tabular-nums}.moments q{color:var(--muted);font-style:italic}.moments a{text-decoration:none}
 .item{scroll-margin:16px 0 100px}.item:focus{outline:none}.item.current{outline:2px solid var(--accent);outline-offset:2px}
 .sec{margin:18px 0}.sec-head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px}
 h2{margin:0;font-size:16px}.count{display:inline-block;min-width:22px;padding:0 6px;border-radius:10px;background:var(--line);

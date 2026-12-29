@@ -97,6 +97,7 @@ For each item that depends on what was on screen:
 **Always write a summary file**, even in review-only mode, at the location the adapter names (or in the session folder when there is no adapter). It is the lasting record of the session, and is separate from any issues. It contains:
 
 - the session header: build and commit, working-tree state, viewport, input, players, duration and session id;
+- **the top good and bad moments**, right after the header: about three of each, most important first, one line each with its time, what happened and the words said (the triage skill's `highlights`, with the same rules). Always include them, and repeat them in your message to the user;
 - **what went well and was liked**, quoted with timestamps, as specifically as the problems;
 - the findings with severity, basis (seen in frames, or said only) and times;
 - minor remarks not drafted, retracted or accepted remarks, and what could not be confirmed;
