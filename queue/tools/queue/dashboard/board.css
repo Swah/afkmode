@@ -35,8 +35,8 @@ button:disabled { opacity: .5; cursor: default; }
 .lane.waiting.some { background: color-mix(in srgb, var(--warn) 13%, transparent); }
 /* The open panel lies over the Done lane, so it steps aside while a card is dragged. */
 .dragging #panel { visibility: hidden; }
-.dragging .lane.done { outline: 2px dashed var(--ok); outline-offset: -2px; }
-.dragging .lane.done.over { background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.dragging .lane.target { outline: 2px dashed var(--ok); outline-offset: -2px; }
+.dragging .lane.target.over { background: color-mix(in srgb, var(--ok) 16%, transparent); }
 .items { flex: 1; overflow: auto; padding: 2px 8px 10px; display: flex; flex-direction: column; gap: 8px; }
 .items > .more { align-self: center; }
 

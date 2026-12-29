@@ -16,7 +16,7 @@ const model = require('./model.js');
 const { createBoard, Refused, ACTIONS } = require('./board.js');
 
 const APP = 'afkmode-queue-dashboard';
-const VERSION = 10;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
+const VERSION = 11;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
 const DEFAULT_PORT = 8765;
 
 function parseArgs(argv) {

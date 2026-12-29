@@ -2,7 +2,7 @@
 // The board: one project's GitHub issues in five lanes, joined with the queue's local runs (model.js) and
 // the app threads started from the board or attached to it (threads.js). README.md, "Dashboard".
 //
-//   backlog   open, not queued: nobody works on it
+//   backlog   open, not queued: nobody works on it, or the owner put a waiting card aside
 //   queued    agent:ready: the watcher takes it when a slot and an account are free
 //   working   a queue run is alive, or an app thread is in the middle of a turn or has agents in the background
 //   waiting   the owner has to do something: a thread ended its turn, or the queue parked the issue
@@ -93,7 +93,9 @@ function createBoard({ sharedState }) {
 
   function threadCard(project, thread) {
     const t = threads.inspect(store, thread, project.projectRoot);
-    return { app: thread.app, model: t.model || '', effort: t.effort || '', state: t.state, note: t.note, started: thread.started, lastActivity: t.lastActivity, canOpen: !!threads.openLink(thread) };
+    // The newest message, not the file's time: opening a thread in its app can touch the file.
+    const lastMessage = t.messages.findLast((m) => m.at)?.at || thread.started;
+    return { lastMessage, app: thread.app, model: t.model || '', effort: t.effort || '', state: t.state, note: t.note, started: thread.started, lastActivity: t.lastActivity, canOpen: !!threads.openLink(thread) };
   }
 
   // Who works, or last worked, on it. A run records its reviewer's account, but not the reviewer's model.
@@ -151,6 +153,11 @@ function createBoard({ sharedState }) {
     else if (thread) Object.assign(out, { lane: thread.state === 'working' ? 'working' : 'waiting', source: app, note: thread.note, since: thread.lastActivity });
     else if (parked) Object.assign(out, { lane: 'waiting', source: 'queue', note: last?.reason && parked !== 'agent:needs-human-validation' ? last.reason : PARKED[parked], since: last?.lastActivity || issue.updatedAt });
     else if (issue.title.startsWith('[decision]')) Object.assign(out, { lane: 'waiting', source: 'queue', note: 'The queue needs your decision.' });
+    // Put aside until its thread or the queue does something new.
+    const aside = out.lane === 'waiting' && Date.parse(store.aside(project.id, issue.number));
+    if (aside && !(Date.parse(thread?.lastMessage) > aside) && !(Date.parse(last?.started) > aside)) {
+      Object.assign(out, { lane: 'backlog', aside: true, note: 'Put aside. It comes back when its thread or the queue continues.', since: new Date(aside).toISOString() });
+    }
     out.worker = out.lane === 'queued' ? null : worker(out.source, thread, runs);
     return out;
   }
@@ -276,6 +283,12 @@ function createBoard({ sharedState }) {
       await threads.openUrl(link);
       return result;
     } else if (action === 'forget') store.remove(project.id, number);
+    else if (action === 'aside') {
+      // Only on this board: the thread stays linked and GitHub is not changed.
+      if (input.on !== false && (live || (record && threads.inspect(store, record, project.projectRoot).state === 'working'))) throw new Refused('An agent is working on it.');
+      store.setAside(project.id, number, input.on !== false);
+      return result;
+    }
     else {
       const issue = await github.issue(s, number);
       const labels = github.names(issue);
@@ -336,6 +349,7 @@ function createBoard({ sharedState }) {
         } else throw new Refused('unknown action', 404);
       }
     }
+    if (action !== 'message') store.setAside(project.id, number, false);
     details.delete(`${project.id}/${number}`);
     await refresh(project, true);
     return result;
@@ -344,4 +358,4 @@ function createBoard({ sharedState }) {
   return { state, detail, act, image, activity };
 }
 
-module.exports = { createBoard, Refused, ACTIONS: ['message', 'open', 'forget', 'unqueue', 'queue', 'start', 'attach', 'close', 'reopen'] };
+module.exports = { createBoard, Refused, ACTIONS: ['message', 'open', 'forget', 'aside', 'unqueue', 'queue', 'start', 'attach', 'close', 'reopen'] };

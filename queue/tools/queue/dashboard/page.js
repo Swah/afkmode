@@ -116,7 +116,7 @@
   }
 
   function renderCard(card) {
-    return el('button', { type: 'button', draggable: key && card.lane !== 'done' ? 'true' : null, class: `item${card.source ? ` owned by-${card.source}` : ''}${card.issue === open ? ' on' : ''}`, 'data-issue': card.issue, onclick: () => show(card.issue) },
+    return el('button', { type: 'button', 'data-lane': card.lane, 'data-aside': card.aside ? 'true' : null, draggable: key && card.lane !== 'done' ? 'true' : null, class: `item${card.source ? ` owned by-${card.source}` : ''}${card.issue === open ? ' on' : ''}`, 'data-issue': card.issue, onclick: () => show(card.issue) },
       el('div', { class: 'm' }, `#${card.issue}`, card.lane === 'done' && !card.source ? null : chip(card), el('span', { class: 'grow' }), time(card)),
       el('div', { class: 't', text: card.title }),
       card.worker ? el('div', { class: 'who', text: who(card.worker), title: card.worker.model || null }) : null,
@@ -150,7 +150,7 @@
     $('lanes').replaceChildren(...LANES.map(([id, name, hint]) => {
       const mine = cards.filter((c) => c.lane === id).sort(id === 'queued' ? (a, b) => a.order - b.order || a.issue - b.issue : (a, b) => by(b) - by(a));
       const shown = id === 'done' && !allDone ? mine.slice(0, DONE_SHOWN) : mine;
-      return el('section', { class: `lane ${id}${mine.length ? ' some' : ''}`, 'aria-label': name }, el('h2', null, name, el('span', { text: mine.length })), el('p', { text: id === 'done' && key ? `${hint} Drop a card here to close its issue.` : hint }),
+      return el('section', { class: `lane ${id}${mine.length ? ' some' : ''}`, 'aria-label': name }, el('h2', null, name, el('span', { text: mine.length })), el('p', { text: id === 'done' && key ? `${hint} Drop a card here to close its issue.` : id === 'backlog' && key ? `${hint} Drop a waiting card here to put it aside.` : hint }),
         el('div', { class: 'items' }, shown.map(renderCard), shown.length < mine.length ? el('button', { type: 'button', class: 'more', text: `Show ${mine.length - shown.length} more`, onclick: () => { allDone = true; render(); } }) : null));
     }));
     document.querySelectorAll('.items').forEach((x, i) => { x.scrollTop = scroll[i] || 0; });
@@ -173,36 +173,48 @@
     }
   }
 
-  // ---- Closing: drop a card on Done, or the button in the panel ----
+  // ---- Dragging: on Done to close, from Waiting to Backlog to put aside, and back ----
 
-  const doneLane = (e) => (dragging && e.target.closest ? e.target.closest('.lane.done') : null);
+  let targets = [];   // the lanes that take the dragged card
+  const dropLane = (e) => (dragging && e.target.closest ? targets.find((id) => e.target.closest(`.lane.${id}`)) || '' : '');
+  const markLanes = (over) => { for (const [id] of LANES) { const l = document.querySelector(`.lane.${id}`); l?.classList.toggle('target', targets.includes(id)); l?.classList.toggle('over', over === id); } };
   $('lanes').addEventListener('dragstart', (e) => {
     const item = e.target.closest('.item[draggable]');
     if (!item) return;
     dragging = Number(item.dataset.issue);
+    targets = ['done', ...(item.dataset.lane === 'waiting' ? ['backlog'] : item.dataset.aside ? ['waiting'] : [])];
     e.dataTransfer.setData('text/plain', `#${dragging}`);
     e.dataTransfer.effectAllowed = 'move';
-    setTimeout(() => { if (dragging) document.body.classList.add('dragging'); });   // changing the page inside dragstart can cancel the drag
+    setTimeout(() => { if (dragging) { document.body.classList.add('dragging'); markLanes(''); } });   // changing the page inside dragstart can cancel the drag
   });
   $('lanes').addEventListener('dragover', (e) => {
-    const lane = doneLane(e);
+    const lane = dropLane(e);
     if (lane) { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }
-    document.querySelector('.lane.done')?.classList.toggle('over', !!lane);
+    markLanes(lane);
   });
   $('lanes').addEventListener('drop', (e) => {
-    if (!doneLane(e)) return;
+    const lane = dropLane(e);
+    if (!lane) return;
     e.preventDefault();
     const issue = dragging;
     endDrag();
-    closeIssue(issue);
+    if (lane === 'done') closeIssue(issue); else putAside(issue, lane === 'backlog');
   });
   function endDrag() {
-    dragging = 0;
+    dragging = 0; targets = [];
     document.body.classList.remove('dragging');
-    document.querySelector('.lane.done')?.classList.remove('over');
+    markLanes('');
     render();
   }
   document.addEventListener('dragend', endDrag);
+
+  async function putAside(issue, on) {
+    try {
+      await send('aside', { issue, on });
+      if (on) toast(`#${issue} is back in the backlog.`, false, () => putAside(issue, false)); else toast(`#${issue} waits for you again.`);
+    } catch (e) { toast(`#${issue} was not moved: ${e.message}`, true); }
+    await Promise.all([poll(), loadDetail()]);
+  }
 
   async function closeIssue(issue) {
     if (closing.has(issue)) return;
@@ -272,11 +284,11 @@
     $('p-github').href = issueUrl(project.repository, card.issue) || '#';
     const t = card.thread, decision = card.title.startsWith('[decision]');
     // The difficulty choice must survive the page's own refreshes.
-    const seen = JSON.stringify([card.issue, card.lane, card.source, t?.state, t?.canOpen, busy, card.trusted]);
+    const seen = JSON.stringify([card.issue, card.lane, card.aside, card.source, t?.state, t?.canOpen, busy, card.trusted]);
     if (seen !== headSeen || !$('p-actions').children.length) {
       headSeen = seen;
       const actions = [];
-      const onApp = t && card.source === t.app && ['working', 'waiting'].includes(card.lane);
+      const onApp = t && card.source === t.app && (card.aside || ['working', 'waiting'].includes(card.lane));
       if (onApp) {
         if (t.canOpen) actions.push(button(t.app === 'antigravity' ? 'Show Antigravity' : `Open in ${APP[t.app]}`, 'open', {}, 'primary'));   // no link leads to one conversation there
         else if (t.state === 'unsent') actions.push(button(`Open ${APP[t.app]} again`, 'start', { app: t.app }, 'primary'));
@@ -290,6 +302,7 @@
           else actions.push(button('Return to the queue', 'queue', { difficulty: 'high' }));
         }
       }
+      if (card.lane === 'waiting' || card.aside) actions.push(el('button', { type: 'button', text: card.aside ? 'Move to Waiting for you' : 'Move to Backlog', disabled: !key || busy ? '' : null, onclick: () => putAside(card.issue, !card.aside) }));
       if (card.lane === 'done') actions.push(button('Reopen issue', 'reopen'));
       else if (card.lane !== 'working') actions.push(el('button', { type: 'button', text: 'Close issue', disabled: !key || busy ? '' : null, onclick: () => closeIssue(card.issue) }));
       $('p-actions').replaceChildren(...actions);
@@ -297,7 +310,7 @@
     $('hint').textContent = decision ? 'Adds a comment. The queue acts on the decision label you set on GitHub.'
       : card.lane === 'working' && card.source === 'queue' ? 'Reaches the agent at its next step, in about 20 seconds.'
         : card.lane === 'working' ? `Added to the issue. ${APP[card.source]} reads it between steps.`
-          : card.lane === 'waiting' && t && card.source === t.app ? `This thread has stopped and will not see a comment. Reply in ${APP[t.app]}.`
+          : (card.lane === 'waiting' || card.aside) && t && card.source === t.app ? `This thread has stopped and will not see a comment. Reply in ${APP[t.app]}.`
             : card.lane === 'waiting' ? 'Added to the issue. Then return it to the queue.'
               : card.lane === 'done' ? 'Added to the closed issue. No agent reads it.' : 'Added to the issue. The agent reads it when it starts.';
     $('text').placeholder = card.lane === 'working' ? 'Add instructions for the agent' : 'Add a comment';

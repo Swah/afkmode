@@ -8,7 +8,7 @@
 // sessions a board record points at are ever read: other threads never show up. Their files are the apps'
 // own (undocumented) session logs, read-only; a changed format shows as "not found", never as a wrong state.
 //
-//   <shared>/dashboard/threads.json     { version, threads: [{ id, project, issue, app, started, ... }] }
+//   <shared>/dashboard/threads.json     { version, threads: [{ id, project, issue, app, started, ... }], aside: { "<project>/<issue>": when } }
 //   %APPDATA%\Claude\claude-code-sessions\*\*\local_*.json   desktop thread -> transcript id
 //   ~/.claude/projects/<folder>/<id>.jsonl                   Claude transcript
 //   ~/.claude/projects/<folder>/<id>/subagents/**            what its subagents and workflows write
@@ -36,12 +36,12 @@ function stat(file) { try { return fs.statSync(file); } catch (e) { return null;
 
 function createStore(sharedState) {
   const file = path.join(sharedState, 'dashboard', 'threads.json');
-  let threads = [];
-  try { threads = JSON.parse(fs.readFileSync(file, 'utf8')).threads || []; } catch (e) { /* none yet */ }
+  let threads = [], aside = {};
+  try { const j = JSON.parse(fs.readFileSync(file, 'utf8')); threads = j.threads || []; aside = j.aside || {}; } catch (e) { /* none yet */ }
   const save = () => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const temp = `${file}.${process.pid}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify({ version: 1, threads }, null, 1));
+    fs.writeFileSync(temp, JSON.stringify({ version: 1, threads, aside }, null, 1));
     fs.renameSync(temp, file);
   };
   return {
@@ -51,6 +51,15 @@ function createStore(sharedState) {
       const thread = { id: randomBytes(6).toString('hex'), project, issue, app, started: new Date().toISOString() };
       threads.push(thread); save();
       return thread;
+    },
+    // Waiting cards the owner put back in the backlog, and when.
+    aside: (project, issue) => aside[`${project}/${issue}`] || '',
+    setAside(project, issue, on) {
+      const key = `${project}/${issue}`;
+      if (on) aside[key] = new Date().toISOString();
+      else if (aside[key]) delete aside[key];
+      else return;
+      save();
     },
     update(thread, values) { Object.assign(thread, values); save(); },
     remove(project, issue) {

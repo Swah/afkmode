@@ -63,7 +63,7 @@ Each repository has its own board; the tabs at the top switch between them. Acti
 
 | Lane | What is in it |
 |---|---|
-| **Backlog** | Open issues that are not queued: a dashed outline and *Not queued* |
+| **Backlog** | Open issues that are not queued: a dashed outline and *Not queued*. Also cards you put aside from *Waiting for you* |
 | **Queued** | Tasks the queue takes by itself, in priority order |
 | **Working** | An agent is on it, tagged *Queue*, *Claude app*, *Codex app* or *Antigravity app*. A Claude or Antigravity thread stays here after its turn while its subagents or workflows still run |
 | **Waiting for you** | An app thread finished its turn, asked something or was never sent, or the queue needs a decision or a test |
@@ -77,6 +77,7 @@ Click a card for its chat, details and logs. From there you can:
 - **Send a message.** It is posted as a comment on the issue, from your account. A running queue agent gets it at its next step, in about 20 seconds. An app thread is told to read new comments between steps; one that has stopped does not see them, so reply in the app.
 - **Start in Claude**, **Codex** or **Antigravity.** The app opens with the task filled in, and you press Send there. A queued task leaves the queue first. The app uses whichever account it is signed in to. Antigravity is where Gemini models run: pick the model there. It has no link to one conversation, so **Show Antigravity** only brings its app forward.
 - **Add to the queue**, **Return to the queue** or **Take out of the queue.** Adding completes the title and metadata when they are missing. Only issues written by a trusted author can be queued.
+- **Move to Backlog**, or drag a card from *Waiting for you* to Backlog, when it waits for something far off. Its thread stays linked and GitHub is not changed. The card comes back when the thread or the queue continues, or when you drag it back.
 - **Close issue**, or drag its card to Done. This closes it on GitHub as completed, and **Undo** puts a queued task back in the queue. The board refuses while an agent is working on it. Done cards have **Reopen issue**.
 
 **From a Claude or Antigravity thread that is already open**, the [`start-issue`](../skills/start-issue/SKILL.md) skill goes the other way: `/start-issue <what you want>` files the issue, puts that thread on its card and starts the work. `/start-issue 123` does the same for an existing issue.
