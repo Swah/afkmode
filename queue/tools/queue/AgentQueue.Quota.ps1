@@ -199,8 +199,26 @@ function Find-CodexRateLimitWindow {
     return $null
 }
 
+function Get-CodexBankedResets {
+    <# The available banked resets in the reply, one entry each: Count, Label, StartsAt, ExpiresAt (unix s, $null
+       when none is reported) and UsedPercent (of the weekly limit it clears, $null = the account's own). #>
+    param([AllowNull()]$RateLimitResponse)
+    $summary = Get-CodexRateLimitProperty -Object $RateLimitResponse -Name 'rateLimitResetCredits'
+    $rest = [long](Get-CodexRateLimitProperty -Object $summary -Name 'availableCount')
+    foreach ($credit in @(Get-CodexRateLimitProperty -Object $summary -Name 'credits')) {
+        if ($null -eq $credit -or $rest -le 0) { continue }
+        $status = [string](Get-CodexRateLimitProperty -Object $credit -Name 'status')
+        if ($status -and $status -ne 'available') { continue }
+        $rest--
+        [pscustomobject]@{ Count = 1; Label = [string](Get-CodexRateLimitProperty -Object $credit -Name 'title'); StartsAt = $null
+            ExpiresAt = Get-CodexRateLimitProperty -Object $credit -Name 'expiresAt'; UsedPercent = $null }
+    }
+    # The reply may list fewer credits than it counts.
+    if ($rest -gt 0) { [pscustomobject]@{ Count = $rest; Label = ''; StartsAt = $null; ExpiresAt = $null; UsedPercent = $null } }
+}
+
 function ConvertTo-CodexUsageWindows {
-    <# Reply of account/rateLimits/read -> @{ FiveHour; Weekly }. Not every plan has both windows (a free
+    <# Reply of account/rateLimits/read -> @{ FiveHour; Weekly; Banked }. Not every plan has both windows (a free
        plan reports one monthly window), so use what exists: the longest reported window stands in for a
        missing weekly one, and whichever of the two we end up with covers the other. The ranking then
        sees real usage instead of nothing. #>
@@ -213,7 +231,8 @@ function ConvertTo-CodexUsageWindows {
     }
     if ($null -eq $five -and $null -ne $week) { $five = $week }
     if ($null -eq $week -and $null -ne $five) { $week = $five }
-    return [pscustomobject]@{ FiveHour = $five; Weekly = $week; Plan = Get-CodexRateLimitProperty $week "Plan" }
+    return [pscustomobject]@{ FiveHour = $five; Weekly = $week; Plan = Get-CodexRateLimitProperty $week "Plan"
+        Banked = @(Get-CodexBankedResets -RateLimitResponse $RateLimitResponse) }
 }
 
 function Get-CodexRateLimitWindows {
@@ -436,6 +455,37 @@ function Get-ClaudeRateLimitWindows {
 
 # ---- Claude: OAuth usage endpoint (shared by selection, the cooldown recheck and the account ping) --
 
+function ConvertFrom-ClaudeOAuthDate {
+    <# An ISO date of the reply (PowerShell 7 has already parsed it) -> unix seconds, or $null. #>
+    param([AllowNull()]$Value)
+    $text = if ($Value -is [datetime] -or $Value -is [datetimeoffset]) { $Value.ToString('o') } else { [string]$Value }
+    $parsed = [DateTimeOffset]::MinValue
+    if ($text -and [DateTimeOffset]::TryParse($text, [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsed)) { return $parsed.ToUnixTimeSeconds() }
+    return $null
+}
+
+function Get-ClaudeBankedResets {
+    <# The banked resets left in a usage reply read with cedar_ember=1, as Get-CodexBankedResets returns them. A
+       grant may clear a weekly limit other than seven_day (one model's); UsedPercent is then that limit's usage. #>
+    param([AllowNull()]$Usage)
+    $status = Get-CodexRateLimitProperty -Object $Usage -Name 'cedar_ember'
+    if (-not (Get-CodexRateLimitProperty -Object $status -Name 'eligible')) { return }
+    foreach ($grant in @(Get-CodexRateLimitProperty -Object $status -Name 'grants')) {
+        $count = [int](Get-CodexRateLimitProperty -Object $grant -Name 'resets_left')
+        if ($count -le 0) { continue }
+        $weekly = @(@(Get-CodexRateLimitProperty -Object $grant -Name 'clears') -like 'seven_day*')
+        $used = $null
+        if ($weekly.Count -gt 0 -and $weekly -notcontains 'seven_day') {
+            $used = Get-CodexRateLimitProperty -Object (Get-CodexRateLimitProperty -Object $grant -Name 'percent_used') -Name $weekly[0]
+        }
+        [pscustomobject]@{ Count = $count; Label = [string](Get-CodexRateLimitProperty -Object $grant -Name 'label')
+            StartsAt = ConvertFrom-ClaudeOAuthDate (Get-CodexRateLimitProperty -Object $grant -Name 'starts_at')
+            ExpiresAt = ConvertFrom-ClaudeOAuthDate (Get-CodexRateLimitProperty -Object $grant -Name 'ends_at')
+            UsedPercent = $used }
+    }
+}
+
 function ConvertFrom-ClaudeOAuthWindow {
     <# One window of the OAuth usage reply ({ utilization; resets_at }) -> @{ UsedPercent; ResetsAt }, or $null
        when it reports no usable percentage (missing, unparsable or out of range is unavailable, not 100%). #>
@@ -447,19 +497,12 @@ function ConvertFrom-ClaudeOAuthWindow {
     if (-not [double]::TryParse([string]$used, [Globalization.NumberStyles]::Float,
         [Globalization.CultureInfo]::InvariantCulture, [ref]$percent)) { return $null }
     if ($percent -lt 0 -or $percent -gt 200) { return $null }
-    $resetValue = Get-CodexRateLimitProperty -Object $Raw -Name 'resets_at'
-    $resetText = if ($resetValue -is [datetime] -or $resetValue -is [datetimeoffset]) { $resetValue.ToString('o') } else { [string]$resetValue }
-    $parsed = [DateTimeOffset]::MinValue
-    $resetAt = $null
-    if ($resetText -and [DateTimeOffset]::TryParse($resetText, [Globalization.CultureInfo]::InvariantCulture,
-        [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsed)) {
-        $resetAt = $parsed.ToUnixTimeSeconds()
-    }
+    $resetAt = ConvertFrom-ClaudeOAuthDate (Get-CodexRateLimitProperty -Object $Raw -Name 'resets_at')
     return [pscustomobject]@{ Source = $Source; UsedPercent = $percent; ResetsAt = $resetAt }
 }
 
 function ConvertTo-ClaudeOAuthUsageWindows {
-    <# Reply of GET /api/oauth/usage -> @{ FiveHour; Weekly; Others; Source = 'oauth' }. five_hour and seven_day
+    <# Reply of GET /api/oauth/usage -> @{ FiveHour; Weekly; Others; Banked; Source = 'oauth' }. five_hour and seven_day
        are the all-model windows; other five_hour_*/seven_day_* windows (a model-only weekly limit) are kept in
        Others so a provider refusal for one model is not mistaken for spare capacity. Extra (paid) usage is
        spending, not a subscription window, and is ignored. #>
@@ -475,6 +518,7 @@ function ConvertTo-ClaudeOAuthUsageWindows {
         FiveHour = ConvertFrom-ClaudeOAuthWindow -Raw (Get-CodexRateLimitProperty -Object $Usage -Name 'five_hour') -Source 'oauth.five_hour'
         Weekly   = ConvertFrom-ClaudeOAuthWindow -Raw (Get-CodexRateLimitProperty -Object $Usage -Name 'seven_day') -Source 'oauth.seven_day'
         Others   = @($others)
+        Banked   = @(Get-ClaudeBankedResets -Usage $Usage)
         Source   = 'oauth'
     }
 }
@@ -533,8 +577,10 @@ function Invoke-ClaudeOAuthUsageRequest {
 }
 
 function Get-ClaudeOAuthUsageWindows {
+    <# cedar_ember=1 adds the banked resets to the same reply. #>
     param([Parameter(Mandatory)][string]$ClaudeConfigDir, [string]$ClaudePath = '', [int]$TimeoutSeconds = 12)
-    return (ConvertTo-ClaudeOAuthUsageWindows -Usage (Invoke-ClaudeOAuthUsageRequest -ClaudeConfigDir $ClaudeConfigDir -ClaudePath $ClaudePath -TimeoutSeconds $TimeoutSeconds))
+    return (ConvertTo-ClaudeOAuthUsageWindows -Usage (Invoke-ClaudeOAuthUsageRequest -ClaudeConfigDir $ClaudeConfigDir -ClaudePath $ClaudePath `
+                -Query 'cedar_ember=1&skip_spend=1' -TimeoutSeconds $TimeoutSeconds))
 }
 
 function Get-ClaudeUsageWindows {

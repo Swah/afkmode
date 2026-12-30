@@ -284,14 +284,14 @@ function Invoke-CodexPingDashboard {
 }
 
 function Get-ClaudeOAuthWindows {
-    <# The queue's own OAuth usage reader (AgentQueue.Quota.ps1), so the ping and account selection read the
-       same telemetry, plus the best-effort banked reset grants. #>
+    <# The same request as the queue's own OAuth usage reader (Get-ClaudeOAuthUsageWindows), so the ping and
+       account selection read the same telemetry, banked reset grants included. #>
     param([string]$ProfileHome, [string]$Exe)
-    $windows = Get-ClaudeOAuthUsageWindows -ClaudeConfigDir $ProfileHome -ClaudePath $Exe
+    $usage = Invoke-ClaudeOAuthUsageRequest -ClaudeConfigDir $ProfileHome -ClaudePath $Exe -Query 'cedar_ember=1&skip_spend=1'
+    $windows = ConvertTo-ClaudeOAuthUsageWindows -Usage $usage
     $banked = 'unavailable'; $bankedCount = 'unavailable'
     try {
-        $grantUsage = Invoke-ClaudeOAuthUsageRequest -ClaudeConfigDir $ProfileHome -ClaudePath $Exe -Query 'cedar_ember=1&skip_spend=1'
-        $grants = ConvertFrom-ClaudeBankedResetJson -Text ($grantUsage | ConvertTo-Json -Depth 20 -Compress)
+        $grants = ConvertFrom-ClaudeBankedResetJson -Text ($usage | ConvertTo-Json -Depth 20 -Compress)
         $banked = Format-ClaudeBankedResetExpiration $grants
         $bankedCount = Get-ClaudeBankedResetCount $grants
     }

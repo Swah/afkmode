@@ -99,15 +99,14 @@ permissions in Codex.
   `rateLimitResetCredits` when exposed, and a free account's monthly window separately.
 - **Claude:** reads the saved OAuth access token from that profile's
   `.credentials.json` and calls Anthropic's **undocumented, read-only**
-  `GET /api/oauth/usage` endpoint once. It reads `five_hour` and `seven_day`;
+  `GET /api/oauth/usage?cedar_ember=1&skip_spend=1` endpoint once. It reads `five_hour` and `seven_day`;
   it does **not** call `claude -p /usage`, which on newer clients returns a local
   zero-token cost summary instead of subscription limits. The endpoint can return
   401/429, change format or be unavailable; **quota cells then say unavailable**
   (with the reason) even if the model ping succeeded. The queue's account selection
   uses the same reader (`Get-ClaudeOAuthUsageWindows` in `AgentQueue.Quota.ps1`), so
-  the ping and the queue no longer disagree about a Claude account's usage. A separate best-effort, read-only
-  `GET /api/oauth/usage?cedar_ember=1&skip_spend=1` reports Claude's next banked reset
-  expiry without redeeming a reset. Grant telemetry never hides ordinary usage.
+  the ping and the queue no longer disagree about a Claude account's usage. The same reply reports
+  Claude's banked resets without redeeming one; an unreadable grant never hides ordinary usage.
   `none` means no available credits were reported; `unavailable` means the provider did not
   expose a usable grant response. Neither provider's reset credits are redeemed by this tool.
 

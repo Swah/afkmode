@@ -90,7 +90,14 @@ The Gemini desktop app keeps its chats online, so the board cannot follow them.
 
 GitHub is read with the GitHub CLI login of the project's queue account, about every 20 seconds while a board is open. When it cannot be read, the board says so and shows what it knows.
 
-**Usage**, in the top bar, lists every account's 5-hour and weekly usage as the queue last read it, with the time left until each limit resets; hover over one for the exact date and time. It turns amber when an account has used 90% of a limit, is paused or needs signing in. A limit that has reset since the reading shows *reset since*, because its usage is unknown until the queue reads it again.
+**Usage**, in the top bar, lists every account's 5-hour and weekly usage as the queue last read it. Hover over a row (or tap it) for the time left until each reset, with the date. The button turns amber when an account has used 90% of a limit, is paused or needs signing in. A limit that has reset since the reading shows *reset since*, because its usage is unknown until the queue reads it again.
+
+A colored row means that the account's pace is off. The pace is the average since the week began and appears after its first day:
+
+- **Amber**, such as `13% → 55%`: under 80% of the week will be used by its reset, so use this account more. When a banked reset expires before that, the pace is measured to its expiry instead, because a reset is worth most once the limit is used up.
+- **Red**, such as `60% → 140%`: over 120%, so the week runs out early. The details say when. An account with a banked reset that refills the week is not marked.
+
+`↻ 29 h` is the time left before the account's next banked reset expires; the details name each one.
 
 ### All runs and logs
 

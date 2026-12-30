@@ -18,10 +18,25 @@
 #usage td + td { white-space: nowrap; }
 #usage p { margin: 8px; }
 #usage .ping { display: flex; gap: 10px; align-items: center; margin: 10px 8px 0; }
-#usage .low { color: var(--warn); }
-#usage .bar { width: 90px; height: 4px; margin: 4px 0; border-radius: 2px; background: color-mix(in srgb, var(--text) 14%, transparent); }
-#usage .bar i { display: block; height: 100%; border-radius: 2px; background: var(--queue); }
-#usage .low .bar i { background: var(--warn); }
+#usage .low { color: var(--bad); }
+#usage .bar { display: flex; overflow: hidden; width: 90px; height: 4px; margin: 4px 0; border-radius: 2px; background: color-mix(in srgb, var(--text) 14%, transparent); }
+#usage .bar i { height: 100%; background: var(--queue); }
+#usage .low .bar i { background: var(--bad); }
+/* The week at the current pace: much left (under) or out early (over). The pale part of the bar is where the pace leads. */
+#usage .under { --tone: var(--warn); }
+#usage .over { --tone: var(--bad); }
+#usage tr:is(.under, .over) { background: color-mix(in srgb, var(--tone) 12%, transparent); }
+#usage tr:is(.under, .over) td:first-child { box-shadow: inset 3px 0 var(--tone); }
+#usage tr:is(.under, .over) td:last-child .bar i { background: var(--tone); }
+#usage .bar i.ahead { opacity: .4; }
+#usage .pace { color: var(--tone); font-weight: 600; }
+#usage .under-key { color: var(--warn); }
+#usage div.pace { font-size: 12px; }
+#usage-card { position: fixed; inset: auto; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); font-size: 13px; box-shadow: 0 8px 24px rgb(0 0 0 / .4); pointer-events: none; }
+#usage-card .title { margin-bottom: 6px; font-size: 15px; font-weight: 600; color: var(--tone, var(--text)); }
+#usage-card .lines { display: grid; grid-template-columns: auto auto 1fr; gap: 3px 10px; align-items: baseline; }
+#usage-card .note { grid-column: 2 / -1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#usage-card .lines + .muted { margin-top: 6px; }
 .banner { padding: 6px 14px; background: color-mix(in srgb, var(--warn) 14%, var(--panel)); border-bottom: 1px solid var(--line); }
 button.primary { background: var(--queue); border-color: var(--queue); color: #fff; }
 @media (prefers-color-scheme: dark) { button.primary { color: #0d1117; } }

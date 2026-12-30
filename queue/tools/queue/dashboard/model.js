@@ -228,7 +228,11 @@ function readAccounts(sharedState, now = Date.now()) {
     const s = state[key] || {};
     const w = (usage[key] && usage[key].windows) || {};
     const observed = usage[key]?.at ?? w.ObservedAt;
-    const win = (x) => (x && typeof x.UsedPercent === 'number') ? { used: x.UsedPercent, resets: typeof x.ResetsAt === 'number' ? x.ResetsAt * 1000 : null } : null;
+    const ms = (seconds) => (typeof seconds === 'number' ? seconds * 1000 : null);
+    const win = (x) => (x && typeof x.UsedPercent === 'number') ? { used: x.UsedPercent, resets: ms(x.ResetsAt), minutes: Number(x.WindowDurationMins) || 10080 } : null;
+    const banked = (Array.isArray(w.Banked) ? w.Banked : []).filter((b) => b && b.Count > 0 && !(b.ExpiresAt * 1000 <= now && typeof b.ExpiresAt === 'number'))
+      .map((b) => ({ count: Number(b.Count), label: String(b.Label || ''), starts: ms(b.StartsAt), expires: ms(b.ExpiresAt), used: typeof b.UsedPercent === 'number' ? b.UsedPercent : null }))
+      .sort((a, b) => (a.expires ?? Infinity) - (b.expires ?? Infinity) || 0);
     const until = toTime(s.until);
     const signedOut = signIn.find(([login, r]) => r.account === key || (usage[key]?.home && login === `${key.split(':')[0]}|${usage[key].home}`));
     out.push({
@@ -238,7 +242,7 @@ function readAccounts(sharedState, now = Date.now()) {
       cooldownReason: until && until > now ? String(s.reason || '') : '',
       lastUsed: s.lastUsed || '',
       ping: typeof pings[key]?.at === 'number' ? { at: pings[key].at * 1000, status: String(pings[key].status || ''), failed: pings[key].failed === true } : null,
-      fiveHour: win(w.FiveHour), weekly: win(w.Weekly),
+      fiveHour: win(w.FiveHour), weekly: win(w.Weekly), banked,
       usageAt: typeof observed === 'number' && Number.isFinite(new Date(observed * 1000).getTime()) ? new Date(observed * 1000).toISOString() : '',
     });
   }

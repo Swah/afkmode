@@ -43,11 +43,65 @@
 
   // The Usage button: the queue's last reading of each account. A window that has reset since is unknown.
   const NEARLY_OUT = 90;
-  const exact = (ms) => new Date(ms).toLocaleString(undefined, { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const exact = (ms) => new Date(ms).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   function left(ms) {
     const minutes = Math.max(1, Math.round(ms / 60000)), hours = Math.round(minutes / 60);
     return minutes < 60 ? `${minutes} min` : hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`;
   }
+  // Where the pace since the week began leads, as { kind, percent, title }: 'under' when the week, or a banked reset
+  // that expires sooner, will be reached with much left, 'over' when the week runs out early (at `out`), '' in
+  // between. The pace is known after a day, or sooner when less time than that is left. A banked reset that
+  // refills the week makes running out early welcome.
+  const DAY = 86400000, UNDER = 80, OVER = 120;
+  function forecast(a, now) {
+    const w = a.weekly, read = Date.parse(a.usageAt);
+    if (!w || !read) return { kind: '', title: 'No weekly reading' };
+    if (!w.resets) return { kind: '', title: 'No reset date reported' };
+    if (w.resets < now) return { kind: '', title: 'Reset since the last reading' };
+    const start = w.resets - w.minutes * 60000, elapsed = read - start;
+    const at = (used, end) => (elapsed > 0 && elapsed >= Math.min(DAY, end - read) ? used / elapsed * (end - start) : null);
+    const banked = a.banked.find((b) => b.expires && b.expires < w.resets);
+    const before = banked ? at(banked.used ?? w.used, banked.expires) : null;
+    if (before !== null && before < UNDER) {
+      const percent = Math.round(before);
+      return banked.used === null ? { kind: 'under', percent, banked, title: `${100 - percent}% unused when banked reset expires` }
+        : { kind: 'under', banked, title: `Banked reset's own limit: ${100 - percent}% unused when it expires` };
+    }
+    if (w.used >= 100) return { kind: 'over', title: 'Used up' };
+    const reached = at(w.used, w.resets);
+    if (reached === null) return { kind: '', title: 'Too early to tell' };
+    const percent = Math.round(reached);
+    if (reached < UNDER) return { kind: 'under', percent, title: `${100 - percent}% will go unused` };
+    const out = read + (100 - w.used) / w.used * elapsed;
+    const refill = a.banked.some((b) => b.used === null && !(b.starts > out) && !(b.expires && b.expires < out));
+    if (reached > OVER && !refill) return { kind: 'over', percent, out, title: `Runs out ${left(w.resets - out)} early` };
+    return { kind: '', title: `On pace for ${percent}%` };
+  }
+  // The details of the row under the mouse, or focused: the finding, then time left before each date.
+  let cardFor = '';   // the account shown: the window is rebuilt every minute
+  const card = el('div', { id: 'usage-card', popover: 'manual', role: 'tooltip' });
+  function hideCard() { cardFor = ''; if (card.matches(':popover-open')) card.hidePopover(); }
+  function showCard(row, a) {
+    const now = Date.now(), f = forecast(a, now);
+    const line = (name, at, note) => [el('span', { class: 'muted', text: name }), el('b', { text: at > now ? left(at - now) : '' }), el('span', { class: 'muted', text: at ? exact(at) : 'No expiry date reported' }), note ? el('div', { class: 'note muted', text: note }) : null];
+    const resets = (name, w) => (w?.resets > now ? line(name, w.resets) : []);
+    const banked = a.banked.flatMap((b) => line(b.count > 1 ? `${b.count} banked resets` : 'Banked reset', b.expires, [b.label, b.starts > now ? `Usable in ${left(b.starts - now)}, ${exact(b.starts)}` : ''].filter(Boolean).join('. ')));
+    const week = [...(f.out > now ? line('Runs out in', f.out) : []), ...resets('Resets in', a.weekly)];
+    const read = Date.parse(a.usageAt);
+    card.className = f.kind;
+    card.replaceChildren(el('div', { class: 'title', text: f.title }),
+      el('div', { class: 'lines' }, f.banked ? [...banked, ...week] : [...week, ...banked], resets('5-hour reset', a.fiveHour)),
+      ...(read && now - read < 3600000 ? [] : [el('div', { class: 'muted', text: read ? `Read ${ago(a.usageAt)}` : 'Never read' })]));
+    cardFor = a.account;
+    if (!card.matches(':popover-open')) card.showPopover();
+    // Under the row, or above it near the bottom of the window.
+    const r = row.getBoundingClientRect(), below = r.bottom - 4;
+    card.style.setProperty('left', `${r.left + 12}px`);
+    card.style.setProperty('width', `${r.width - 24}px`);
+    card.style.setProperty('top', `${below + card.offsetHeight <= innerHeight - 4 ? below : Math.max(4, r.top + 4 - card.offsetHeight)}px`);
+  }
+  $('usage').addEventListener('toggle', (e) => { if (e.target === $('usage') && e.newState === 'closed') hideCard(); });
+  $('usage').addEventListener('scroll', hideCard);
   let usageSeen = '', pinging = false;
   // Ping all: one very short message per account, which starts its 5-hour and weekly windows.
   async function pingAll(button) {
@@ -58,33 +112,46 @@
   }
   function renderUsage(accounts, ping) {
     const now = Date.now(), alerts = [];
-    // Rebuilt only for a new reading or a new minute: a rebuilt cell would drop the tooltip being read.
+    // Rebuilt only for a new reading or a new minute: a rebuilt row drops the focus and moves its details.
     const seen = JSON.stringify([accounts, ping, Math.floor(now / 60000)]);
     if (seen === usageSeen) return;
     usageSeen = seen;
-    const cell = (w) => {
+    const cell = (w, f) => {
       if (!w) return el('td', { class: 'muted', text: '—' });
-      if (w.resets && w.resets < now) return el('td', { class: 'muted', text: 'reset since', title: `Reset ${exact(w.resets)}` });
-      const bar = el('i');
+      if (w.resets && w.resets < now) return el('td', { class: 'muted', text: 'reset since' });
+      const bar = el('i'), ahead = f?.kind && f.percent ? el('i', { class: 'ahead' }) : null;
       bar.style.setProperty('width', `${Math.max(0, Math.min(100, w.used))}%`);
-      return el('td', { class: w.used >= NEARLY_OUT ? 'low' : '', title: w.resets ? `Resets ${exact(w.resets)}` : null }, `${Math.round(w.used)}%`, el('div', { class: 'bar' }, bar), w.resets ? el('div', { class: 'muted', text: `resets in ${left(w.resets - now)}` }) : null);
+      if (ahead) ahead.style.setProperty('width', `${Math.max(0, Math.min(100, f.percent) - w.used)}%`);
+      return el('td', { class: w.used >= NEARLY_OUT ? 'low' : '' }, `${Math.round(w.used)}%`, ahead ? el('span', { class: 'pace', text: ` → ${f.percent}%` }) : null, el('div', { class: 'bar' }, bar, ahead));
+    };
+    const bankedTag = (a, f) => {
+      const count = a.banked.reduce((n, b) => n + b.count, 0);
+      if (!count) return null;
+      const next = a.banked[0].expires;
+      return el('div', { class: f.banked ? 'pace' : 'muted', text: `↻ ${next ? left(next - now) : 'no expiry'}${count > 1 ? ` (1 of ${count})` : ''}` });
     };
     const last = Math.max(0, ...accounts.map((a) => a.ping?.at || 0));
     const rows = accounts.map((a) => {
       const [agent, ...name] = a.account.split(':');
       const label = `${capital(agent)} ${name.join(':')}`;
       const out = [['5-hour', a.fiveHour], ['weekly', a.weekly]].find(([, w]) => w && w.used >= NEARLY_OUT && !(w.resets && w.resets < now));
-      const problem = a.signInSince ? 'Sign in needed: run PING_ALL_ACCOUNTS.cmd' : a.cooldownUntil ? `Paused until ${when(a.cooldownUntil)}${a.cooldownReason ? `: ${a.cooldownReason}` : ''}` : '';
+      const problem = a.signInSince ? 'Sign in needed: run PING_ALL_ACCOUNTS.cmd' : a.cooldownUntil ? `Paused for ${left(Date.parse(a.cooldownUntil) - now)}, until ${when(a.cooldownUntil)}${a.cooldownReason ? `: ${a.cooldownReason}` : ''}` : '';
       if (problem || out) alerts.push(`${label}: ${problem || `${Math.round(out[1].used)}% of the ${out[0]} limit used`}`);
-      return el('tr', null, el('td', null, label, problem ? el('div', { class: 'low', text: problem }) : null,
+      const f = forecast(a, now);
+      return el('tr', { class: f.kind, tabindex: '0', 'data-account': a.account, 'aria-describedby': 'usage-card', onmouseenter: (e) => showCard(e.currentTarget, a), onmouseleave: hideCard, onfocus: (e) => showCard(e.currentTarget, a), onblur: hideCard }, el('td', null, label, problem ? el('div', { class: 'low', text: problem }) : null,
         a.ping?.failed ? el('div', { class: 'low', text: `Ping failed ${ago(new Date(a.ping.at).toISOString())}: ${a.ping.status.toLowerCase()}` }) : null,
-        el('div', { class: 'muted', text: a.usageAt ? `read ${ago(a.usageAt)}` : 'no reading' })), cell(a.fiveHour), cell(a.weekly));
+        bankedTag(a, f)), cell(a.fiveHour), cell(a.weekly, f));
     });
+    const shown = cardFor, focused = $('usage').contains(document.activeElement) ? document.activeElement.dataset.account : '';
+    hideCard();
     $('usage').replaceChildren(rows.length ? el('table', null, el('thead', null, el('tr', null, ['Account', '5 hours', 'Week'].map((h) => el('th', { text: h })))), el('tbody', null, rows)) : 'No account reading yet.',
       el('div', { class: 'ping' },
         el('button', { type: 'button', disabled: !key || ping.running, title: key ? 'Send every account a very short message, so that its 5-hour and weekly windows start now' : 'Open the board with START_AGENT_QUEUE.cmd /dashboard to use its actions.', text: ping.running ? 'Pinging…' : 'Ping all', onclick: (e) => pingAll(e.target) }),
         el('span', { class: 'muted', text: [last ? `Last ping ${ago(new Date(last).toISOString())}.` : '', ping.daily.length ? `Every day at ${ping.daily.join(' and ')}.` : ''].filter(Boolean).join(' ') })),
-      el('p', { class: 'muted', text: 'Used so far, as last read by the queue or a ping.' }));
+      el('p', { class: 'muted' }, 'Used at the last reading → reached at this pace. ', el('span', { class: 'under-key', text: 'Amber' }), ': part of the week will go unused. ', el('span', { class: 'low', text: 'Red' }), ': runs out early. ↻ Banked reset.'), card);
+    const row = (account) => account && rows.find((r) => r.dataset.account === account);
+    if (row(focused)) row(focused).focus();
+    if (row(shown) && $('usage').matches(':popover-open')) showCard(row(shown), accounts.find((a) => a.account === shown));
     $('usage-button').textContent = alerts.length ? '⚠ Usage' : 'Usage';
     $('usage-button').className = alerts.length ? 'alert' : '';
     $('usage-button').title = alerts.join('\n') || 'Usage of every account';
