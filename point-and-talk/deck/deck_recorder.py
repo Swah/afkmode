@@ -25,6 +25,8 @@ TICK = 0.25
 LOOK_EVERY = 5.0
 # The game renews its request twice a second.
 GAME_GONE = 5.0
+# While it records, it may freeze for longer (loading a shader took 6 s) without ending the recording.
+GAME_FROZEN = 20.0
 STOP_SECONDS = 20
 # SteamOS's GStreamer can read the screen but has no hardware encoder; its ffmpeg has the encoder
 # but cannot read the screen. So one passes picture and voice, on one clock, to the other, and the
@@ -144,7 +146,8 @@ def serve(why):
         # The file is missing for an instant each time the game replaces it: its last words still count.
         asked = {f: read(f / 'request.json') or asked.get(f, {}) for f in folders}
         # The game that is alive now, if any.
-        asks = {f: r for f, r in asked.items() if now - float(r.get('t', 0)) < GAME_GONE}
+        asks = {f: r for f, r in asked.items()
+                if now - float(r.get('t', 0)) < (GAME_FROZEN if capture is not None and f == home else GAME_GONE)}
         if capture is not None:
             ask = asks.get(home, {})
             if not (ask.get('record') and ask.get('id') == name) or not capture.running():
