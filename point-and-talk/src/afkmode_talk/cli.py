@@ -537,7 +537,7 @@ def cmd_deck_fetch(cfg, a):
     if a.steam:
         a.video, a.move, a.track, a.no_process = str(deck.fetch_steam_video(there, a.id, cfg)), True, 0, False
         return cmd_import(cfg, a)
-    made = deck.fetch(there, a.id, cfg, a.project, note=a.note)
+    made = deck.fetch(there, a.id, cfg, a.project, note=a.note, latest=a.latest)
     if made:
         print(f"{len(made)} new session(s). Ask your agent to review the latest Point and Talk session.")
     else:
@@ -815,6 +815,7 @@ def add_commands(sub) -> None:
     back = deck.add_parser("fetch", help="import and transcribe the recordings that are not sessions yet")
     back.add_argument("--project", help="project the recordings belong to (default: talk.default_project)")
     back.add_argument("--note", default="Steam Deck")
+    back.add_argument("--latest", action="store_true", help="only the newest recording, not the older ones")
     back.add_argument("--steam", action="store_true", help="take the newest recording made by Steam itself instead "
                                                            "(no presses, pointer or game events)")
     back.set_defaults(fn=cmd_deck_fetch)

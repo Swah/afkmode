@@ -185,16 +185,17 @@ def send(deck: Deck, folder: Path, game_id: str, exe: str, build: str = "", game
              "While it records, touch the screen to point at things.")
 
 
-def fetch(deck: Deck, game_id: str, cfg: dict, project: str | None, note: str | None = None, echo=print) -> list[Path]:
-    """Import every recording of the game that is not a session yet. Nothing is deleted on the Deck."""
+def fetch(deck: Deck, game_id: str, cfg: dict, project: str | None, note: str | None = None, latest: bool = False,
+          echo=print) -> list[Path]:
+    """Import the recordings of the game that are not sessions yet, or only the newest one. Nothing is deleted on the Deck."""
     root = Path(cfg["sessions_dir"])
     have = {((sessions.read_json(s / "session.json", {}) or {}).get("source") or {}).get("bundle_session_id")
             for s in sessions.all_sessions(root)}
+    talks = _look(deck, game_id)["talks"]  # oldest first
+    new = [path for path in (talks[-1:] if latest else talks) if path.rsplit("/", 1)[1] not in have]
     made = []
-    for path in _look(deck, game_id)["talks"]:
+    for path in new:
         name = path.rsplit("/", 1)[1]
-        if name in have:
-            continue
         echo(f"Copying {name}...")
         folder = root / "deck" / name
         deck.fetch(path, folder)
