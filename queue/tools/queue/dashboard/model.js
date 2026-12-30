@@ -273,9 +273,9 @@ function runDetails(root, issue, run, trace, taskDir, traceSize) {
   if (m && !d.model) Object.assign(d, { runtime: m[1], account: m[2], model: m[3], effort: m[4] });
   if ((!d.title || !d.model) && trace) {
     const head = readHead(trace);
-    m = /^===== Task #\d+: (.+?) =====\s*$/m.exec(head);
+    m = /^(?:\[[\d:]+\] )?===== Task #\d+: (.+?) =====\s*$/m.exec(head);
     if (m && !d.title) d.title = m[1];
-    m = /^Runtime: (\S+) \| account: (.+?) \| model: (.+?) \| effort: (\S+)/m.exec(head);
+    m = /^(?:\[[\d:]+\] )?Runtime: (\S+) \| account: (.+?) \| model: (.+?) \| effort: (\S+)/m.exec(head);
     if (m && !d.model) Object.assign(d, { runtime: m[1], account: m[2], model: m[3], effort: m[4] });
   }
   detailCache.set(key, d);

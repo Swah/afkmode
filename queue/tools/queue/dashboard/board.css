@@ -100,7 +100,9 @@ button:disabled { opacity: .5; cursor: default; }
 .msg .who { display: flex; gap: 8px; font-size: 12px; color: var(--muted); margin-bottom: 2px; }
 .msg > button { border: 0; background: none; color: var(--run); padding: 2px 0; }
 .steps { font-size: 12px; color: var(--muted); flex: none; }
-.steps div { font-family: var(--mono); overflow-wrap: anywhere; padding-left: 14px; }
+.steps div { display: flex; gap: 8px; font-family: var(--mono); overflow-wrap: anywhere; padding-left: 14px; }
+.steps div .at { min-width: 8ch; }
+.steps summary .at { margin-right: 8px; }
 .steps summary { cursor: pointer; }
 #composer { border-top: 1px solid var(--line); padding: 10px 14px; }
 #text { width: 100%; resize: vertical; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: inherit; font: inherit; padding: 7px 9px; }

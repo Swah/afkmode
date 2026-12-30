@@ -28,6 +28,21 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'AgentQueue.Modules.ps1')
 foreach ($modulePath in @(Get-QueueModulePaths -Profile 'slot')) { . $modulePath }
+
+# This output is the run's readable trace (slots\<n>-<run>.log). Each entry starts with when it was written,
+# "[HH:mm:ss] ", unless it has a time already; the dashboard shows it beside the line. Readers of the trace
+# drop it (AgentQueue.EarlierRuns.ps1, dashboard\model.js).
+function Write-Host {
+    param([Parameter(Position = 0)]$Object = '')
+    $text = [string]$Object
+    if ($text -match '\A\S' -and $text -notmatch '\A\d\d:\d\d:\d\d ') { $text = '[{0:HH:mm:ss}] {1}' -f (Get-Date), $text }
+    Microsoft.PowerShell.Utility\Write-Host $text
+}
+function Write-Warning {
+    param([Parameter(Position = 0)][string]$Message)
+    Write-Host "WARNING: $Message"
+}
+
 $stateRoot = Get-QueueRunRoot -RepoRoot $RepoRoot
 $config = Get-QueueConfig -RepoRoot $RepoRoot
 if ((Test-QueueRepoBound -Config $config) -and -not [string]::Equals($Repository, (Get-QueueBoundRepository -Config $config), [StringComparison]::OrdinalIgnoreCase)) {

@@ -253,7 +253,7 @@ function Add-QueueCloudEvent {
     param([Parameter(Mandatory)]$Cloud, [Parameter(Mandatory)][string]$Text, [long]$Context = 0)
     $message = [ordered]@{ role = 'assistant'; content = @(@{ type = 'text'; text = $Text }) }
     if ($Context -gt 0) { $message.usage = @{ input_tokens = $Context } }
-    $Cloud.Writer.WriteLine((ConvertTo-Json -Compress -Depth 6 -InputObject ([ordered]@{ type = 'assistant'; message = $message })))
+    $Cloud.Writer.WriteLine((ConvertTo-Json -Compress -Depth 6 -InputObject ([ordered]@{ type = 'assistant'; message = $message; timestamp = [datetime]::UtcNow.ToString('o') })))
     Write-Host ("{0:HH:mm:ss} [cloud] {1}" -f (Get-Date), $Text)
 }
 

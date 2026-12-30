@@ -204,7 +204,7 @@ function createBoard({ sharedState }) {
         r.pos = chunk;
       }
       const messages = r.state.messages.filter((m) => m.who !== 'you');
-      // Codex events carry no time. Spread them over the run so that comments land in about the right place.
+      // Codex events of older runs carry no time. Spread them over the run so that comments land in about the right place.
       const from = out.length ? out.at(-1).sort : started, to = file.mtime;
       messages.forEach((m, i) => out.push({ ...m, sort: Date.parse(m.at) || from + ((to - from) * (i + 1)) / (messages.length + 1) }));
     }
@@ -218,9 +218,9 @@ function createBoard({ sharedState }) {
         // The last message is the structured result; its summary is the readable part.
         let text = j.item.text;
         if (/^\s*\{/.test(text)) try { const v = JSON.parse(text); text = v.summary || text; } catch (e) { /* plain text */ }
-        threads.say(st, 'agent', text, '');
-      } else if (j.item.type === 'command_execution') threads.say(st, 'step', threads.toolLine('command', { command: j.item.command }), '');
-      else if (j.item.type === 'file_change') threads.say(st, 'step', `edit: ${[].concat(j.item.changes || []).map((x) => x.path).join(', ')}`, '');
+        threads.say(st, 'agent', text, j.timestamp);
+      } else if (j.item.type === 'command_execution') threads.say(st, 'step', threads.toolLine('command', { command: j.item.command }), j.timestamp);
+      else if (j.item.type === 'file_change') threads.say(st, 'step', `edit: ${[].concat(j.item.changes || []).map((x) => x.path).join(', ')}`, j.timestamp);
     } else threads.applyClaude(st, j);
   }
 

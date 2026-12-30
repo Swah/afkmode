@@ -161,7 +161,7 @@ function Show-SlotLines {
     # occasional activity themselves, alongside the authored messages.
     $visible = @($Lines | Where-Object { $_ -notmatch '^\[\d\d:\d\d\] Agent still running, no output for ' })
     if ($Last -gt 0 -and $visible.Count -gt $Last) {
-        $heading = $visible | Where-Object { $_ -like 'Runtime: * | account: * | model: *' } | Select-Object -First 1
+        $heading = $visible | Where-Object { $_ -match '^(\[\d\d:\d\d:\d\d\] )?Runtime: .* \| account: .* \| model: ' } | Select-Object -First 1
         $visible = @($visible | Select-Object -Last $Last)
         if ($heading -and $heading -cnotin $visible) { Write-Host $heading }
     }

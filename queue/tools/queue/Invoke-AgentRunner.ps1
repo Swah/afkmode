@@ -98,7 +98,12 @@ $display = New-QueueDisplay $provider (Get-Content -Raw -Encoding UTF8 -LiteralP
 
 function Write-QueueRunnerEvent {
     param([string]$Line)
-    $writer.WriteLine($Line)
+    # Codex and some Claude events do not say when they happened. The logged copy does, for the dashboard.
+    $logged = $Line
+    if ($Line -match '\A\{".*\}\z' -and -not $Line.Contains('"timestamp":')) {
+        $logged = $Line.Substring(0, $Line.Length - 1) + ',"timestamp":"' + [datetime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'") + '"}'
+    }
+    $writer.WriteLine($logged)
     try { $event = $Line | ConvertFrom-Json -ErrorAction Stop }
     catch {
         $plain = ($Line -replace '\x1b\[[0-?]*[ -/]*[@-~]', '').Trim()

@@ -64,6 +64,11 @@ td.num { white-space: nowrap; }
 .v-window { position: absolute; left: 0; top: 0; min-width: 100%; will-change: transform; }
 .ln { height: var(--lh); white-space: pre; display: flex; }
 .ln .no { flex: 0 0 auto; width: 64px; padding-right: 10px; text-align: right; color: var(--muted); user-select: none; }
+.at { flex: 0 0 auto; color: var(--muted); font-variant-numeric: tabular-nums; user-select: none; cursor: default; }
+.at .sec { display: none; }
+.at:hover .sec { display: inline; }
+.at:hover { color: var(--text); }
+.ln .at { width: 8ch; margin-right: 4px; white-space: nowrap; }   /* room for the seconds */
 .ln .tx { flex: 1 0 auto; padding-right: 20px; }
 .ln.partial .tx { opacity: .65; }
 .ln.partial .tx::after { content: "  (no newline)"; color: var(--muted); font-style: italic; }

@@ -3,7 +3,7 @@
 // text) is untrusted and is only ever placed with textContent or as an attribute value.
 
 (() => {
-  const { $, el, getJson, when, span, ago, issueUrl, createLogViewer } = Dash;
+  const { $, el, getJson, when, stamp, span, ago, issueUrl, createLogViewer } = Dash;
   const LANES = [
     ['backlog', 'Backlog', 'Not queued. Start it when you like.'],
     ['queued', 'Queued', 'The queue takes these by itself.'],
@@ -432,7 +432,7 @@
         while (detail.chat[i + 1]?.who === 'step') steps.push(detail.chat[++i]);
         const id = `${open}/${m.at}/${m.text}`;
         const box = el('details', { class: 'steps', open: expanded.has(id) ? '' : null, ontoggle: (e) => (e.target.open ? expanded.add(id) : expanded.delete(id)) },
-          el('summary', { text: `${steps.length} step${steps.length > 1 ? 's' : ''}: ${steps.at(-1).text}` }), steps.map((s) => el('div', { text: s.text })));
+          el('summary', null, stamp(steps.at(-1).at), `${steps.length} step${steps.length > 1 ? 's' : ''}: ${steps.at(-1).text}`), steps.map((s) => el('div', null, stamp(s.at), el('span', { text: s.text }))));
         out.push(box);
         continue;
       }
@@ -440,7 +440,7 @@
       const id = `${open}/${m.at}/${m.text.slice(0, 80)}`;
       const long = m.text.length > 700 && !expanded.has(id) && (m.who === 'queue' || m.app || m.who === 'other') && m.who !== 'agent';
       const node = el('div', { class: `msg ${m.who}${long ? ' clip' : ''}` },
-        el('div', { class: 'who' }, name, m.at ? el('span', { text: when(m.at) }) : null, m.delivery ? el('span', { text: m.delivery === 'delivered' ? 'read by the agent' : 'waiting for the agent' }) : null),
+        el('div', { class: 'who' }, name, m.at ? el('span', { text: when(m.at), title: new Date(m.at).toLocaleString() }) : null, m.delivery ? el('span', { text: m.delivery === 'delivered' ? 'read by the agent' : 'waiting for the agent' }) : null),
         el('div', { class: 'text' }, rich(m.text)));
       if (long) node.append(el('button', { type: 'button', text: 'Show all', onclick: (e) => { expanded.add(id); node.classList.remove('clip'); e.target.remove(); } }));
       out.push(node);

@@ -36,6 +36,15 @@ const Dash = (() => {
     const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
     return d.toDateString() === today.toDateString() ? time : `${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })} ${time}`;
   }
+  // When an entry was written: hours and minutes, the seconds while the mouse is over it, then the date as a tooltip.
+  // `after`: the entry has no time of its own and this is the last one before it.
+  function stamp(at, after) {
+    const d = new Date(at || NaN);
+    if (Number.isNaN(d.getTime())) return el('span', { class: 'at' });
+    const full = () => `${after ? 'After ' : ''}${d.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}, ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} (${ago(d)})`;
+    const node = el('span', { class: 'at', onmouseenter: () => { node.title = full(); } }, after ? null : [`${pad(d.getHours())}:${pad(d.getMinutes())}`, el('span', { class: 'sec', text: `:${pad(d.getSeconds())}` })]);
+    return node;
+  }
   function span(ms) {
     if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return '';
     const m = Math.floor(ms / 60000), h = Math.floor(m / 60);
@@ -57,6 +66,26 @@ const Dash = (() => {
     let token = 0;
 
     function lineCount() { return view ? view.lines.length + (view.carry ? 1 : 0) : 0; }
+
+    // A trace entry starts with its local time, "[10:04:19] " or "10:04:19 step: ...", without the date: that is the
+    // run's, one day further each time the clock passes midnight. Other logs start a line with a full date, or are
+    // JSON events with a timestamp. Lines without one get minus the time of the last line that had one.
+    const CLOCK = /^(?:\[(\d\d):(\d\d):(\d\d)\] |(\d\d):(\d\d):(\d\d) )/;
+    function timeOf(text) {
+      const last = Math.abs(view.times.at(-1) || 0);
+      const m = view.file === 'trace' ? CLOCK.exec(text) : null;
+      let at = NaN;
+      if (m && view.day) {
+        const d = new Date(last || view.day);
+        d.setHours(m[1] ?? m[4], m[2] ?? m[5], m[3] ?? m[6], 0);
+        if (last && last - d > 12 * 3600000) d.setDate(d.getDate() + 1);
+        at = d.getTime();
+      } else if (view.file !== 'trace') {
+        const iso = /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\S*)/.exec(text) || (text[0] === '{' && /"timestamp":\s?"(\d{4}-[^"]+)"/.exec(text));
+        if (iso) at = Date.parse(iso[1]);
+      }
+      return at || -last;
+    }
     function lineAt(i) { return i < view.lines.length ? view.lines[i] : view.carry; }
 
     function geometry() {
@@ -77,21 +106,22 @@ const Dash = (() => {
       const rows = [];
       const query = view.query;
       for (let i = first; i < Math.min(n, first + count); i++) {
-        const text = lineAt(i);
+        const partial = i >= view.lines.length;
+        const at = partial ? 0 : view.times[i];
+        const text = view.file === 'trace' && at > 0 ? lineAt(i).replace(CLOCK, '') : lineAt(i);   // shown beside it instead
         const tx = el('span', { class: 'tx' });
         if (query) {
           const lower = text.toLowerCase();
-          let at = 0, hit;
+          let from = 0, hit;
           // A multi-megabyte JSON line can contain millions of matches. Keep the text intact.
           let highlights = 0;
-          while (highlights++ < 500 && (hit = lower.indexOf(query, at)) !== -1) {
-            tx.append(text.slice(at, hit), el('mark', { text: text.slice(hit, hit + query.length) }));
-            at = hit + query.length;
+          while (highlights++ < 500 && (hit = lower.indexOf(query, from)) !== -1) {
+            tx.append(text.slice(from, hit), el('mark', { text: text.slice(hit, hit + query.length) }));
+            from = hit + query.length;
           }
-          tx.append(text.slice(at));
+          tx.append(text.slice(from));
         } else tx.textContent = text;
-        const partial = i >= view.lines.length;
-        rows.push(el('div', { class: `ln${partial ? ' partial' : ''}${i === view.current ? ' current' : ''}` }, el('span', { class: 'no', text: String(i + 1) }), tx));
+        rows.push(el('div', { class: `ln${partial ? ' partial' : ''}${i === view.current ? ' current' : ''}` }, el('span', { class: 'no', text: String(i + 1) }), stamp(Math.abs(at), at < 0), tx));
       }
       win.style.transform = `translateY(${logBox.scrollTop - (virtualTop - first * LH)}px)`;
       win.replaceChildren(...rows);
@@ -148,7 +178,7 @@ const Dash = (() => {
       const parts = (view.carry + text).split('\n');
       view.carry = parts.pop();
       const before = view.lines.length;
-      for (const p of parts) view.lines.push(p.endsWith('\r') ? p.slice(0, -1) : p);
+      for (const p of parts) { view.times.push(timeOf(p)); view.lines.push(p.endsWith('\r') ? p.slice(0, -1) : p); }
       if (view.query) {
         if (view.matches.at(-1) === before) view.matches.pop();
         for (let i = before; i < lineCount(); i++) if (lineAt(i).toLowerCase().includes(view.query)) view.matches.push(i);
@@ -165,7 +195,7 @@ const Dash = (() => {
           const r = await getJson(`/api/log?${base}&f=${encodeURIComponent(view.file)}&from=${view.next}&max=${CHUNK}&version=${view.version || ''}`);
           if (t !== token) return;
           if (r.reset) {
-            Object.assign(view, { lines: [], carry: '', next: 0, matches: [], current: -1, notice: 'File changed or truncated. Reloaded from its start.' });
+            Object.assign(view, { lines: [], times: [], carry: '', next: 0, matches: [], current: -1, notice: 'File changed or truncated. Reloaded from its start.' });
             renderLog();
             continue;
           }
@@ -218,7 +248,7 @@ const Dash = (() => {
       const t = ++token;
       $('v-follow').checked = true;   // the newest line first; scrolling up stops it
       logBox.scrollLeft = 0;
-      view.file = fileId; view.lines = []; view.carry = ''; view.next = 0; view.size = 0; view.matches = []; view.current = -1;
+      view.file = fileId; view.lines = []; view.times = []; view.carry = ''; view.next = 0; view.size = 0; view.matches = []; view.current = -1;
       view.unseen = 0; view.notice = ''; view.initialDone = false; view.busy = false; view.query = '';
       $('v-search').value = ''; updateCount();
       const href = `/api/raw?${view.base}&f=${encodeURIComponent(fileId)}`;
@@ -268,7 +298,8 @@ const Dash = (() => {
 
     function openRun(project, run, fileId) {
       const t = ++token;
-      view = { project, requested: fileId, key: run.key, base: `p=${encodeURIComponent(project.id)}&i=${run.issue}&r=${encodeURIComponent(run.run)}`, lines: [], carry: '', next: 0, size: 0, matches: [], current: -1, query: '' };
+      const day = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(run.run);   // the run's id is its local start
+      view = { project, day: day && new Date(day[1], day[2] - 1, day[3], day[4], day[5], day[6]).getTime(), times: [], requested: fileId, key: run.key, base: `p=${encodeURIComponent(project.id)}&i=${run.issue}&r=${encodeURIComponent(run.run)}`, lines: [], carry: '', next: 0, size: 0, matches: [], current: -1, query: '' };
       onOpen(run.key);
       updateRun(run);
       $('v-follow').checked = true;
@@ -322,5 +353,5 @@ const Dash = (() => {
     return { openRun, closeViewer, refresh, redraw: () => { if ($('v-follow').checked) scrollToEnd(); else renderLog(); }, get key() { return view ? view.key : ''; } };
   }
 
-  return { $, el, getJson, when, span, ago, bytes, issueUrl, pad, createLogViewer };
+  return { $, el, getJson, when, stamp, span, ago, bytes, issueUrl, pad, createLogViewer };
 })();

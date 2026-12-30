@@ -37,7 +37,8 @@ function Get-QueueRunNotes {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @() }
     $notes = [Collections.Generic.List[string]]::new()
     $inside = $false
-    foreach ($line in [IO.File]::ReadLines($path)) {
+    foreach ($entry in [IO.File]::ReadLines($path)) {
+        $line = $entry -replace '^\[\d\d:\d\d:\d\d\] ', ''   # when it was written (Invoke-QueueSlot.ps1)
         if ($line -match '^\[\w+ reasoning\]\s*(.*)$') { $notes.Add($Matches[1].Trim()); $inside = $true }
         # Anything else the slot prints starts with its own tag, a time or an indent.
         elseif ($line -match '^(\[|\d\d:\d\d|\s+\S|=====)') { $inside = $false }
