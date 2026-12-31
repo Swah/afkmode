@@ -252,8 +252,8 @@ function Test-QueueSettings {
         if ($text -notmatch '^([A-Za-z]:[\\/]|\\\\)') { throw "queue.WorktreesRoot must be an absolute folder (a drive letter and a path), not '$text'." }
     }
     if ($Section.ContainsKey('PingAt')) { $null = ConvertTo-QueuePingTime $Section['PingAt'] }
-    if ($Section.ContainsKey('EvidenceUpload') -and [string]$Section['EvidenceUpload'] -cnotin @('', 'none', 'release', 'issue-attach')) {
-        throw "queue.EvidenceUpload must be none, release or issue-attach, not '$($Section['EvidenceUpload'])'."
+    if ($Section.ContainsKey('EvidenceUpload') -and [string]$Section['EvidenceUpload'] -cnotin @('', 'auto', 'none', 'release', 'issue-attach')) {
+        throw "queue.EvidenceUpload must be auto, none, release or issue-attach, not '$($Section['EvidenceUpload'])'."
     }
     if ($Section.ContainsKey('Cloud') -and $Section['Cloud'] -is [hashtable]) {
         $cloud = $Section['Cloud']
