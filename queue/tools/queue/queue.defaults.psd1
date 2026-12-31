@@ -129,8 +129,9 @@
     # Review evidence (screenshots, videos) always stays in .agent-run\evidence\<issue> on this machine.
     # 'issue-attach' also uploads its images and videos as attachments of an issue comment (GitHub CLI 2.99.0 or
     # newer), as private as the repository; 'release' attaches the images to a pre-release `agent-evidence` of
-    # the repository instead. Neither commits anything or uses Git LFS. 'none' (default) uploads nothing.
-    EvidenceUpload = 'none'
+    # the repository instead. Neither commits anything or uses Git LFS. 'none' uploads nothing. 'auto' (default)
+    # is 'issue-attach' in a private repository and 'none' in any other.
+    EvidenceUpload = 'auto'
     # Cloud execution (README.md, "Cloud execution"): the implementer runs in the provider's own cloud sandbox,
     # under the same subscription; quota, gates, review and publication stay on this machine. Off by default.
     # An issue's `execution: local` or `execution: cloud` overrides it for that task. Whatever cannot run in

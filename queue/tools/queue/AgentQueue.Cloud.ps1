@@ -49,7 +49,7 @@ function Resolve-QueueCloudPlan {
     param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)]$Account, [AllowEmptyString()][string]$Body, [string]$Difficulty = 'high',
         [bool]$Worktree = $true, [switch]$NoPublish)
     $plan = [pscustomobject]@{ Use = $false; Why = ''; Target = ''; Settings = (Get-QueueCloudSettings -Config $Config)
-        Evidence = ([string](Get-QueueConfigValue -Config $Config -Name 'EvidenceUpload' -Default 'none') -eq 'issue-attach') }
+        Evidence = $false }
     $asked = (Get-MetadataValue -Body $Body -Name 'execution').ToLowerInvariant()
     $default = if ($plan.Settings.Execution.ContainsKey($Account.Provider)) { [string]$plan.Settings.Execution[$Account.Provider] } else { 'local' }
     if ($asked -eq 'local' -or ($asked -ne 'cloud' -and $default -ne 'cloud')) { return $plan }
@@ -71,6 +71,7 @@ function Resolve-QueueCloudPlan {
         elseif ($plan.Target -notmatch '^[A-Za-z0-9_-]+$') { "Cloud.Targets for $($Account.Key) is not an environment id" }
         else { '' }
     $plan.Use = -not $plan.Why
+    if ($plan.Use) { $plan.Evidence = ((Resolve-QueueEvidenceUpload -Config $Config -Repository ([string](Get-QueueConfigValue -Config $Config -Name 'Repository' -Default ''))) -eq 'issue-attach') }
     return $plan
 }
 

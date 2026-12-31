@@ -7,7 +7,8 @@ Set-StrictMode -Version Latest
 # paths, and anything untracked under Patterns.EvidenceDirs) are copied to <dir>\worktree\<path> when the
 # result arrives and again before any removal of that worktree, whatever the outcome. The folder is
 # per issue, not per run, so retries add to it instead of duplicating it. Its files are listed in the
-# host's issue comments; EvidenceUpload also puts them on GitHub, never committed: 'issue-attach' uploads
+# host's issue comments; EvidenceUpload also puts them on GitHub, never committed: 'auto' (the default) is
+# 'issue-attach' in a private repository and 'none' in any other, 'issue-attach' uploads
 # images and videos as attachments of an issue comment (`gh issue comment --attach`), 'release' uploads
 # images to a GitHub release. The local copy stays the reliable fallback.
 # Loaded by AgentQueue.Common.ps1, so every module profile has it.
@@ -117,6 +118,15 @@ function Get-QueueTaskEvidenceFiles {
 
 function Get-QueueEvidenceUploadsPath { param([Parameter(Mandatory)][string]$Dir) Join-Path $Dir 'uploads.json' }
 
+function Get-QueueEvidenceTicks {
+    <# The time in uploads.json as UTC ticks: PowerShell 7 reads it back as a date, Windows PowerShell as text. #>
+    param([AllowNull()]$Written)
+    if ($Written -is [datetime]) { return $Written.ToUniversalTime().Ticks }
+    $at = [datetime]::MinValue
+    $null = [datetime]::TryParse([string]$Written, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind, [ref]$at)
+    return $at.ToUniversalTime().Ticks
+}
+
 function Format-QueueTaskEvidenceItems {
     <# The report section's lines: the durable folder, then each file that exists (absolute path),
        with its GitHub copy when one was uploaded. Empty when there is no evidence. #>
@@ -198,6 +208,20 @@ function Add-QueueEvidenceAttachments {
     return @($done)
 }
 
+function Resolve-QueueEvidenceUpload {
+    <# EvidenceUpload with 'auto' (or nothing) resolved: 'issue-attach' only when GitHub says the repository is
+       private, 'none' for a public or internal one and whenever GitHub does not answer. A worker's screenshot
+       can show anything on this machine's screen, so a public repository never gets one by default. #>
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][AllowEmptyString()][string]$Repository)
+    $mode = [string](Get-QueueConfigValue -Config $Config -Name 'EvidenceUpload' -Default 'auto')
+    if ($mode -and $mode -ne 'auto') { return $mode }
+    if (Get-QueueFakeGitHubRoot) { return 'none' }
+    $seen = Invoke-Native -File 'gh' -Arguments @('api', "repos/$Repository", '--jq', '.visibility')
+    if ($seen.ExitCode -ne 0) { Write-Warning "Could not read the visibility of $Repository, so its review evidence stays on this machine: $($seen.Output)" }
+    if ($seen.ExitCode -eq 0 -and ([string]$seen.Output).Trim() -ceq 'private') { return 'issue-attach' }
+    return 'none'
+}
+
 function Publish-QueueTaskEvidenceImages {
     <# Puts the evidence folder's files not uploaded yet on GitHub, as EvidenceUpload says; nothing is
        committed and nothing goes through Git LFS.
@@ -208,8 +232,9 @@ function Publish-QueueTaskEvidenceImages {
        the local folder stays the reference. #>
     param([Parameter(Mandatory)][string]$Repository, [Parameter(Mandatory)][int]$IssueNumber, [Parameter(Mandatory)]$Config,
         [string]$Dir = $script:QueueTaskEvidenceDir)
-    $mode = [string](Get-QueueConfigValue -Config $Config -Name 'EvidenceUpload' -Default 'none')
-    if ($mode -notin @('release', 'issue-attach') -or -not $Dir -or (Get-QueueFakeGitHubRoot)) { return @() }
+    if (-not $Dir -or (Get-QueueFakeGitHubRoot) -or @(Get-QueueTaskEvidenceFiles -Dir $Dir).Count -eq 0) { return @() }
+    $mode = Resolve-QueueEvidenceUpload -Config $Config -Repository $Repository
+    if ($mode -notin @('release', 'issue-attach')) { return @() }
     $done = @()
     try {
         $uploadsPath = Get-QueueEvidenceUploadsPath -Dir $Dir
@@ -226,7 +251,7 @@ function Publish-QueueTaskEvidenceImages {
                 }
             } | Where-Object {
                 $rel = $_.FullName.Substring($root.Length).Replace('\', '/')
-                -not ($uploads.Contains($rel) -and [long]$uploads[$rel].bytes -eq $_.Length -and [string]$uploads[$rel].written -eq $_.LastWriteTimeUtc.ToString('o'))
+                -not ($uploads.Contains($rel) -and [long]$uploads[$rel].bytes -eq $_.Length -and (Get-QueueEvidenceTicks $uploads[$rel].written) -eq $_.LastWriteTimeUtc.Ticks)
             } | Select-Object -First $script:QueueEvidenceUploadMaxFiles)
         if ($pending.Count -eq 0) { return @() }
         $staging = Join-Path ([IO.Path]::GetTempPath()) ('queue-evidence-' + [guid]::NewGuid().ToString('N'))
