@@ -26,7 +26,8 @@ $script:QueueNightShiftDeadlineMinutes = 60 # no job starts this close to the wa
 $script:QueueNightShiftMaxWaiting = 3       # objective changes waiting for the owner
 $script:QueueNightShiftDryRunMinutes = 30
 $script:QueueNightShiftResultsKept = 20
-# The engine itself, when a job runs in the engine's own repository: a job never changes the queue's rules.
+# The engine itself, when a job runs in the engine's own repository. Only a job whose every change waits for the
+# owner (WaitForOwner) may change it.
 $script:QueueNightShiftDenied = @('queue/tools/queue/')
 $script:QueueNightShiftLayerChecks = @{}    # text hash -> problem, once per process
 $script:QueueNightShiftWaitReads = @{}      # state root -> @{ At; Jobs }: WaitForOwner as the settings say now
@@ -95,7 +96,6 @@ function ConvertTo-QueueNightShiftSettings {
     if ($null -eq $listed) { $listed = @{} }
     if ($listed -isnot [System.Collections.IDictionary]) { throw 'queue.NightShift.Jobs must be a mapping of job names.' }
     foreach ($name in @($listed.Keys)) { if (@($script:QueueNightShiftJobs.Keys) -cnotcontains [string]$name) { throw "queue.NightShift.Jobs.$name is not a job. The jobs are: $(@($script:QueueNightShiftJobs.Keys) -join ', ')." } }
-    $denied = @(Get-QueueNightShiftDenied)
     foreach ($name in @($script:QueueNightShiftJobs.Keys)) {
         if (-not $listed.Contains($name)) { continue }
         $where = "queue.NightShift.Jobs.$name"
@@ -123,7 +123,9 @@ function ConvertTo-QueueNightShiftSettings {
                     throw "$label must be a folder inside the project, written from its root without '..' or wildcards (for example docs/), not '$raw'."
                 }
                 if (-not $folder.EndsWith('/') -and $RepoRoot -and (Test-Path -LiteralPath (Join-Path $RepoRoot $folder) -PathType Container)) { $folder += '/' }
-                if (Test-QueueDeniedPath -Path $folder -Denied $denied) { throw "$label is $raw, which no night shift job may change." }
+                if (Test-QueueDeniedPath -Path $folder -Denied @(Get-QueueNightShiftDenied -WaitForOwner $flag.WaitForOwner)) {
+                    throw "$label is $raw, which no night shift job may change$(if (-not (Test-QueueDeniedPath -Path $folder -Denied @(Get-QueueNightShiftDenied -WaitForOwner $true))) { ' without WaitForOwner: true' })."
+                }
                 $folders += $folder
             }
         }
@@ -168,9 +170,10 @@ function Get-QueueNightShiftSettings {
 }
 
 function Get-QueueNightShiftDenied {
-    <# What no job may change, whatever its folders: the paths automatic repairs are denied, the project's
-       prompt file, and the engine in its own repository. #>
-    return @(@((Get-QueueRepairBounds).Denied) + $script:QueueNightShiftDenied)
+    <# What a job may not change, whatever its folders: the paths automatic repairs are denied, the project's
+       prompt file and, unless each of its changes waits for the owner, the engine in its own repository. #>
+    param([bool]$WaitForOwner = $false)
+    return @(@((Get-QueueRepairBounds).Denied) + @(if (-not $WaitForOwner) { $script:QueueNightShiftDenied }))
 }
 
 # ---- State ------------------------------------------------------------------------------------
@@ -377,7 +380,7 @@ function Use-QueueNightShiftScope {
         $scope = @(@($folders | Where-Object { Test-QueuePathUnder -Path $_ -Prefixes $base }) + @($base | Where-Object { Test-QueuePathUnder -Path $_ -Prefixes $folders }) | Select-Object -Unique)
     }
     $script:QueueProject.AllowedPaths = if ($scope.Count) { @($scope) } else { @(':no-night-shift-paths:') }
-    $script:QueueTaskDeniedPaths = @(Get-QueueNightShiftDenied)
+    $script:QueueTaskDeniedPaths = @(Get-QueueNightShiftDenied -WaitForOwner $Job.WaitForOwner)
 }
 
 function Get-QueueNightShiftPacketLine {
@@ -385,7 +388,7 @@ function Get-QueueNightShiftPacketLine {
     param([Parameter(Mandatory)]$Job)
     $list = { param($items) (@($items) | ForEach-Object { '`' + $_ + '`' }) -join ', ' }
     $notes = (@($Job.Notes | ForEach-Object { "`n- $_" }) -join '')
-    return ($notes.TrimStart("`n") + $(if ($notes) { "`n" } else { '' }) + "- Night shift job ``{0}``: the queue filed this task itself, from the owner's settings. The host publishes changes only under {1} and never to {2}; anything else is refused. It files no follow-up issues for this task: put them in ``summary``. When nothing needs changing, return ``completed`` without a change, with a ``summary`` and a ``commit_title`` that say so; do not look for other work." -f $Job.Name, (& $list $Job.Folders), (& $list (Get-QueueNightShiftDenied)))
+    return ($notes.TrimStart("`n") + $(if ($notes) { "`n" } else { '' }) + "- Night shift job ``{0}``: the queue filed this task itself, from the owner's settings. The host publishes changes only under {1} and never to {2}; anything else is refused. It files no follow-up issues for this task: put them in ``summary``. When nothing needs changing, return ``completed`` without a change, with a ``summary`` and a ``commit_title`` that say so; do not look for other work." -f $Job.Name, (& $list $Job.Folders), (& $list (Get-QueueNightShiftDenied -WaitForOwner $Job.WaitForOwner)))
 }
 
 # ---- Accounts ---------------------------------------------------------------------------------

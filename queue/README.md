@@ -690,7 +690,7 @@ Put this in your profile, `machine.yml` or the project's git-ignored `.afkmode/l
 
 A job that is not listed under `Jobs` is off. Each one has:
 
-- `Folders`: the only ones it may change. Whatever they say, it never changes what automatic repairs may not change (see "Self-repair"), or the queue's engine in its own repository.
+- `Folders`: the only ones it may change. Whatever they say, it never changes what automatic repairs may not change (see "Self-repair"). In the queue's own repository, only a job with `WaitForOwner: true` may change the engine.
 - `EveryDays` (7), or `PerDay` (3) for `objective`: how often it may run.
 - `Approved` (`false`): you can also approve it on the board.
 - `WaitForOwner` (`false`): `true` means it never publishes by itself.
