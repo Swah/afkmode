@@ -17,7 +17,7 @@ const model = require('./model.js');
 const { createBoard, Refused, ACTIONS } = require('./board.js');
 
 const APP = 'afkmode-queue-dashboard';
-const VERSION = 14;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
+const VERSION = 15;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
 const DEFAULT_PORT = 8765;
 
 function parseArgs(argv) {
@@ -218,7 +218,7 @@ function createServer(opts) {
     }
     switch (url.pathname) {
       case '/api/projects':
-        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}) })), accounts: model.readAccounts(opts.sharedState), ping: { running: pinging, daily: model.readPingTimes(opts.sharedState) } });
+        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}) })), accounts: model.readAccounts(opts.sharedState), audit: model.readAudit(opts.sharedState), ping: { running: pinging, daily: model.readPingTimes(opts.sharedState) } });
       case '/api/health':
         return send(res, 200, { app: APP, version: VERSION, pid: process.pid, port, started, instance });
       case '/api/state': {

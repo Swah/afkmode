@@ -114,3 +114,28 @@ button:disabled { opacity: .5; cursor: default; }
 #toast.bad { background: var(--bad); color: #fff; }
 
 @media (max-width: 1150px) { #lanes { grid-template-columns: repeat(5, 250px); } }
+
+#audit {
+  position: fixed; inset: 54px 14px auto auto; margin: 0; width: min(550px, 100vw - 28px);
+  max-height: calc(100dvh - 68px); overflow: auto; overflow-wrap: anywhere; padding: 18px;
+  color: var(--text); background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  box-shadow: 0 10px 32px rgb(0 0 0 / .25);
+}
+.audit-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+#audit h2 { font-size: 18px; margin: 0 auto 0 0; }
+#audit h3 { margin: 18px 0 0; font-size: 16px; }
+#audit p { margin: 4px 0; }
+#audit .muted { color: var(--muted); font-size: 13px; }
+.audit-line { display: grid; grid-template-columns: 26% 1fr; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.audit-group { margin: 12px 0; background: var(--bg); padding: 12px; border-radius: 8px; }
+.audit-group p strong { color: var(--ok); }
+#audit table { table-layout: fixed; font-variant-numeric: tabular-nums; margin-top: 10px; }
+#audit :is(td, th) { text-align: right; padding: 6px 2px; font-size: 13px; vertical-align: bottom; }
+#audit th { color: var(--muted); font-weight: 500; }
+#audit :is(td, th):first-child { text-align: left; width: 26%; }
+#audit :is(td, th):nth-child(2) { width: 14%; }
+@media (max-width: 500px) {
+  #audit { inset: auto 8px 8px; width: auto; padding: 14px; max-height: calc(100dvh - 16px); }
+  .audit-group { padding: 9px; }
+  #audit :is(td, th) { font-size: 12px; }
+}

@@ -31,7 +31,8 @@
 
   // Active repositories first, by name so that they stay in place; then the others, last used first.
   async function loadProjects() {
-    const { projects: list, accounts, ping } = await getJson('/api/projects');
+    const { projects: list, accounts, ping, audit } = await getJson('/api/projects');
+    renderAudit(audit);
     renderUsage(accounts, ping);
     if (pinging && !ping.running) {
       const failed = accounts.filter((a) => a.ping?.failed).length;
@@ -39,6 +40,43 @@
     }
     pinging = ping.running;
     projects = list.sort((a, b) => Number(b.active) - Number(a.active) || (a.active ? 0 : b.last - a.last) || a.label.localeCompare(b.label));
+  }
+
+  let auditSeen = '';
+  function renderAudit(report) {
+    $('audit-button').hidden = !report;
+    if (!report || report.weeks[1].end === auditSeen) return;
+    const { weeks: [previous, current], biggest, task, filed, lastVerdict: grade, comparisons } = report;
+    const date = (iso) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    const link = (t) => el('a', { href: issueUrl(t.repository, t.number), target: '_blank', rel: 'noopener noreferrer', text: `#${t.number}` });
+    const line = (title, ...body) => el('div', { class: 'audit-line' }, el('span', { class: 'muted', text: title }), el('div', null, ...body));
+    const time = (seconds) => span(seconds * 1000);
+    const comparison = (g) => {
+      const columns = ['Model', 'Tasks', 'Median active', 'First run', 'Quota / publish'];
+      const rows = g.models.map((m) => el('tr', null,
+        [m.model, m.n, time(m.active), `${m.first}%`, m.quota == null ? '—' : `${m.quota.toFixed(2)}%`]
+          .map((text) => el('td', { text }))));
+      return el('section', { class: 'audit-group' },
+        el('strong', { text: `${g.project} · ${g.difficulty}` }),
+        el('p', null, 'Recommend ', el('strong', { text: g.recommendation }), g.quotaWeighted ? ' for speed and quota.' : ' for speed. Quota data incomplete.'),
+        el('table', null, el('thead', null, el('tr', null, columns.map((text) => el('th', { text })))), el('tbody', null, rows)));
+    };
+    const stretches = current.stretches ? ` · ${current.stretches} wait stretch${current.stretches === 1 ? '' : 'es'} this week` : '';
+    $('audit').replaceChildren(
+      el('div', { class: 'audit-heading' }, el('h2', { text: 'Weekly audit' }), el('span', { class: 'muted', text: `${date(current.start)} – ${date(current.end)}` }),
+        el('button', { type: 'button', 'aria-label': 'Close audit', text: '✕', onclick: () => $('audit').hidePopover() })),
+      line('Biggest loss', biggest ? [el('strong', { text: time(current.seconds) }), ` · ${biggest}`,
+        el('div', { class: 'muted', text: `${time(previous.seconds)} last week${stretches}` })]
+        : report.enough ? 'No loss measured' : 'Not enough data'),
+      line(filed ? 'Task filed' : 'Audit task', task ? [link(task), ` · ${task.type}`, filed ? '' : ' · awaiting verdict'] : 'None this week'),
+      line('Last fix', grade ? [link(grade), ` · ${grade.type} · `, el('strong', { text: grade.verdict }),
+        el('div', { class: 'muted', text: `${time(grade.baseline)} → ${time(grade.after)}` })] : 'No verdict yet'),
+      el('h3', { text: 'Model comparison' }),
+      el('p', { class: 'muted', text: 'Models received different tasks. All history, at least 20 finished tasks per model.' }),
+      comparisons.length ? comparisons.map(comparison)
+        : el('p', { text: 'Not enough data to compare models.' }),
+      comparisons.length ? el('p', { class: 'muted', text: 'First run shows the share published on the first run. Quota is weekly usage per publication where measured.' }) : null);
+    auditSeen = current.end;
   }
 
   // The Usage button: the queue's last reading of each account. A window that has reset since is unknown.

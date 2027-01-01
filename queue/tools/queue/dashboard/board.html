@@ -15,9 +15,11 @@
   <span id="conn" class="conn">connecting…</span>
   <input type="search" id="filter" placeholder="Filter" aria-label="Filter cards">
   <a id="new-issue" target="_blank" rel="noopener noreferrer" hidden>New issue</a>
+  <button id="audit-button" type="button" popovertarget="audit" hidden>Weekly audit</button>
   <button id="usage-button" type="button" popovertarget="usage">Usage</button>
   <a href="/runs">All runs</a>
 </header>
+<section id="audit" popover aria-label="Weekly audit"></section>
 <div id="usage" popover aria-label="Account usage"></div>
 <div id="banner" class="banner" hidden></div>
 <main id="lanes" aria-label="Board"></main>

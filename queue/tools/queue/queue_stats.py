@@ -131,19 +131,10 @@ def normalize(item):
     return row
 
 
-def load(shared, root, repo):
-    tasks, attempts, recovered, stopped = {}, {}, {}, {}
-    for entry in lines(root / "queue-ledger.jsonl"):
-        kind = entry.get("kind")
-        if kind in ("slot-end", "slot-recovered", "abort", "stop-issue", "stop-now", "budget-handover", "stop-issue-claim"):
-            outcome = tag(entry.get("outcome")) if kind == "slot-end" else "interrupted"
-            recovered[repo, entry.get("run")] = outcome
-            try:
-                stopped[repo, entry.get("run")] = timestamp(entry["at"]).timestamp()
-            except (ValueError, KeyError, AttributeError):
-                pass
+def receipts(directories):
+    tasks, attempts = {}, {}
     interruptions = {}
-    for directory in {shared, root}:
+    for directory in directories:
         for path in (directory / "cost-v1").glob("*.json"):
             if path.name.startswith("probe-"):
                 continue
@@ -156,6 +147,7 @@ def load(shared, root, repo):
                     interruptions[row["run"], row["issue"]] = timestamp(row["started"]).timestamp()
                 elif raw["kind"] == "task":
                     tasks[row["repo"], row["run"]] = dict(
+                        issue=row["issue"], started=row["started"], ended=row["ended"],
                         terminal=row["outcome"], published=raw.get("published") is True,
                         validation=raw.get("validation") is True, capacity=raw.get("capacity") is True,
                         gates=[x for x in raw.get("gates", []) if type(x) is bool],
@@ -165,6 +157,21 @@ def load(shared, root, repo):
                     attempts[row["id"]] = row
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
+    return tasks, attempts, interruptions
+
+
+def load(shared, root, repo):
+    recovered, stopped = {}, {}
+    for entry in lines(root / "queue-ledger.jsonl"):
+        kind = entry.get("kind")
+        if kind in ("slot-end", "slot-recovered", "abort", "stop-issue", "stop-now", "budget-handover", "stop-issue-claim"):
+            outcome = tag(entry.get("outcome")) if kind == "slot-end" else "interrupted"
+            recovered[repo, entry.get("run")] = outcome
+            try:
+                stopped[repo, entry.get("run")] = timestamp(entry["at"]).timestamp()
+            except (ValueError, KeyError, AttributeError):
+                pass
+    tasks, attempts, interruptions = receipts({shared, root})
     live = {(r["repo"], r["run"], r["role"]) for r in attempts.values()}
     for item in legacy(root, repo):
         if (repo, item["run"], item.get("role")) not in live:
@@ -172,12 +179,16 @@ def load(shared, root, repo):
                 attempts[item["id"]] = normalize(item)
             except (ValueError, TypeError, KeyError, AttributeError):
                 continue
+    return join_costs(tasks, attempts, interruptions, recovered, stopped)
+
+
+def join_costs(tasks, attempts, interruptions, recovered, stopped):
     # Detect overlaps before applying filters, including another project's entire nested run.
     previous = {}
     runs = defaultdict(dict)
     for row in sorted(attempts.values(), key=lambda x: x["before"].get("at") or timestamp(x["started"]).timestamp()):
         key = row["repo"], row["run"]
-        row.update(tasks.get(key, {}))
+        row.update({k: v for k, v in tasks.get(key, {}).items() if k not in ("issue", "started", "ended")})
         issue_runs = runs[row["repo"], row["issue"]]
         if row["role"] in ("implement", "fix"):
             row["try"] = issue_runs.setdefault(row["run"], len(issue_runs) + 1)
@@ -282,8 +293,12 @@ def main():
         parser.add_argument("--" + key)
     parser.add_argument("--billing-kind", dest="billing")
     parser.add_argument("--workload", dest="difficulty")
+    parser.add_argument("--audit", action="store_true", help="print the machine-wide weekly audit without filing")
     parser.add_argument("--json", action="store_true")
     args = vars(parser.parse_args())
+    if args["audit"]:
+        from queue_audit import show
+        return show(Path(args["shared"]), Path(args["root"]), args["repo"], args["json"])
     rows = load(Path(args["shared"]), Path(args["root"]), args["repo"])
     args["repo"] = args["project"]
     selected = [r for r in rows if (args["date"] or args["from"] or "") <= r["started"][:10] <= (args["date"] or args["to"] or "9999")

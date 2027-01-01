@@ -156,10 +156,43 @@ function Invoke-QueueDecisionVerdicts {
     }
 }
 
+function Start-QueueWeeklyAudit {
+    param([string]$StateRoot, [string]$Repository, $Config)
+    if (-not (Get-QueueConfigValue $Config 'WeeklyAudit' $true)) { return }
+    $shared = Get-QueueAccountStateRoot $StateRoot
+    $folder = Join-Path $shared 'audit'
+    $warning = Join-Path $folder 'warning.txt'
+    if ([IO.File]::Exists($warning) -and [IO.File]::GetLastWriteTimeUtc($warning) -gt $script:AuditWarningSeen) {
+        $script:AuditWarningSeen = [IO.File]::GetLastWriteTimeUtc($warning)
+        $message = [IO.File]::ReadAllText($warning)
+        if ($message) { Write-Warning $message }
+    }
+    if ([IO.File]::GetLastWriteTimeUtc((Join-Path $folder 'last-run')) -gt [datetime]::UtcNow.AddDays(-7)) { return }
+    # Do not wait for the lock, the scan, or GitHub on the claim path.
+    $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+        (Join-Path $PSScriptRoot 'Invoke-QueueAudit.ps1'), '-Shared', $shared, '-StateRoot', $StateRoot, '-Repository', $Repository)
+    $engine = (Get-QueueRepairSettings $Config).EngineRepository
+    if ($engine) {
+        $arguments += @('-EngineRepository', $engine)
+        if ($env:AGENT_QUEUE_GITHUB_USER) { $arguments += @('-GitHubUser', $env:AGENT_QUEUE_GITHUB_USER) }
+        $settings = Get-QueueConfigValue $Config 'Engine' @{}
+        $checkout = if ($settings['Checkout']) { [Environment]::ExpandEnvironmentVariables($settings['Checkout']) }
+        if ($checkout) { $arguments += @('-Checkout', $checkout) }
+    }
+    $info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path, (($arguments | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '))
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    Remove-QueueGitHubCredential $info
+    [Diagnostics.Process]::Start($info).Dispose()
+}
+
+$script:AuditWarningSeen = [datetime]::MinValue
 function Invoke-QueueAddonMaintenance {
     param([string]$StateRoot, [string]$Repository, $Config, [switch]$Idle, [switch]$NoPublish)
     Resume-QueueIssueRequests -StateRoot $StateRoot -Repository $Repository
     if ($NoPublish) { return }
+    try { Start-QueueWeeklyAudit $StateRoot $Repository $Config }
+    catch { Write-Warning "Weekly queue audit unavailable: $($_.Exception.Message)" }
     try { Invoke-QueueDecisionVerdicts -StateRoot $StateRoot -Repository $Repository -Config $Config -Idle:$Idle }
     catch { Write-Warning "Decision verdict scan will retry: $($_.Exception.Message)" }
     $master = Get-QueueConfigValue -Config $Config -Name 'MasterIssue' -Default ''

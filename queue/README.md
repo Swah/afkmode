@@ -41,6 +41,7 @@ Run these from your project root with `START_AGENT_QUEUE.cmd` (copied from `queu
 | `START_AGENT_QUEUE.cmd /status` | Shows what every slot is doing |
 | `START_AGENT_QUEUE.cmd /dashboard` | Opens the [dashboard](#dashboard) in your browser: a board per project, with chat, start buttons and complete logs |
 | `START_AGENT_QUEUE.cmd /stats` | [Local cost history](#local-cost-history) by model, effort and difficulty |
+| `START_AGENT_QUEUE.cmd /stats /audit` | Print the [weekly queue audit](#weekly-queue-audit) locally without filing or saving anything |
 | `START_AGENT_QUEUE.cmd /usage` | Shows each account's 5-hour and weekly usage |
 | `START_AGENT_QUEUE.cmd /pause` and `/resume` | Keeps polling but claims nothing, and undoes that |
 | `START_AGENT_QUEUE.cmd /set:parallel:4` | Changes the running watcher without a restart; also `/set:profile:<account>`, `/set:agent:<agent>`, `/set:drain:on` (see [Live settings](#live-settings)) |
@@ -161,6 +162,33 @@ The host writes `cost-v1/<id>.json` under `queue.SharedState` (normally `%LOCALA
 - `before` and `after` retain provider observations, Unix seconds, used percentages, reset timestamps and available plan information. `FiveHour` and `Weekly` are observed changes in percentage points. Coverage fields explain exclusions. The host reuses fresh readings and limits extra read-only probes to one per profile per minute. Short attempts may have no fresh pair. Stale data, exhaustion, changed windows and same-account overlaps cannot establish isolated consumption. Zero change is resolution-limited. Manual activity, other machines, delayed updates and rounding can affect even isolated observations.
 - Reports split at December 11, 2026 and separate model, effort, difficulty, account, plan and role. Groups with fewer than five observations are marked sparse. Normalized figures require positive coverage for every selected attempt, known plan and at least five verified issues. They estimate only the selected work, including failed attempts. A filter can omit review or retry costs. Never add issue counts across roles.
 - The current project's older usage logs and ledger provide a baseline. When available, the host packet header supplies difficulty and matching implementation effort. Old durations are rounded. Legacy provider samples have no reliable join key, so the report leaves historic quota and publication verification unknown.
+
+## Weekly queue audit
+
+Open **Weekly audit** on the board for the latest result. Run `START_AGENT_QUEUE.cmd /stats /audit` for a fresh local calculation, or add `/json` for the numbers. The report covers the whole machine regardless of the current project. Keep it private. It reads the registered projects' ledgers and `cost-v1` receipts, skips legacy packets and uses no model.
+
+Watcher maintenance starts a separate process at most once every seven days under a shared lock. Claims do not wait for it. Failures produce a warning. Each result stays in `audit/` under the shared queue state, alongside `latest.json`. Set `queue.WeeklyAudit: false` in the shared profile or machine settings to disable scheduling across watchers. The print command still works. With several projects, the first enabled watcher due runs the audit. Use the same `queue.Repair.EngineRepository` across them or leave it unset for local results only.
+
+### Reading the numbers
+
+The audit compares the trailing seven days with the seven before them in UTC. It needs a wait observation or a finished run in **each** week to rank losses. It reports these measures separately because they can overlap.
+
+- A wait stretch starts at the first wait for an issue and ends at the next claim, change of cause or terminal record. Repeated retries confirm the same stretch. An unresolved stretch ends at its last observation for measurement. Durations split at the week boundary. These are task-seconds, so two waiting tasks can lose time together. Gaps between observations can include watcher downtime.
+- Wait causes are low disk space, a leftover work folder, no reviewer free, no account with quota and other. Crashed, blocked and interrupted runs show counts and elapsed seconds by known failure class. Unclassified failures stay under other. A recovered slot with no recorded stop counts as a crash. Missing starts contribute no elapsed time.
+- Runs count in the week they end. Another run counts an issue once that week and sums the extra runs' wall time. Fix rounds count issues with extra rounds and sum active fix time, falling back to elapsed time from the second round when only the ledger is available.
+- Idle hours exclude the union of running intervals across projects. They cannot distinguish a stopped watcher from an empty queue and never trigger a task.
+
+### One repair and its verdict
+
+Only low disk space, leftover work folders and crashes qualify as avoidable. The largest of these by seconds lost must reach **30 minutes** in the latest week to warrant a repair. The audit files at most one open audit task in `Repair.EngineRepository`, without `agent:ready`, even with automatic engine repairs enabled. The owner decides whether it runs. Only fixed template text, the category, aggregate numbers, dates, engine commit, predefined engine filenames and any earlier unsuccessful audit issue number can appear. Local project, account and model details, titles, paths and reasons stay on the machine.
+
+The task's starting value is that week's lost seconds for the category. Keep the queue's usual `Refs #123` line in the fix commit, or use a `Fixes #123`, `Closes #123` or `Resolves #123` line. The audit checks the running engine's history in `Engine.Checkout`. It waits until both closure and loading the fix are at least seven days old and both weeks have data. Snapshot creation time estimates when the engine was loaded. If the fix cannot be identified, grading stays pending and the same category gets no duplicate. Fewer seconds means **better**, equal means **no change**, more means **worse**. After either of the latter two, the next task for that category links to the earlier attempt. Closing as not planned skips grading.
+
+### Comparing models
+
+The audit compares models with at least 20 finished issues each in the same project and difficulty across all receipt history. It attributes an issue to the first implementer and includes retries and fixes in active time. First-run publication means a publication in that first run, even if it took a fix round. Weekly quota per publication divides measured percentage points, including unsuccessful work, by publications among fully measured issues. Missing readings stay unknown.
+
+Lower is better for median active time and quota per publication. Divide each by the largest value in its group and weight the two equally. If any model lacks quota coverage, compare time alone. First-run publication share breaks ties. Models received different tasks, so the recommendation is descriptive. It changes no settings.
 
 ## ✍️ Writing a task
 

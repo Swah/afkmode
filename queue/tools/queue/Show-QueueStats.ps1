@@ -12,7 +12,7 @@ if (Test-Path -LiteralPath (Join-Path $ProjectRoot '.afkmode/config.yml')) {
 $root = if ($env:AGENT_QUEUE_SHARED_STATE) { $env:AGENT_QUEUE_SHARED_STATE } else { Get-QueueDefaultSharedState $section }
 [string[]]$filters = foreach ($option in $Options) {
     if ($option -ieq '/stats') { continue }
-    if ($option -match '^/(json|help)$') { "--$($Matches[1])" }
+    if ($option -match '^/(json|help|audit)$') { "--$($Matches[1].ToLowerInvariant())" }
     elseif ($option -match '^/(from|to|date|project|model|effort|difficulty|workload|account|plan|billing|billing-kind|role):(.+)$') {
         "--$($Matches[1])=$($Matches[2])"
     } else { throw "Unknown stats argument '$option'. Use /stats /help." }

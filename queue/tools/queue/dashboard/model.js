@@ -23,6 +23,17 @@ const TASK_DIR = /^task-(\d+)-(\d{8}-\d{6}-[0-9a-f]{6})$/;
 const MAX_CHUNK = 4 * 1024 * 1024;
 const HEAD_BYTES = 256 * 1024;
 
+function readAudit(shared) {
+  const report = shared && readJson(path.join(shared, 'audit', 'latest.json'));
+  if (!report?.weeks?.[1]?.waste || !Array.isArray(report.comparisons)) return null;
+  const { biggest, enough, comparisons, lastVerdict, filed } = report;
+  const task = report.tasks?.filter((t) => !t.verdict).at(-1);
+  const weeks = report.weeks.map(({ start, end, waste }) => ({
+    start, end, seconds: waste[biggest]?.seconds, stretches: waste[biggest]?.stretches,
+  }));
+  return { biggest, enough, weeks, comparisons, lastVerdict, filed, task };
+}
+
 function readJson(file) {
   try {
     if (!statOrNull(file)?.isFile()) return null;
@@ -615,4 +626,4 @@ function eventFiles(project, issue, run) {
     .sort((a, b) => round(a.id) - round(b.id)).map((f) => ({ path: f.path, size: f.size, mtime: Date.parse(f.mtime) }));
 }
 
-module.exports = { watcherAlive, lastQueueActivity, readLines, eventFiles, discoverProjects, scanProject, readCosts, readAccounts, readPingTimes, listRunFiles, resolveRunFile, readChunk, RUN_ID };
+module.exports = { watcherAlive, lastQueueActivity, readLines, eventFiles, discoverProjects, scanProject, readCosts, readAccounts, readAudit, readPingTimes, listRunFiles, resolveRunFile, readChunk, RUN_ID };

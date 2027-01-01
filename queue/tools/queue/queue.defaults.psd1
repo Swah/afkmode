@@ -179,6 +179,7 @@
         low  = @{ WarnMinutes = 45;  DecideMinutes = 90;  MaxMinutes = 120 }
         high = @{ WarnMinutes = 120; DecideMinutes = 240; MaxMinutes = 300 }
         ExtensionMinutes = 45; MaxExtensions = 1; FinishGraceMinutes = 15; MaxJudgmentsPerRun = 2; OverrideCeilingMinutes = 600 }
+    WeeklyAudit = $true
     # Repair tasks the judgment step may file for shared tooling (kind: repair, admitted at once).
     # MaxOpen counts per repository.
     # Repair: engine faults are filed in EngineRepository (none by default: a fault is then parked) for a
