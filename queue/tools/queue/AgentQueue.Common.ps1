@@ -742,7 +742,7 @@ function Get-QueueAdmissionProblem {
        issue whose recovery ref a running task publishes to waits for it (Get-QueueRecoveryTargetHolder).
        Fresh reads the remote and the issues afresh (a claim), instead of the one-minute snapshot. #>
     param([AllowEmptyString()][string]$Body, [string[]]$Labels = @(), $Config = $null, [int]$IssueNumber = 0, [string]$RepoRoot = '', [switch]$Fresh)
-    if ($Labels -contains $script:QueueValidationLabel) { return "it is a finished experiment waiting for the owner ($script:QueueValidationLabel); the owner merges or closes it, the queue never claims it again" }
+    if ($Labels -contains $script:QueueValidationLabel) { return "it is finished and waits for the owner ($script:QueueValidationLabel); the owner merges or closes it, the queue never claims it again" }
     $schema = Get-MetadataValue -Body $Body -Name 'queue_schema'
     if ($schema -notin @('1', '2')) { return 'it must declare queue_schema: 1 (or 2 for an experiment)' }
     if (Test-QueueRequiresHumanValidation -Body $Body) {
@@ -751,6 +751,12 @@ function Get-QueueAdmissionProblem {
         if ($target) { return $target }
     }
     if ($null -ne $Config) {
+        # A night shift task is claimed only when this host's own settings and record say so (AgentQueue.NightShift.ps1).
+        if (Get-Command Get-QueueNightShiftAdmissionProblem -ErrorAction SilentlyContinue) {
+            $nightShift = Get-QueueNightShiftAdmissionProblem -Config $Config -Body $Body -IssueNumber $IssueNumber -RepoRoot $RepoRoot
+            if ($nightShift) { return $nightShift }
+        }
+        elseif ((Get-MetadataValue -Body $Body -Name 'kind') -eq 'night-shift') { return 'it is a night shift task, which only the queue watcher runs' }
         # An account pin this queue cannot honour (unknown, disabled, contradicting agent or difficulty):
         # listed with the fix, never claimed, never a slot. A busy or spent pinned account is a wait instead.
         $accountProblem = Get-QueueTaskAccountProblem -Body $Body -Config $Config

@@ -132,6 +132,10 @@ function Get-BatchEligibility {
     $body = [string]$issueObj.body
     $labels = @(Get-LabelNames -Issue $issueObj)
     # Schema, a finished experiment waiting for the owner or an experiment without its own branch.
+    # A night shift task is the watcher's own: only there are its quota, its folders and its stage checked.
+    if (Test-QueueNightShiftIssue -Body $body -IssueNumber $Number -StateRoot (Join-Path $repoRoot '.agent-run')) {
+        return [pscustomobject]@{ Eligible = $false; Reason = 'it is a night shift task, which only the queue watcher runs'; Issue = $issueObj }
+    }
     $admission = Get-QueueAdmissionProblem -Body $body -Labels $labels -Config $config -IssueNumber $Number -RepoRoot $repoRoot
     if ($admission) {
         return [pscustomobject]@{ Eligible = $false; Reason = $admission; Issue = $issueObj }

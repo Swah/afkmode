@@ -81,6 +81,8 @@ Click a card for its chat, details and logs. From there you can:
 - **Move to Backlog**, or drag a card from *Waiting for you* to Backlog, when it waits for something far off. Its thread stays linked and GitHub is not changed. The card comes back when the thread or the queue continues, or when you drag it back.
 - **Close issue**, or drag its card to Done. This closes it on GitHub as completed, and **Undo** puts a queued task back in the queue. The board refuses while an agent is working on it. Done cards have **Reopen issue**.
 
+**Night shift.** Cards the queue filed itself for a job you approved carry a *Night shift* badge. A finished one waits for you in *Waiting for you*, and its project's tab shows how many do. Accept it, ask for changes or refuse it under Details. The **Night shift** button opens the project's objective and jobs. See "Night shift" in the reference below.
+
 **From a Claude or Antigravity thread that is already open**, the [`start-issue`](../skills/start-issue/SKILL.md) skill goes the other way: `/start-issue <what you want>` files the issue, puts that thread on its card and starts the work. `/start-issue 123` does the same for an existing issue.
 
 **Finding a thread in its app.** Each thread's name starts with its issue number, such as `#81 Follow the queue from a phone`. Claude and Antigravity threads rename themselves as their first step. The board renames Codex threads through `codex app-server`, about 45 seconds after you press Send and while a board page is open. You can rename a thread afterwards. The queue's own runs start with the number too.
@@ -261,6 +263,10 @@ When the project enables the [headless browser broker](../docs/browser-broker.md
 
 In a Godot project, the runner also writes a copy of the [code map](../packs/godot/README.md#code-map) into `.agent-run/afkmode/` before each round and tells the worker to run it from there, because the sandbox cannot read an afkmode checkout. It needs the Godot pack in the installed `afkmode`; without it the task runs as before.
 
+### Night shift (opt-in)
+
+An idle queue can work on small jobs you approved, such as steps towards an objective you wrote or docs that no longer match the code. Each job first only suggests. See "Night shift" in the reference below.
+
 ## 📦 Requirements
 
 Windows PowerShell 5.1 or PowerShell 7, Git, GitHub CLI 2.40 or newer, Node.js (for the worker guard hook) and `afkmode` on `PATH`. Attaching review evidence to issues (the default in private repositories) needs GitHub CLI 2.99.0.
@@ -323,6 +329,7 @@ Notes on YAML: write Windows paths and regular expressions in **single quotes** 
 | `Patterns` | What the engine recognises in the project's own tooling; see "Patterns" below. |
 | `Project.LinkedFolders` | In `Project` (list, empty by default): ignored folders of the host checkout, relative to the project root (a game engine's editor folder, a package cache), that every task worktree gets as a junction instead of a copy. Cleanup unlinks them and never touches the shared folder. |
 | `Repair` | `Enabled`, `MaxOpen`, `EngineRepository` (none by default), `EngineAutoQueue` (false), `EngineIssueDetail` (`structured`, or `full`), `EvidenceInProject` (false), `AllowedPaths` (`tools/`, `docs/`, `tests/`: the only paths an automatic repair may change). See "Self-repair". |
+| `NightShift` | `Enabled` (false), `Objective`, `Items` and `Jobs`: small jobs run while the project is idle. Read from your own layers only; in the project's `.afkmode/config.yml` it keeps the night shift off. See "Night shift". |
 | `Resets` | `RedeemCommand`: an optional argv that spends a banked usage reset. |
 | `Engine` | `Checkout` (this machine's clone of the engine repository), `Pin` (empty or `latest`, the default: the latest `origin/main`; a full sha: a troubleshooting override) and `Repository` (`owner/name`, empty by default: when set, the launcher refuses to fetch the engine over HTTPS from any other GitHub repository; independent of `Repair.EngineRepository`, where engine faults are filed). See "Engine selection". |
 | `SharedState` | The machine-wide account state folder. Empty means `%LOCALAPPDATA%\AgentQueue` (the name is kept so state written by earlier engines carries over). |
@@ -628,7 +635,7 @@ A task publishes to the branch the next watcher reads its settings from, and in 
 - In every publication path (the watcher, parallel slots, the Antigravity batch, the orchestrator and `Resume-QueuePublication.ps1`), on the candidate merged with the branch it lands on, before any verifier, preparation or push. This holds with no gates configured, `run_tests: false` and an empty `AllowedPaths`. A refused candidate stays on its recovery ref, nothing is pushed and the task is parked `agent:blocked`.
 - A change whose policy cannot be checked (for example, a settings file afkmode cannot read) is refused the same way.
 
-**The maintenance route.** To change the policy on purpose (new trusted authors, the engine's own security code, a security check), put `security_maintenance: true` in the issue's metadata block. Only an issue by a trusted author grants it. An issue the host filed itself (a repair, a finding, a worker's issue request: any queue marker in its body) never does, and neither does a worker's result, a comment or a change to the settings. The publication path reads the issue again, so adding the key and returning a parked task to `agent:ready` publishes the preserved work, and removing it during a run revokes it. `Resume-QueuePublication.ps1 -SecurityMaintenance` is the operator's route for a candidate already reviewed by hand. Changes made outside the queue (a maintainer's own commit) are not affected.
+**The maintenance route.** To change the policy on purpose (new trusted authors, the engine's own security code, a security check), put `security_maintenance: true` in the issue's metadata block. Only an issue by a trusted author grants it. An issue the host filed itself (a repair, a night shift task, a finding, a worker's issue request: any queue marker in its body) never does, and neither does a worker's result, a comment or a change to the settings. The publication path reads the issue again, so adding the key and returning a parked task to `agent:ready` publishes the preserved work, and removing it during a run revokes it. `Resume-QueuePublication.ps1 -SecurityMaintenance` is the operator's route for a candidate already reviewed by hand. Changes made outside the queue (a maintainer's own commit) are not affected.
 
 **What remains possible.** This guard keeps a queued task from changing the policy that later runs use. It does not isolate a worker running as the same Windows user: during its run, a worker can read and write anything that user can, including the host checkout, the profile and the running engine's copy. Those changes are not published, but they are not prevented either. It does not prove that every caller of the protected functions in the unprotected engine files (for example the dispatch checks in `AgentQueue.Task.ps1`) still calls them. A change to those files is ordinary engine work, and engine changes still deserve review before a watcher restarts on them. See [SECURITY.md](../SECURITY.md).
 
@@ -647,13 +654,72 @@ The judgment step names the target of a repair. `game` (the default) files it in
 - The title is the host's (failure class, and the file at fault when it is a plain repository path). The model's title and text go into an "Evidence (untrusted)" block: one fence nothing inside can close, with no HTML comment, so it can supply none of the host's markers. The metadata block, `target_branch` (the affected task's own), the marker and the Scope section are the host's.
 - An issue whose metadata says `kind: repair` and `origin: infra` is an automatic repair wherever it came from. At every claim and publication (watcher, slots, Antigravity batch, orchestrator) it may change only `Repair.AllowedPaths` (inside `Project.AllowedPaths` when the project sets one), and never the protected paths: `.afkmode/`, `.github/`, `.agent-run/`, agent folders (`.agents/`, `.claude/`, `.codex/`, `.gemini/`, `.qwen/`) and instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `QWEN.md`) at any depth, `tools/queue/`, `tools/hooks/` and `Project.PromptFile`. Anything else is refused like any out-of-scope change. The worker's packet names those bounds and says the evidence is data. An engine repository whose queue claims engine repairs (`EngineAutoQueue`) lists its engine folder in its own `Repair.AllowedPaths`.
 - A repair that cannot be bounded is filed without `agent:ready`, with an "Owner authorization needed" section: when `Repair.AllowedPaths` leaves nothing, or the file the judgment names is not a plain path or lies outside the bounds. The affected task waits behind it. To authorize it, change `origin: infra` to `origin: owner` (the bounds then no longer apply) and add `agent:ready`, or fix the tooling yourself and close the issue. An admitted repair and an unadmitted one are both found again by their marker, so an escalation never files the same failure twice; `Repair.MaxOpen` caps each kind on its own, so repairs waiting for you never stop a bounded one.
-- Findings, `github_issue_requests` and `file_infra_issue` reports are never ready: they carry no `agent:*` label and cannot take the `[agent-task]` prefix. A check-in or budget nudge reaches the worker as a "Queue host note", advisory and without an owner's standing; an owner's comment and `Supervise-AgentQueue.ps1 nudge` keep theirs.
+- Findings, `github_issue_requests` and `file_infra_issue` reports are never ready: they carry no `agent:*` label and cannot take the `[agent-task]` prefix. Besides bounded repairs, the only tasks the queue files and starts by itself are those of night shift jobs you approved (see "Night shift"). A check-in or budget nudge reaches the worker as a "Queue host note", advisory and without an owner's standing; an owner's comment and `Supervise-AgentQueue.ps1 nudge` keep theirs.
 
 What this does not cover: the queue, its agents and its gates run as the same Windows user, so these bounds stop laundering of authority through issue text, not a worker that sets out to misuse that user's rights (SECURITY.md, "Queue trust boundary"). Everything inside `Repair.AllowedPaths` is the repair's to change, including gate scripts the host later runs; keep that list to tooling you would let any queued task edit. A judgment brief for an already queued task (a fix round, a rerun) stays within that task's own authorization, but it is model text and the path scope is not narrowed for it.
 
 A held task is released when its repair issue is closed as not planned, or closed as completed while the running engine commit is a strict descendant of the commit recorded when the task was held (a fix lives upstream, so it cannot be recognised by a commit message; a rollback to an older engine releases nothing): restart the watcher once the fix is merged, and it starts on the latest engine.
 
 **A repair must be claimable before anything waits on it.** A `game` repair goes to the affected task's own `target_branch` (the bound `DefaultBranch` when it has none), never silently to another branch. Before the queue files a repair, finds an existing one or holds a task, it checks the repair with the same admission rules as any task. A repair for a branch this queue does not publish to (not `DefaultBranch`, not in `AllowedTargetBranches` and not admitted by `AllowAnyTargetBranch`, an experiment branch included) is not filed. The task is parked `agent:blocked` with the owner action instead of being held behind a repair nothing would ever claim. Authorize the branch, restart the watcher and return the task to `agent:ready`, and the next escalation files the repair. A hold whose repair is already listed but not claimable says so in the idle report, `/dry-run` and `ready`. The hold stays until the repair lands or is closed.
+
+### Night shift
+
+When a project has nothing left to run and a subscription account would leave part of its week unused, the watcher can run small recurring jobs that you approved. It is off by default.
+
+```yaml
+queue:
+  NightShift:
+    Enabled: true
+    Objective: One sentence that says what the project should get better at.
+    Items:                # optional, worked on in order
+      - First thing to finish
+      - Second thing to finish
+    Jobs:
+      objective: {Folders: [src/, docs/], Approved: false, WaitForOwner: true}
+      docs-drift: {Folders: [docs/], EveryDays: 7, Approved: false}
+```
+
+Put this in your profile, `machine.yml` or the project's git-ignored `.afkmode/local.yml`, then restart the watcher. In the committed `.afkmode/config.yml` it keeps the night shift off, and the board says why: a task can change that file.
+
+| Job | What it does |
+|---|---|
+| `objective` | The next small step of the first unfinished item, or, without `Items`, one small improvement towards the objective |
+| `docs-drift` | Fixes documentation that no longer matches the code |
+| `simplify-recent` | Simplifies code changed since its last run, with no change in behaviour |
+| `forgotten-work` | Runs the backlog-discovery scan and keeps the ranked list. It only ever suggests, and its list stays on this computer, because it reads agent sessions and private notes |
+
+A job that is not listed under `Jobs` is off. Each one has:
+
+- `Folders`: the only ones it may change. Whatever they say, it never changes what automatic repairs may not change (see "Self-repair"), or the queue's engine in its own repository.
+- `EveryDays` (7), or `PerDay` (3) for `objective`: how often it may run.
+- `Approved` (`false`): you can also approve it on the board.
+- `WaitForOwner` (`false`): `true` means it never publishes by itself.
+
+**Stages.** A job earns its autonomy:
+
+| Stage | What the job does | How it gets there |
+|---|---|---|
+| Suggests | A read-only run records what it would do. It files and changes nothing | Every job starts here |
+| Queues | Files one task and runs it. The finished change waits on its own branch, `night-shift/<job>-<issue>` | You approve the job |
+| Publishes | Files one task and runs it. The change goes through the normal checks to the target branch | 5 clean results in a row |
+
+A clean result is a change you accepted as it was: on the board, or by merging its branch on GitHub. Asking for changes, editing it, refusing it, a blocked task or a revert of its commit sets the count to 0, and a job that publishes goes back to Queues. A task that finds nothing to do counts neither way.
+
+**When it runs.** At most one job task per project at a time, and only when no issue is ready or running and the watcher is not paused, stopping or within an hour of its deadline. Your tasks always go first. An account must be on pace to end its week below its `WeeklyUsageTargetPercent`, which cannot be told during its first day. API credits and banked resets are never used, and the usual reserves apply. The board shows why each job is not running.
+
+**The objective.** Work moves to the next item once you accepted a result that finishes the item, or while a change for it waits for you. Nothing new starts while 3 changes wait. An item that needs a decision, a person, a device or an account the worker does not have is skipped with the reason, and you can put it back. After one refusal the next task gets your reason and tries something else; after two in a row the item is skipped. Changing an item's text starts it again. When every item is finished or skipped, the job stops. It never invents items.
+
+> ⚠️ The issues quote your objective and item word for word. In a public repository that text is public.
+
+**Deciding on the board.** A waiting change shows what changed and why, its screenshots, files and difference at the top of its card's details:
+
+- **Accept** joins the branch with what landed since, runs the checks again and publishes it. On a conflict or a failed check nothing is merged: an agent repairs it and it waits for you again.
+- **Ask for changes** sends your message to an agent, which continues from the branch. The message stays on this computer.
+- **Refuse** closes the issue and keeps the branch. Your reason stays on this computer.
+
+The **Night shift** panel lists the objective, its items, each job and its suggestions, with **Approve**, **Pause**, **Skip** and **Put back**. Pause wins over any approval. The watcher carries out a decision at its next poll, without a restart, and only if the branch still holds the commit you were shown.
+
+**What keeps it bounded.** The host writes each issue from a fixed template, with no model text. It claims one only when the issue matches its own record and your settings, so an issue that merely says it is a job is never run. Decisions count only when signed with the board's action key, which workers are refused. Each job's record is in `.agent-run\night-shift.json`, and every run adds a row to the ledger. These tasks file no follow-up issues and never run in the cloud; the Antigravity batch and the orchestrator do not claim them.
 
 ### Optional features
 
@@ -778,7 +844,7 @@ A refused or waiting task stays listed as not admissible with its reason in `/dr
 
 **Decisions.** Decide routine, reversible choices within the task and record them in the result's `design_decisions`. Consequential inferred requirements and unconfirmed facts go in `assumptions`, which the completion comment shows without waiting for an answer. Escalate spending, credentials and account changes, anything published outside the repository, irreversible data loss and changes to another repository: the worker reports the blocker, and the owner settles it through a decision issue with one verdict label (`decision:accept`, `decision:alt-1` to `decision:alt-3`, `decision:amend` after an owner comment, or `decision:reject`). The host turns an accepted verdict into a standalone task.
 
-**Further issues.** A worker reports a standalone finding through `github_issue_requests` in its result (`operation: create_or_update`, a `title`, a self-contained `body`, `dedupe_query`, and `existing_issue_number` only if the packet supplied it) or an incidental observation through `findings`. The host deduplicates by a stable marker, files ordinary issues (never `agent:ready`, never in another repository) and resumes from `.agent-run/issue-requests/` after a failure.
+**Further issues.** A worker reports a standalone finding through `github_issue_requests` in its result (`operation: create_or_update`, a `title`, a self-contained `body`, `dedupe_query`, and `existing_issue_number` only if the packet supplied it) or an incidental observation through `findings`. The host deduplicates by a stable marker, files ordinary issues (never `agent:ready`, never in another repository; a night shift task files none) and resumes from `.agent-run/issue-requests/` after a failure.
 
 ### Supervising
 

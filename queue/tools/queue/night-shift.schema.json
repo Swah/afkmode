@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "summary": { "type": "string", "maxLength": 600, "description": "One or two plain sentences for the owner." },
+    "suggestions": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "What the job would change, the most useful first. Empty when nothing needs changing.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "maxLength": 200, "description": "What would change, in one short line." },
+          "detail": { "type": "string", "maxLength": 600, "description": "Why, with the evidence you read." },
+          "files": { "type": "array", "maxItems": 8, "items": { "type": "string", "maxLength": 200 }, "description": "Paths from the project root." }
+        },
+        "required": ["title", "detail", "files"]
+      }
+    }
+  },
+  "required": ["summary", "suggestions"]
+}

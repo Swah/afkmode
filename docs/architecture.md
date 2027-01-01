@@ -14,7 +14,7 @@ afkmode is a set of separately installable tools that let coding agents keep wor
 | `queue/` | PowerShell module folder | — | The agent queue engine (Windows PowerShell 5.1 compatible; new code also runs on PowerShell 7). Reads its settings as JSON from `afkmode config --json --section queue`. |
 | `packs/godot/` | `afkmode-godot` | `afkmode_godot` | Godot checks (resource paths, parser warnings, engine version, import cache), code map and symbol index, launcher helpers. |
 | `point-and-talk/skills/` | — | — | Agent skills that review Point and Talk recordings (`point-and-talk-review`) and triage the findings into issues (`point-and-talk-triage`). |
-| `skills/backlog-discovery/` | — | — | An on-demand agent skill, with a read-only standard-library helper (`scan_backlog.py`), that suggests forgotten work in one project from its notes, TODO comments, agent sessions, issues and commits. It never files or queues anything by itself. |
+| `skills/backlog-discovery/` | — | — | An on-demand agent skill, with a read-only standard-library helper (`scan_backlog.py`), that suggests forgotten work in one project from its notes, TODO comments, agent sessions, issues and commits. It never files or queues anything by itself. The queue's night shift can run the helper too, and keeps the list on the computer. |
 | `skills/start-issue/` | — | — | A skill for Claude Code and Antigravity that files an issue (or takes an existing one) and works on it in the current thread. Its helper (`attach.js`) puts that thread on the issue's card through the dashboard's `attach` action. |
 | `examples/` | — | — | A sample profile, project config and plugin. |
 

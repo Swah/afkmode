@@ -595,6 +595,7 @@ function Invoke-QueueParallelHost {
     $diskPause = $false
     $nextIdleReport = [datetime]::MinValue
     $nextCleanup = [datetime]::MinValue
+    $nightShiftHeld = ''              # the night shift's last reason not to start, as this loop gave it
     Set-QueueWorktreeRetention -Config $Config
     foreach ($r in @(Resume-QueueEvents -StateRoot $stateRoot -Repository $Repository)) { Write-Host ("Recovered decision {0}: {1}" -f $r.id, $r.outcome) }
     $stopFile = Join-Path $stateRoot 'STOP_AFTER_CURRENT'
@@ -856,7 +857,14 @@ function Invoke-QueueParallelHost {
                 catch { Write-Warning "Hand-over launch failed: $($_.Exception.Message)" }
             }
 
+            # ---- What the owner decided on the board about the night shift's work.
+            if (-not $Once) {
+                try { if (Invoke-QueueNightShiftDecisions -RepoRoot $RepoRoot -StateRoot $stateRoot -Repository $Repository -Config $Config -Target $StartBranch -NoPublish:$NoPublish) { $nextPick = [datetime]::MinValue; $nightShiftHeld = '' } }
+                catch { Write-Warning "Night shift decisions failed: $($_.Exception.Message)" }
+            }
+
             # ---- New work.
+            $nightShiftRows = $null   # set when this tick looked for work and started none
             if ($pickDue -and -not $paused -and $running.Count -lt $Parallel) {
                 try {
                     Invoke-QueueAddonMaintenance -StateRoot $stateRoot -Repository $Repository -Config $Config -Idle:($running.Count -eq 0) -NoPublish:$NoPublish
@@ -876,6 +884,8 @@ function Invoke-QueueParallelHost {
                     }
                     $capacityStamp = $stamp
                     $candidates = @(Select-QueueSlotPicks -Rows $rows -Count $rows.Count -Busy $running -Holds $holds -LocalOnly $localOnly -Deferred $deferred)
+                    # A night shift task starts only when nothing of the owner's is ready or running.
+                    $candidates = @(Select-QueueNightShiftPicks -Candidates $candidates -Rows $rows -Running $running -StateRoot $stateRoot -Config $Config -Deferred $deferred -DeadlineUtc $DeadlineUtc -Agent $Agent -Account $Account)
                     $picks = @(Select-QueueLaunchWave $candidates ($Parallel - $running.Count) $Repository $Config $stateRoot $Agent $Account $deferred -NoPublish:$NoPublish)
                     foreach ($p in $picks) {
                         if ($DeadlineUtc -ne [datetime]::MinValue -and (Test-QueueScheduleDeadline $DeadlineUtc)) { break }
@@ -913,6 +923,7 @@ function Invoke-QueueParallelHost {
                         $nextIdleHint = (Get-Date).AddMinutes(10)
                     }
                     $nextPick = (Get-Date).AddSeconds($PollSeconds)
+                    if ($picks.Count -eq 0) { $nightShiftRows = $rows }
                 }
                 catch {
                     Write-Warning "Queue pass failed: $($_.Exception.Message)"
@@ -922,6 +933,18 @@ function Invoke-QueueParallelHost {
                     Write-Host 'Once: nothing to start; exiting.'
                     break
                 }
+            }
+            # ---- The night shift (AgentQueue.NightShift.ps1): off by default, and then this does nothing.
+            $nightShiftHold = if ($Once) { 'The watcher runs one pass only.' } elseif ($stopNowSeen -or $stopping) { 'The watcher is stopping.' } elseif ($paused) { 'The queue is paused.' }
+                elseif ($running.Count) { "The queue is working on $((@($running) | ForEach-Object { "#$_" }) -join ', ')." } else { '' }
+            if (($nightShiftHold -and ($nightShiftHold -ne $nightShiftHeld -or (Test-QueueNightShiftDryRunEnded))) -or (-not $nightShiftHold -and $null -ne $nightShiftRows)) {
+                try {
+                    $nightShiftFiled = Invoke-QueueNightShiftPass -RepoRoot $RepoRoot -StateRoot $stateRoot -Repository $Repository -Config $Config -Target $StartBranch -Hold $nightShiftHold `
+                        -Rows @($nightShiftRows | Where-Object { $null -ne $_ }) -Running $running -DeadlineUtc $DeadlineUtc -Agent $Agent -Account $Account -NoPublish:$NoPublish
+                    if ($nightShiftFiled) { $nextPick = [datetime]::MinValue }
+                    $nightShiftHeld = $nightShiftHold
+                }
+                catch { Write-Warning "Night shift pass failed: $($_.Exception.Message)" }
             }
             $tickState = if ($stopNowSeen) { 'stop-now' } elseif ($stopping) { 'stopping (no new claims)' } elseif ($paused) { 'paused (no new claims)' } elseif ($running.Count -gt 0) { 'working' } else { 'idle' }
             # Paused or stopping: that is why nothing is claimed; an older diagnosis would be stale.
@@ -966,7 +989,7 @@ function Select-QueueLaunchWave {
         $context = Get-QueueReviewTaskContext -Issue $issue -TrustedLogins $trusted
         $resume = Get-QueueApplicableReview $issue $StateRoot $row.n $trusted $context -Worktree
         $pick = if ($resume) {
-            Select-QueueResumeCapacity $Config $StateRoot $resume $inFlight -Enabled:$review
+            Select-QueueResumeCapacity $Config $StateRoot $resume $inFlight -Enabled:($review -and -not (Test-QueueNightShiftAccepted -Resume $resume))
         } else {
             Select-QueueImplementationCapacity $Config $StateRoot $issue $Agent $row.agent $row.difficulty $Account $inFlight `
                 -AdmittedIssueNumber $(if ($NoPublish) { 0 } else { $row.n }) -Preflight

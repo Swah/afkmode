@@ -14,6 +14,7 @@ const { createHash } = require('crypto');
 const model = require('./model.js');
 const github = require('./github.js');
 const threads = require('./threads.js');
+const night = require('./nightshift.js');
 
 // Slot steps in the owner's words; any other step shows as it is.
 const STEPS = { agent: 'Implementing', claimed: 'Starting', gates: 'Running checks', gating: 'Running checks', review: 'In review', commit: 'Committing', publish: 'Publishing', judgment: 'Deciding what to do next', preserve: 'Saving the work' };
@@ -50,13 +51,30 @@ function createBoard({ sharedState }) {
     return out;
   }
 
+  // The screenshots a run left in this issue's evidence folder, newest first: [{ id, name }].
+  function evidenceImages(project, issue) {
+    const dir = path.join(project.root, 'evidence', String(issue));
+    let real = '', files = [];
+    try { real = fs.realpathSync(dir); files = fs.readdirSync(dir, { recursive: true, withFileTypes: true }); } catch (e) { return []; }
+    return files.filter((f) => f.isFile() && /\.(png|jpe?g|webp|gif)$/i.test(f.name)).map((f) => {
+      try {
+        const file = fs.realpathSync(path.join(f.parentPath || f.path, f.name));   // never a link that leads out of the folder
+        return file.startsWith(real + path.sep) ? { file, name: path.relative(real, file), at: fs.statSync(file).mtimeMs } : null;
+      } catch (e) { return null; }
+    }).filter(Boolean).sort((a, b) => b.at - a.at).slice(0, 24).map((f) => {
+      const id = createHash('sha256').update(`${project.id} ${f.file} ${f.at}`).digest('hex').slice(0, 32);
+      imageUrls.set(id, { project: project.id, file: f.file });
+      return { id, name: f.name };
+    });
+  }
+
   function image(project, id) {
     const known = imageUrls.get(id);
     if (!known || known.project !== project.id) return Promise.reject(new Refused('no such image', 404));
     let entry = imageData.get(id);
     if (!entry || (entry.failed && Date.now() - entry.at > 5 * 60000)) {
       entry = { at: Date.now(), size: 0, failed: false };
-      entry.load = github.settings(project).then((s) => github.image(s, known.url)).then((r) => { entry.size = r.data.length; return r; }, (e) => { entry.failed = true; throw new Refused(e.message, 404); });
+      entry.load = (known.file ? Promise.resolve().then(() => github.localImage(known.file)) : github.settings(project).then((s) => github.image(s, known.url))).then((r) => { entry.size = r.data.length; return r; }, (e) => { entry.failed = true; throw new Refused(e.message, 404); });
     }
     imageData.delete(id); imageData.set(id, entry);
     let total = 0;
@@ -153,6 +171,16 @@ function createBoard({ sharedState }) {
     else if (thread) Object.assign(out, { lane: thread.state === 'working' ? 'working' : 'waiting', source: app, note: thread.note, since: thread.lastActivity });
     else if (parked) Object.assign(out, { lane: 'waiting', source: 'queue', note: last?.reason && parked !== 'agent:needs-human-validation' ? last.reason : PARKED[parked], since: last?.lastActivity || issue.updatedAt });
     else if (issue.title.startsWith('[decision]')) Object.assign(out, { lane: 'waiting', source: 'queue', note: 'The queue needs your decision.' });
+    const shift = scan.nightShift;
+    const nightTask = shift?.jobs.flatMap((j) => j.tasks).find((t) => t.issue === issue.number);
+    if (nightTask || shift?.filed.includes(issue.number)) {
+      out.night = nightTask || { issue: issue.number, state: 'ended' };
+      const received = `Decision received. ${scan.watcher?.alive ? 'The queue carries it out at its next poll.' : 'No queue is running for this project: it carries it out once you start it.'}`;
+      if (out.lane === 'waiting' && nightTask?.state === 'held') out.note = nightTask.pending ? received : nightTask.notice || `${nightTask.title ? `${nightTask.title.replace(/[.\s]+$/, '')}. Accept` : 'Finished: accept'} it, ask for changes or refuse it.`;
+      else if (out.lane === 'queued' && nightTask?.accepted) out.note = 'You accepted it. The queue publishes it next.';
+      else if (out.lane === 'queued' && nightTask?.asked) out.note = `An agent continues with your message.${out.note ? ` ${out.note}` : ''}`;
+      else if (out.lane === 'working' && nightTask?.notice) out.note = [nightTask.notice, out.note].filter(Boolean).join(' ');
+    }
     // Put aside until its thread or the queue does something new.
     const aside = out.lane === 'waiting' && Date.parse(store.aside(project.id, issue.number));
     if (aside && !(Date.parse(thread?.lastMessage) > aside) && !(Date.parse(last?.started) > aside)) {
@@ -172,7 +200,8 @@ function createBoard({ sharedState }) {
     }));
   }
 
-  async function state(project, scan) {
+  async function state(project, scan0) {
+    const scan = { ...scan0, nightShift: night.read(project.root) };
     const c0 = cache.get(project.id);
     const pending = refresh(project);
     const c = c0 && (c0.open || c0.error) ? c0 : await pending;   // the first look waits, later ones show what is known
@@ -183,7 +212,7 @@ function createBoard({ sharedState }) {
     const seen = new Set();
     const cards = issues.filter((i) => !seen.has(i.number) && seen.add(i.number)).map((i) => card(project, scan, c, i, openNumbers));
     return { id: project.id, label: project.label, repository: project.repository, githubError: c.error, prefix: c.settings?.titlePrefix || '',
-      watcher: scan.watcher, paused: scan.paused, stopRequested: scan.stopRequested, runs: scan.runs, cards };
+      watcher: scan.watcher, paused: scan.paused, stopRequested: scan.stopRequested, runs: scan.runs, cards, nightShift: scan.nightShift };
   }
 
   // ---- One task's details ----------------------------------------------------------------------
@@ -232,7 +261,8 @@ function createBoard({ sharedState }) {
     } catch (e) { return { open: false, by: new Map() }; }
   }
 
-  async function detail(project, scan, number) {
+  async function detail(project, scan0, number) {
+    const scan = { ...scan0, nightShift: night.read(project.root) };
     const s = await github.settings(project);
     const key = `${project.id}/${number}`;
     let known = details.get(key);
@@ -257,7 +287,9 @@ function createBoard({ sharedState }) {
     chat.sort((a, b) => a.sort - b.sort);
     const now = { ...issue, closedAt: issue.state === 'CLOSED' ? issue.closedAt : null, updatedAt: issue.createdAt };
     const c = cache.get(project.id) || {};
+    const held = scan.nightShift?.jobs.some((j) => j.tasks.some((t) => t.issue === number && t.sha));
     return {
+      evidence: held ? evidenceImages(project, number) : [],
       card: card(project, scan, { ...c, settings: s }, now, new Set((c.open || []).map((i) => i.number))),
       issue: { number, title: issue.title, body: issue.body, url: issue.url, state: issue.state, author: issue.author?.login || '', labels: tags(issue), createdAt: issue.createdAt },
       images: imagesIn(project, s, [issue.body, ...issue.comments.map((c) => c.body)].join('\n')),

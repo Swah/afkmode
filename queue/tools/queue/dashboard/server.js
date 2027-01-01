@@ -15,9 +15,10 @@ const { spawn } = require('child_process');
 const { randomUUID, randomBytes, timingSafeEqual } = require('crypto');
 const model = require('./model.js');
 const { createBoard, Refused, ACTIONS } = require('./board.js');
+const night = require('./nightshift.js');
 
 const APP = 'afkmode-queue-dashboard';
-const VERSION = 15;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
+const VERSION = 16;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
 const DEFAULT_PORT = 8765;
 
 function parseArgs(argv) {
@@ -39,6 +40,7 @@ function parseArgs(argv) {
 const PAGE_FILES = {
   '/': ['board.html', 'text/html; charset=utf-8'],
   '/runs': ['index.html', 'text/html; charset=utf-8'],
+  '/night.js': ['night.js', 'text/javascript; charset=utf-8'],
   '/page.js': ['page.js', 'text/javascript; charset=utf-8'],
   '/board.css': ['board.css', 'text/css; charset=utf-8'],
   '/viewer.js': ['viewer.js', 'text/javascript; charset=utf-8'],
@@ -164,6 +166,15 @@ function createServer(opts) {
       return send(res, 200, data, type, { 'Cache-Control': 'private, max-age=604800, immutable' });
     }
     const input = req.method === 'POST' ? await readBody(req) : null;
+    const nightAction = url.pathname.slice('/api/act/'.length);
+    if (input && night.ACTIONS.includes(nightAction)) {
+      // Recorded and signed here; the project's watcher carries it out (nightshift.js).
+      const refused = night.decide(project, key, nightAction, input);
+      if (refused) return fail(res, 409, refused);
+      boardScans.delete(project.id);
+      log(`${nightAction} ${project.label}${input.issue ? `#${Number(input.issue)}` : ''}`);
+      return send(res, 200, {});
+    }
     const issue = Number(input ? input && input.issue : url.searchParams.get('i'));
     if (!Number.isSafeInteger(issue) || issue <= 0) return fail(res, 400, 'bad issue');
     if (url.pathname === '/api/issue') return send(res, 200, await board.detail(project, boardScan(project), issue));
@@ -218,7 +229,7 @@ function createServer(opts) {
     }
     switch (url.pathname) {
       case '/api/projects':
-        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}) })), accounts: model.readAccounts(opts.sharedState), audit: model.readAudit(opts.sharedState), ping: { running: pinging, daily: model.readPingTimes(opts.sharedState) } });
+        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}), nightWaiting: night.waitingIn(p.root) })), accounts: model.readAccounts(opts.sharedState), audit: model.readAudit(opts.sharedState), ping: { running: pinging, daily: model.readPingTimes(opts.sharedState) } });
       case '/api/health':
         return send(res, 200, { app: APP, version: VERSION, pid: process.pid, port, started, instance });
       case '/api/state': {
@@ -328,5 +339,5 @@ function main() {
 // Loopback only, always: the page and its logs are never reachable from another machine.
 function listen(server, port, callback) { return server.listen(port, '127.0.0.1', callback); }
 
+module.exports = { createServer, listen, parseArgs, actionKey, APP };
 if (require.main === module) main();
-module.exports = { createServer, listen, parseArgs, APP };

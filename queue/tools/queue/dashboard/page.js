@@ -26,6 +26,9 @@
   let open = 0, detail = null, tab = 'chat', busy = false, chatSeen = '', detailTurn = 0;
   const expanded = new Set(), drafts = new Map();
   const viewer = createLogViewer();
+  // The night shift's panel, and its finished change at the top of a card's details (night.js).
+  const night = createNight({ key, project: () => project, alive: () => !!data?.watcher?.alive, send: (...a) => send(...a), toast: (...a) => toast(...a), show: (issue) => show(issue), imageLink: (id) => imageLink(id),
+    refresh: () => Promise.all([poll(), loadDetail()]) });
 
   // ---- Board -----------------------------------------------------------------------------------
 
@@ -239,7 +242,7 @@
 
   function renderCard(card) {
     return el('button', { type: 'button', 'data-lane': card.lane, 'data-aside': card.aside ? 'true' : null, draggable: key && card.lane !== 'done' ? 'true' : null, class: `item${card.source ? ` owned by-${card.source}` : ''}${card.issue === open ? ' on' : ''}`, 'data-issue': card.issue, onclick: () => show(card.issue) },
-      el('div', { class: 'm' }, `#${card.issue}`, card.lane === 'done' && !card.source ? null : chip(card), el('span', { class: 'grow' }), time(card)),
+      el('div', { class: 'm' }, `#${card.issue}`, card.lane === 'done' && !card.source ? null : chip(card), card.night ? el('span', { class: 'chip night', text: 'Night shift' }) : null, el('span', { class: 'grow' }), time(card)),
       el('div', { class: 't', text: card.title }),
       card.worker ? el('div', { class: 'who', text: who(card.worker), title: card.worker.model || null }) : null,
       card.note ? el('div', { class: 'n', text: card.note }) : null,
@@ -254,11 +257,12 @@
   function render() {
     if (dragging) return;   // a rebuilt card would end the drag
     // Rebuilt only when something shown has changed, so images and focus stay put.
-    const now = JSON.stringify([projects.map((p) => [p.id, p.active]), data && [data.cards, data.watcher?.alive, data.watcher?.parallel, data.paused, data.stopRequested, data.githubError], $('filter').value, open, allDone, [...closing], Math.floor(Date.now() / 60000)]);
+    const now = JSON.stringify([projects.map((p) => [p.id, p.active, p.nightWaiting]), data && [data.cards, data.nightShift, data.watcher?.alive, data.watcher?.parallel, data.paused, data.stopRequested, data.githubError], $('filter').value, open, allDone, [...closing], Math.floor(Date.now() / 60000)]);
     if (now === seen) return;
     seen = now;
-    $('repos').replaceChildren(...projects.map((p) => el('a', { href: `/?repo=${encodeURIComponent(p.label)}`, class: `${p.id === project.id ? 'on' : ''}${p.active ? ' active' : ''}`, 'aria-current': p.id === project.id ? 'page' : null, title: `${p.label}: ${p.active ? (p.queueOn ? 'queue on' : 'a thread is working') : 'not active'}`, text: p.label.split('/').pop() })));
+    $('repos').replaceChildren(...projects.map((p) => el('a', { href: `/?repo=${encodeURIComponent(p.label)}`, class: `${p.id === project.id ? 'on' : ''}${p.active ? ' active' : ''}`, 'aria-current': p.id === project.id ? 'page' : null, title: `${p.label}: ${p.active ? (p.queueOn ? 'queue on' : 'a thread is working') : 'not active'}`}, p.label.split('/').pop(), p.nightWaiting ? el('span', { class: 'count', title: `${p.nightWaiting} night shift ${p.nightWaiting === 1 ? 'change waits' : 'changes wait'} for you`, text: p.nightWaiting }) : null)));
     if (!data) return;
+    night.renderPanel(data.nightShift);
     const w = data.watcher;
     $('watcher').textContent = !w || !w.alive ? 'Queue stopped' : data.paused ? 'Queue paused' : data.stopRequested ? 'Queue stops after the current tasks' : `Queue on${w.parallel ? `, ${w.parallel} slots` : ''}`;
     const problem = !key ? 'Read-only. To start threads and send messages, open the board once with START_AGENT_QUEUE.cmd /dashboard.'
@@ -362,10 +366,11 @@
     history.replaceState(null, '', `#issue=${issue}`);
     $('text').value = drafts.get(issue) || '';
     $('chat').replaceChildren(el('div', { class: 'empty', text: 'Loading…' }));
-    $('t-details').replaceChildren();
+    $('change').replaceChildren(); $('details').replaceChildren();
     $('panel').hidden = false;
     renderHead(data?.cards.find((c) => c.issue === issue));
-    setTab(tab); render();
+    // A change that waits for a decision is shown first.
+    setTab(data?.cards.find((c) => c.issue === issue)?.night?.state === 'held' ? 'details' : tab); render();
     await loadDetail();
   }
 
@@ -388,7 +393,7 @@
       const d = await getJson(`/api/issue?p=${project.id}&i=${open}`);
       if (turn !== detailTurn) return;
       detail = d;
-      renderHead(d.card); renderChat(); renderDetails(); renderRuns();
+      renderHead(d.card); renderChat(); night.renderChange(d.card.night, d.evidence); renderDetails(); renderRuns();
     } catch (e) {
       if (turn === detailTurn && !detail) $('chat').replaceChildren(el('div', { class: 'empty', text: `Could not load this task: ${e.message}` }));
     }
@@ -401,17 +406,19 @@
   function renderHead(card) {
     if (!card) { $('p-title').textContent = `#${open}`; $('p-chips').replaceChildren(); $('p-actions').replaceChildren(); return; }
     $('p-title').textContent = card.title;
-    $('p-chips').replaceChildren(`#${card.issue} `, chip(card), ` ${LANES.find(([id]) => id === card.lane)[1]}`);
+    $('p-chips').replaceChildren(`#${card.issue} `, chip(card), ...(card.night ? [' ', el('span', { class: 'chip night', text: 'Night shift' })] : []), ` ${LANES.find(([id]) => id === card.lane)[1]}`);
     $('p-note').textContent = card.note;
     $('p-github').href = issueUrl(project.repository, card.issue) || '#';
     const t = card.thread, decision = card.title.startsWith('[decision]');
     // The difficulty choice must survive the page's own refreshes.
-    const seen = JSON.stringify([card.issue, card.lane, card.aside, card.source, t?.state, t?.canOpen, busy, card.trusted]);
+    const seen = JSON.stringify([card.issue, card.lane, card.aside, card.source, t?.state, t?.canOpen, busy, card.trusted, card.night?.state]);
     if (seen !== headSeen || !$('p-actions').children.length) {
       headSeen = seen;
       const actions = [];
+      const held = card.night?.state === 'held' && !card.thread;   // decided in Details
       const onApp = t && card.source === t.app && (card.aside || ['working', 'waiting'].includes(card.lane));
-      if (onApp) {
+      if (held) { if (tab !== 'details') actions.push(el('button', { type: 'button', class: 'primary', text: 'Decide', onclick: () => setTab('details') })); }
+      else if (onApp) {
         if (t.canOpen) actions.push(button(t.app === 'antigravity' ? 'Show Antigravity' : `Open in ${APP[t.app]}`, 'open', {}, 'primary'));   // no link leads to one conversation there
         else if (t.state === 'unsent') actions.push(button(`Open ${APP[t.app]} again`, 'start', { app: t.app }, 'primary'));
         actions.push(button('Take off the board', 'forget'));
@@ -426,14 +433,14 @@
       }
       if (card.lane === 'waiting' || card.aside) actions.push(el('button', { type: 'button', text: card.aside ? 'Move to Waiting for you' : 'Move to Backlog', disabled: !key || busy ? '' : null, onclick: () => putAside(card.issue, !card.aside) }));
       if (card.lane === 'done') actions.push(button('Reopen issue', 'reopen'));
-      else if (card.lane !== 'working') actions.push(el('button', { type: 'button', text: 'Close issue', disabled: !key || busy ? '' : null, onclick: () => closeIssue(card.issue) }));
+      else if (card.lane !== 'working' && !held) actions.push(el('button', { type: 'button', text: 'Close issue', disabled: !key || busy ? '' : null, onclick: () => closeIssue(card.issue) }));
       $('p-actions').replaceChildren(...actions);
     }
     $('hint').textContent = decision ? 'Adds a comment. The queue acts on the decision label you set on GitHub.'
       : card.lane === 'working' && card.source === 'queue' ? 'Reaches the agent at its next step, in about 20 seconds.'
         : card.lane === 'working' ? `Added to the issue. ${APP[card.source]} reads it between steps.`
           : (card.lane === 'waiting' || card.aside) && t && card.source === t.app ? `This thread has stopped and will not see a comment. Reply in ${APP[t.app]}.`
-            : card.lane === 'waiting' ? 'Added to the issue. Then return it to the queue.'
+            : card.night?.state === 'held' ? 'Only adds a comment. Decide under Details.' : card.lane === 'waiting' ? 'Added to the issue. Then return it to the queue.'
               : card.lane === 'done' ? 'Added to the closed issue. No agent reads it.' : 'Added to the issue. The agent reads it when it starts.';
     $('text').placeholder = card.lane === 'working' ? 'Add instructions for the agent' : 'Add a comment';
     $('text').disabled = !key; $('send').disabled = !key || busy;
@@ -492,10 +499,10 @@
   function renderDetails() {
     const { issue, runs } = detail;
     const signature = JSON.stringify([issue, runs.map((r) => ({ ...r, lastActivity: '', traceBytes: 0 })), detail.card.note, Math.floor(Date.now() / 60000)]);
-    if (signature === detailsSeen && $('t-details').children.length) return;
+    if (signature === detailsSeen && $('details').children.length) return;
     detailsSeen = signature;
     const tokens = (c) => (c?.tokens?.output !== undefined ? `${c.tokens.output.toLocaleString()} tokens out` : '');
-    $('t-details').replaceChildren(
+    $('details').replaceChildren(
       el('div', { class: 'muted', text: `Opened by @${issue.author} ${when(issue.createdAt)}` }), issue.labels.length ? el('div', { class: 'tags' }, issue.labels.map(tag)) : '',
       runs.length ? el('h3', { text: 'Queue attempts' }) : '',
       runs.length ? el('table', null, el('tbody', null, runs.map((r) => el('tr', null,
@@ -533,6 +540,8 @@
     tab = name;
     for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === name));
     for (const t of ['chat', 'details', 'logs']) $(`t-${t}`).hidden = t !== name;
+    headSeen = '';
+    if (detail) renderHead(detail.card);
     if (name === 'logs' && detail) { renderRuns(); viewer.redraw(); }
     if (name === 'chat') $('chat').scrollTop = $('chat').scrollHeight;
   }
@@ -572,7 +581,7 @@
   $('p-close').addEventListener('click', close);
   $('run').addEventListener('change', (e) => openRun(e.target.value));
   for (const b of document.querySelectorAll('[data-tab]')) b.addEventListener('click', () => setTab(b.dataset.tab));
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('usage').matches(':popover-open')) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('usage').matches(':popover-open') && !$('night').matches(':popover-open')) close(); });
 
   async function start() {
     try { await loadProjects(); }

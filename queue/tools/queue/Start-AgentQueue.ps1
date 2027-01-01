@@ -278,15 +278,44 @@ if ($DryRun) {
                 continue
             }
             Invoke-QueueAddonMaintenance -StateRoot $runRoot -Repository $Repository -Config $config -Idle:$wasIdle -NoPublish:$NoPublish
-            $pick = Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent -RunnerAccount $Account -Deferred $pinWaits
+            # What the owner decided on the board about the night shift's work; an accepted change goes first.
+            if (-not $Once) { $null = Invoke-QueueNightShiftDecisions -RepoRoot $repoRoot -StateRoot $runRoot -Repository $Repository -Config $config -Target $startBranch -NoPublish:$NoPublish }
+            $accepted = @{}
+            $number = Get-QueueNightShiftAcceptedNumber -StateRoot $runRoot
+            if ($number) {
+                $issue = Get-QueueIssue -Repository $Repository -Number $number
+                # Publishing it restores a saved result, which needs a worktree of its own here too.
+                if ([string]$issue.state -eq 'OPEN' -and (Get-LabelNames -Issue $issue) -contains 'agent:ready') { $accepted = @{ Worktree = $true; MaxFixRounds = [int](Get-QueueConfigValue -Config $config -Name 'MaxFixRounds' -Default 2) } }
+            }
+            $pick = if ($accepted.Count) { [pscustomobject]@{ Number = $number; Issue = $issue } }
+            else { Get-NextQueueIssue -Repository $Repository -Config $config -RunnerAgent $Agent -RunnerAccount $Account -Deferred $pinWaits }
             if (Test-QueueScheduleDeadline $deadlineUtc) { Write-Host 'Scheduled drain deadline reached; exiting.'; break }
+            if ($null -ne $pick -and -not $accepted.Count -and (Test-QueueNightShiftIssue -Body ([string]$pick.Issue.body) -IssueNumber $pick.Number -StateRoot $runRoot)) {
+                # A night shift task waits while anything of the owner's is ready or running.
+                $nightWaits = @{}
+                $rows = @(Get-QueueReadyRows -Repository $Repository -Config $config -RunnerAgent $Agent -RunnerAccount $Account)
+                $free = @(Select-QueueNightShiftPicks -Candidates @($rows | Where-Object { $_.n -eq $pick.Number }) -Rows $rows -StateRoot $runRoot -Config $config -Deferred $nightWaits -DeadlineUtc $deadlineUtc -Agent $Agent -Account $Account)
+                if (-not $free.Count) {
+                    Write-Host ("#{0} waits: {1}" -f $pick.Number, $(if ($nightWaits.ContainsKey([string]$pick.Number)) { $nightWaits[[string]$pick.Number].reason } else { 'it is no longer ready' }))
+                    $pick = $null
+                }
+            }
             $wasIdle = $null -eq $pick
-            if ($null -eq $pick) { Write-Host ('{0:HH:mm:ss} No ready tasks.' -f (Get-Date)) }
+            if ($null -eq $pick) {
+                Write-Host ('{0:HH:mm:ss} No ready tasks.' -f (Get-Date))
+                # The night shift (AgentQueue.NightShift.ps1): off by default, and then this does nothing.
+                if (Get-QueueNightShiftPassNeeded -Config $config -RepoRoot $repoRoot -StateRoot $runRoot) {
+                    $filed = Invoke-QueueNightShiftPass -RepoRoot $repoRoot -StateRoot $runRoot -Repository $Repository -Config $config -Target $startBranch -Hold $(if ($Once) { 'The watcher runs one pass only.' } else { '' }) `
+                        -Rows @(Get-QueueReadyRows -Repository $Repository -Config $config -RunnerAgent $Agent -RunnerAccount $Account) -DeadlineUtc $deadlineUtc -Agent $Agent -Account $Account -NoPublish:$NoPublish
+                    if ($filed) { $sleep = 5 }
+                }
+            }
             else {
                 $outcome = Invoke-QueueTask -RepoRoot $repoRoot -Repository $Repository -Config $config -IssueNumber $pick.Number `
                     -RunnerAgent $Agent -AccountPin $Account -ModelOverride $Model -ThinkingOverride $Thinking `
-                    -StartBranch $startBranch -NoPublish:$NoPublish -DeadlineUtc $deadlineUtc
+                    -StartBranch $startBranch -NoPublish:$NoPublish -DeadlineUtc $deadlineUtc @accepted
                 Complete-QueueCostTask $outcome
+                if ($accepted.Count -and [string]$outcome.Outcome -ne 'blocked') { $null = Complete-QueueSlotWorktree -RepoRoot $repoRoot -IssueNumber $pick.Number -Target $startBranch }
                 # Only reached when the task returned; after Ctrl+C the claim file stays for the next start.
                 Complete-QueueActiveClaim -RepoRoot $repoRoot
                 Write-Host ("Task #{0}: {1} - {2}" -f $pick.Number, $outcome.Outcome, $outcome.Reason)

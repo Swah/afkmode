@@ -3,6 +3,7 @@
 // switch` last selected. The stored token is read from GitHub CLI into this process's memory and handed to
 // gh in its environment: never logged, written to a file, put on a command line or sent to the page.
 
+const fs = require('fs');
 const { execFile } = require('child_process');
 
 const REPO = /^[\w.-]+\/[\w.-]+$/;
@@ -106,6 +107,14 @@ async function image(s, url) {
   return { data, type };
 }
 
+// A file of this computer, by the same rules.
+function localImage(file) {
+  if (fs.statSync(file).size > IMAGE_BYTES) throw new Error('the image is too large');
+  const data = fs.readFileSync(file), type = imageType(data);
+  if (!type) throw new Error('not an image the board can show');
+  return { data, type };
+}
+
 const names = (issue) => (issue.labels || []).map((l) => l.name);
 const LIST = 'number,title,labels,author,createdAt,updatedAt,closedAt,stateReason,body';
 
@@ -149,4 +158,4 @@ async function queue(s, item, difficulty) {
   await labels(s, item.number, { add: ['agent:ready'], remove: [...BLOCKED, 'agent:manual'].filter((l) => have.includes(l)) });
 }
 
-module.exports = { settings, openIssues, closedIssues, issue, comment, labels, close, reopen, queue, names, image, imageAllowed, BLOCKED };
+module.exports = { settings, openIssues, closedIssues, issue, comment, labels, close, reopen, queue, names, image, localImage, imageAllowed, BLOCKED };

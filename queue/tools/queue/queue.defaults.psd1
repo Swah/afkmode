@@ -193,6 +193,13 @@
     # usage reset on an account, with the account's provider, name and home as the last three arguments.
     # It stays out of the engine because it is provider-specific. Used only with RedeemBankedResets.
     Resets = @{ RedeemCommand = @() }
+    # NightShift (README.md, "Night shift"): small recurring jobs the owner approved, run while the project is idle
+    # and an account would leave part of its week unused. Set it in your profile, machine.yml or .afkmode/local.yml:
+    # in the project's committed .afkmode/config.yml it keeps the night shift off, because a task can change that file.
+    # Jobs lists the jobs that are on: docs-drift, simplify-recent, forgotten-work and objective. Each has Folders
+    # (the only ones it may change) and Approved (false: it only suggests), and EveryDays (7), or PerDay (3) for
+    # objective. Objective and Items say what the objective job works on; they are quoted in its GitHub issues.
+    NightShift = @{ Enabled = $false; Objective = ''; Items = @(); Jobs = @{} }
     # Engine: Checkout is this machine's clone of the engine repository. Each start runs the latest origin/main
     # (fetched then; copied to <project>\.agent-run\engine\<sha>). Pin, a full sha, is a troubleshooting override
     # that runs that commit instead; empty or 'latest' is the default. See README.md, "Engine selection".

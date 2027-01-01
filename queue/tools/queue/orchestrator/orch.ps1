@@ -147,6 +147,7 @@ function Invoke-Claim {
     # Schema, a finished experiment waiting for the owner or an experiment without its own branch.
     $admission = Get-QueueAdmissionProblem -Body $body -Labels @(Get-LabelNames -Issue $issueObj) -Config $config -IssueNumber $Issue -RepoRoot $repoRoot -Fresh
     if ($admission) { throw "#$Issue cannot be claimed: $admission." }
+    if (Test-QueueNightShiftIssue -Body $body -IssueNumber $Issue -StateRoot (Join-Path $repoRoot '.agent-run')) { throw "#$Issue cannot be claimed: it is a night shift task, which only the queue watcher runs." }
     $target = Get-TargetBranch -Body $body
     $wt = Get-Worktree $Issue
     $branch = Get-TaskBranch $Issue
