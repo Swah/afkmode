@@ -214,6 +214,11 @@ credits. Watchers apply the same rules on their own:
   model-only windows such as `seven_day_opus`. A provider refusal also needs structured telemetry
   (OAuth or the Codex app-server, never CLI text), every window below the hard reserve's edge, and
   to be at least 15 minutes old. Unavailable or contradictory telemetry never ends a cooldown.
+- Once an hour, a running watcher also reads each account whose last reading is over an hour old, with or
+  without a cooldown or a waiting task, so a reset the provider gave early reaches the board and the
+  waiting tasks. It is the same read-only probe with the same shared claim and backoff, one account at a
+  time, and it skips Antigravity while a run is in flight on it. The log names an account only when its
+  usage fell, its cooldown ended or it could not be read.
 - Provider throttles (`capacity`), login, model and permission cooldowns are never rechecked. The
   hard reserve, in-flight charges and recovery refs are unchanged, and an account with a run in
   flight is not rechecked.

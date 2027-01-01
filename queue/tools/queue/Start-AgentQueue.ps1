@@ -263,6 +263,15 @@ if ($DryRun) {
         }
 
         $sleep = $PollSeconds
+        # Hourly usage check, one account per pass.
+        if (-not $Once) {
+            try {
+                $usage = Update-QueueHourlyUsage -Config $config -RunRoot $runRoot -RepoRoot $repoRoot
+                if ($null -ne $usage -and $usage.Line) { Write-Host ('{0:HH:mm:ss} {1}' -f (Get-Date), $usage.Line) }
+                if ($null -ne $usage -and $usage.Freed) { $pinWaits.Clear() }
+            }
+            catch { Write-Warning "Usage check failed: $($_.Exception.Message)" }
+        }
         try {
             # Also catches tasks closed elsewhere, including while this watcher is idle.
             if ([DateTime]::UtcNow -ge $nextBranchCleanup) {

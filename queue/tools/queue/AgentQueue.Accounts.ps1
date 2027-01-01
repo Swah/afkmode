@@ -176,6 +176,65 @@ function Clear-QueueStaleQuotaCooldown {
         })
 }
 
+function Update-QueueHourlyUsage {
+    <# The watcher's own usage check, whether or not a task is waiting: a provider can reset an account early
+       and a reading can be wrong, and otherwise usage is only read when a task needs an account. Reads at
+       most one account per call, the one with the oldest reading, when that is older than MaxAgeMinutes, so a
+       slow CLI never holds up the watcher for long. The reading goes to the shared usage cache, so watchers of
+       several projects share it; the probe is claimed and backs off as Invoke-QueueQuotaRecheck does. Ends a
+       quota cooldown under the usual rules. Returns $null when nothing was read, otherwise
+       @{ Account; Freed (a cooldown ended or usage fell); Line (what to log, '' when nothing notable) }. #>
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$RunRoot, [Parameter(Mandatory)][string]$RepoRoot,
+        [double]$MaxAgeMinutes = 60, [datetime]$Now = (Get-Date))
+    if (Get-QueueFakeGitHubRoot) { return $null }
+    $cache = Read-QueueJson -Path (Join-Path (Get-QueueAccountStateRoot -RunRoot $RunRoot) 'usage-cache.json')
+    $nowUnix = ([DateTimeOffset]$Now).ToUnixTimeSeconds()
+    $due = @(foreach ($account in @(Get-QueueAccounts -Config $Config)) {
+            if ($account.Provider -notin $script:QueueMeteredProviders -or (Test-QueueApiAccount $account)) { continue }
+            $old = if ($null -ne $cache -and $cache.PSObject.Properties.Name -contains $account.Key) { $cache.($account.Key) } else { $null }
+            $at = if ($null -ne $old) { [long]$old.at } else { [long]0 }
+            if ($nowUnix - $at -ge $MaxAgeMinutes * 60) { [pscustomobject]@{ Account = $account; At = $at; Windows = $(if ($null -ne $old) { $old.windows } else { $null }) } }
+        })
+    if ($due.Count -eq 0) { return $null }
+    $inFlight = Get-QueueInFlightAccounts -StateRoot $RunRoot
+    $state = Get-QueueAccountState -RunRoot $RunRoot
+    $reader = { param($account, $notBefore) Get-QueueAccountUsageWindows -Account $account -RunRoot $RunRoot -RepoRoot $RepoRoot -CacheSeconds 60 -NotBefore $notBefore }
+    foreach ($item in @($due | Sort-Object At)) {
+        $account = $item.Account
+        $busy = $inFlight.ContainsKey($account.Key) -and [int]$inFlight[$account.Key] -gt 0
+        # As when choosing an account: the Antigravity CLI is left alone while its one run is in flight.
+        if ($busy -and $account.Provider -eq 'antigravity') { continue }
+        $entry = if (Test-QueueAccountCoolingDown -State $state -Key $account.Key -Now $Now) { $state[$account.Key] } else { $null }
+        $since = $null
+        if ($null -ne $entry -and $entry.since) { try { $since = [datetime]$entry.since } catch { } }
+        $check = Invoke-QueueQuotaRecheck -RunRoot $RunRoot -Account $account -Reader $reader -Since $since -Now $Now `
+            -IntervalMinutes ([double](Get-QueueConfigValue -Config $Config -Name 'QuotaRecheckMinutes' -Default 5))
+        if (-not $check.Probed) { continue }   # another watcher is reading it, or a failed read backs off
+        if ($check.Error) {
+            return [pscustomobject]@{ Account = $account.Key; Freed = $false; Line = ('Usage check: {0} could not be read, next try {1:HH:mm}: {2}' -f $account.Key, $check.NextAt, $check.Error) }
+        }
+        $reading = Format-QueueUsageReading -Windows $check.Windows
+        if ($null -ne $entry -and -not $busy) {
+            $reserve = if ([bool](Get-QueueConfigValue -Config $Config -Name 'Drain' -Default $false)) { [double](Get-QueueConfigValue -Config $Config -Name 'DrainReservePercent' -Default 1.0) }
+            else { [double](Get-QueueConfigValue -Config $Config -Name 'MandatoryReservePercent' -Default 10.0) }
+            $verdict = Test-QueueQuotaCooldownStale -Windows $check.Windows -Reason ([string]$entry.reason) -Since $since -Now $Now -Reserve $reserve
+            if ($verdict.Stale -and (Clear-QueueStaleQuotaCooldown -RunRoot $RunRoot -Account $account -Until ([string]$entry.until) -Reason ([string]$entry.reason))) {
+                return [pscustomobject]@{ Account = $account.Key; Freed = $true; Line = ('QUEUE_QUOTA_COOLDOWN_CLEARED account={0}: {1} contradicted by a fresh {2}' -f $account.Key, (Format-QueueCooldownSkip -Entry $entry), $reading) }
+            }
+        }
+        # Usage only falls when a window was reset (or an earlier reading was wrong).
+        $fell = $false
+        foreach ($name in @('FiveHour', 'Weekly')) {
+            $before = if ($null -ne $item.Windows) { $item.Windows.$name } else { $null }
+            $after = if ($null -ne $check.Windows) { $check.Windows.$name } else { $null }
+            if ($null -ne $before -and $null -ne $after -and $null -ne $before.UsedPercent -and $null -ne $after.UsedPercent -and
+                [double]$after.UsedPercent -le [double]$before.UsedPercent - 1) { $fell = $true }
+        }
+        return [pscustomobject]@{ Account = $account.Key; Freed = $fell; Line = $(if ($fell) { 'Usage check: {0} has more quota than last recorded; {1}' -f $account.Key, $reading } else { '' }) }
+    }
+    return $null
+}
+
 function Format-QueueCooldownSkip {
     param([Parameter(Mandatory)][hashtable]$Entry, [string]$Note = '')
     $until = [DateTimeOffset]::Parse([string]$Entry.until, [Globalization.CultureInfo]::InvariantCulture).ToLocalTime()

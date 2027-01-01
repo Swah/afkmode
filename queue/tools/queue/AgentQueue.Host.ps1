@@ -803,6 +803,19 @@ function Invoke-QueueParallelHost {
                 catch { Write-Warning "Reading the live settings failed (the watcher keeps its current ones): $($_.Exception.Message)" }
             }
 
+            # ---- Hourly usage check, one account per tick. New quota lets waiting tasks try again at once.
+            if (-not $Once -and -not $stopping) {
+                try {
+                    $usage = Update-QueueHourlyUsage -Config $Config -RunRoot $stateRoot -RepoRoot $RepoRoot
+                    if ($null -ne $usage -and $usage.Line) { Write-Host ('{0:HH:mm:ss} {1}' -f (Get-Date), $usage.Line) }
+                    if ($null -ne $usage -and $usage.Freed) {
+                        foreach ($k in @($deferred.Keys)) { if ($deferred[$k]['capacity']) { $deferred.Remove($k) } }
+                        $nextPick = [datetime]::MinValue
+                    }
+                }
+                catch { Write-Warning "Usage check failed: $($_.Exception.Message)" }
+            }
+
             $paused = Test-Path -LiteralPath $pauseFile
             # Sweep before checking space so cleanup can lift a pause. Keep supervising live slots.
             $pickDue = -not $stopping -and (Get-Date) -ge $nextPick -and -not ($Once -and $launchedAny)
