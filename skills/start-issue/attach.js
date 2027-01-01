@@ -2,35 +2,25 @@
 // Puts the Claude or Antigravity thread that runs this on an issue's card, on the queue dashboard's board:
 //   node attach.js <issue> [--port <n>]
 // Run it inside the project's checkout. Starts the dashboard when it is not running. The board then follows
-// the thread by itself: Working during a turn or while its subagents run, Waiting for you after it (queue/README.md, "The board").
+// the thread by itself: Working during a turn or while its subagents or a declared wait (wait.js) run, Waiting for you after it (queue/README.md, "The board").
 
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { nameThread } = require('./name.js');
+const { currentProject, currentThread } = require('./project.js');
 
 function stop(message) { process.stderr.write(`${message}\n`); process.exit(1); }
-const read = (file, args) => execFileSync(file, args, { encoding: 'utf8', windowsHide: true }).trim();
 
 async function main() {
   const args = process.argv.slice(2);
   const issue = Number(args[0]);
   if (!Number.isSafeInteger(issue) || issue <= 0) stop('Usage: node attach.js <issue> [--port <n>]');
-  // Antigravity first: started from a Claude thread, its commands carry both ids.
-  const antigravity = process.env.ANTIGRAVITY_CONVERSATION_ID;
-  const session = antigravity || process.env.CLAUDE_CODE_SESSION_ID;
+  const { antigravity, session } = currentThread();
   if (!session) stop('Only a Claude Code or Antigravity thread can attach itself: neither CLAUDE_CODE_SESSION_ID nor ANTIGRAVITY_CONVERSATION_ID is set.');
 
-  const root = read('git', ['rev-parse', '--show-toplevel']);
-  const repository = (/github\.com[:/]([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(read('git', ['remote', 'get-url', 'origin'])) || [])[1];
-  if (!repository) stop('This checkout has no GitHub origin.');
-  const queue = JSON.parse(read('afkmode', ['config', '--json', '--section', 'queue', '--project', root])) || {};
-  const expand = (dir) => dir.replace(/%([^%]+)%/g, (all, name) => process.env[name] ?? all);
-  const sharedState = process.env.AGENT_QUEUE_SHARED_STATE || (queue.SharedState ? expand(queue.SharedState) : path.join(process.env.LOCALAPPDATA, 'AgentQueue'));
-  // One board serves every project on this computer, so where it last ran comes before this project's own setting.
-  let last = 0;
-  try { last = Number(fs.readFileSync(path.join(sharedState, 'dashboard', 'port'), 'utf8')); } catch (e) { /* never ran */ }
-  const port = args[1] === '--port' ? Number(args[2]) : last || queue.Dashboard?.Port || 8765;
+  const { repository, sharedState, port: boardPort } = currentProject();
+  const port = args[1] === '--port' ? Number(args[2]) : boardPort;
 
   // Does nothing when a current dashboard already runs. Its output is not read: the server would hold the pipe open.
   const env = { ...process.env };

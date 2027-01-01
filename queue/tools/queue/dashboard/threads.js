@@ -15,6 +15,7 @@
 //   ~/.codex*/sessions/<y>/<m>/<d>/rollout-*-<id>.jsonl      Codex transcript
 //   ~/.gemini/antigravity*/brain/<id>/.system_generated/     Antigravity: logs/transcript_full.jsonl, tasks/<task>.log
 //   ~/.gemini/config/projects/<id>.json                      Antigravity's projects and their folders
+//   <shared>/dashboard/waits/<session>-<pid>.json            a wait for queue issues the thread declared (skills/start-issue/wait.js)
 
 const fs = require('fs');
 const os = require('os');
@@ -26,11 +27,14 @@ const { readLines } = require('./model.js');
 const APPS = { claude: 'Claude', codex: 'Codex', antigravity: 'Antigravity' };
 const MAX_MESSAGES = 400, MAX_TEXT = 20000;
 const LOST_MS = 30 * 60000;   // background work that wrote nothing for this long is taken for dead
+const WAIT_FRESH_MS = 60000;  // a declared wait touches its file four times as often; older, it has ended or died
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const marker = (id) => `Board thread: ${id}`;
 
 function list(dir) { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return []; } }
 function stat(file) { try { return fs.statSync(file); } catch (e) { return null; } }
+
+const waitsDir = (sharedState) => path.join(sharedState, 'dashboard', 'waits');
 
 // ---- Records -----------------------------------------------------------------------------------
 
@@ -60,6 +64,20 @@ function createStore(sharedState) {
       else if (aside[key]) delete aside[key];
       else return;
       save();
+    },
+    // The waits this thread declared that are still alive: [{ issues, started }].
+    waits(thread) {
+      if (!UUID.test(thread.session || '')) return [];
+      const dir = waitsDir(sharedState), now = Date.now();
+      return list(dir).filter((f) => f.name.startsWith(`${thread.session}-`)).map((f) => {
+        const file = path.join(dir, f.name);
+        if (now - (stat(file)?.mtimeMs || 0) > WAIT_FRESH_MS) return null;
+        try {
+          const w = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const issues = [].concat(w.issues || []).filter((n) => Number.isSafeInteger(n) && n > 0);
+          return issues.length && Date.parse(w.until) + WAIT_FRESH_MS > now ? { issues, started: Date.parse(w.started) || 0 } : null;
+        } catch (e) { return null; }
+      }).filter(Boolean);
     },
     update(thread, values) { Object.assign(thread, values); save(); },
     remove(project, issue) {
@@ -275,7 +293,7 @@ function apply(state, line) {
 }
 
 // Subagents and workflows outlive the turn that starts them, and their end starts the next one. Commands left
-// in the background do not count: many are servers that never end.
+// in the background do not count: many are servers that never end. A wait for the queue declares itself (store.waits).
 function claudeBackground(state, j) {
   const note = j.type === 'queue-operation' ? j.operation === 'enqueue' && j.content : j.type === 'user' && textOf(j.message?.content);
   if (/^\s*<task-notification>/.test(note || '')) {
@@ -379,7 +397,26 @@ function lastWrite(file) {
   return st.isDirectory() ? Math.max(0, ...list(file).map((f) => lastWrite(path.join(file, f.name)))) : st.mtimeMs;
 }
 
-// What a thread whose turn has ended still has running: { note, last }, or null.
+// A thread can ask in its last message and keep a wait running. Any question there counts: a card in Waiting for
+// you too early costs a look, a question nobody sees costs the wait.
+function askedInText(state) {
+  const text = state.messages.findLast((m) => m.who === 'agent')?.text || '';
+  return /[?？](?=[\s"'”’»)*_]|$)/.test(text.replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g, ''));
+}
+
+// What a thread whose turn has ended still has going: { note, last }, or null.
+function stillGoing(store, thread, state) {
+  const waits = store.waits(thread);
+  if (!waits.length) return stillRunning(thread, state);
+  // To Antigravity the wait is also one of its background tasks: not counted twice, nor in spite of a question.
+  const behind = stillRunning(thread, { background: new Map([...state.background].filter(([, b]) => !b.task)) });
+  if (askedInText(state)) return behind;
+  const issues = [...new Set(waits.flatMap((w) => w.issues))].sort((a, b) => a - b);
+  const note = `Waiting on the queue: ${issues.slice(0, 8).map((n) => `#${n}`).join(', ')}${issues.length > 8 ? ` and ${issues.length - 8} more` : ''}.`;
+  return { last: Math.max(behind?.last || 0, ...waits.map((w) => w.started)), note: behind ? `${note} ${behind.note}` : note };
+}
+
+// What a thread whose turn has ended still has running in the background: { note, last }, or null.
 function stillRunning(thread, state) {
   if (!state.background.size) return null;
   const running = [], logs = thread.app === 'claude' ? lastWrite(path.join(thread.file.replace(/\.jsonl$/, ''), 'subagents')) : 0;
@@ -424,7 +461,7 @@ function inspect(store, thread, projectRoot) {
   const asks = [...r.state.pending.values()].some((name) => ASKS.test(name));
   const quiet = Date.now() - st.mtimeMs;
   const app = APPS[thread.app];
-  const behind = !asks && r.state.turn === 'idle' ? stillRunning(thread, r.state) : null;
+  const behind = !asks && r.state.turn === 'idle' ? stillGoing(store, thread, r.state) : null;
   const failed = r.state.error && quiet > 2 * 60000;   // Antigravity tries again by itself at first
   const state = asks || failed || (r.state.turn === 'idle' && !behind) ? 'waiting' : 'working';
   return {
@@ -434,4 +471,4 @@ function inspect(store, thread, projectRoot) {
   };
 }
 
-module.exports = { APPS, threadName, nameCodex, createStore, claudeSession, antigravitySession, prompt, newThreadLink, openLink, openUrl, inspect, newState, applyClaude, say, textOf, toolLine };
+module.exports = { APPS, WAIT_FRESH_MS, waitsDir, threadName, nameCodex, createStore, claudeSession, antigravitySession, prompt, newThreadLink, openLink, openUrl, inspect, newState, applyClaude, say, textOf, toolLine };

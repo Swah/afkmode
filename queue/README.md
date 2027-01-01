@@ -66,7 +66,7 @@ Each repository has its own board; the tabs at the top switch between them. Acti
 |---|---|
 | **Backlog** | Open issues that are not queued: a dashed outline and *Not queued*. Also cards you put aside from *Waiting for you* |
 | **Queued** | Tasks the queue takes by itself, in priority order |
-| **Working** | An agent is on it, tagged *Queue*, *Claude app*, *Codex app* or *Antigravity app*. A Claude or Antigravity thread stays here after its turn while its subagents or workflows still run |
+| **Working** | An agent is on it, tagged *Queue*, *Claude app*, *Codex app* or *Antigravity app*. A Claude or Antigravity thread stays here after its turn while its subagents or workflows still run, or while it waits for queue tasks with `wait.js` (note: *Waiting on the queue: #1404, #1405*) |
 | **Waiting for you** | An app thread finished its turn, asked something or was never sent, or the queue needs a decision or a test |
 | **Done** | Issues closed in the last seven days |
 
@@ -88,6 +88,8 @@ Click a card for its chat, details and logs. From there you can:
 **Finding a thread in its app.** Each thread's name starts with its issue number, such as `#81 Follow the queue from a phone`. Claude and Antigravity threads rename themselves as their first step. The board renames Codex threads through `codex app-server`, about 45 seconds after you press Send and while a board page is open. You can rename a thread afterwards. The queue's own runs start with the number too.
 
 The board follows only the app threads it started or that attached themselves this way, by reading the apps' own session files on this computer. Those formats are not documented, so an app update can break this. A thread that waits for a permission stays in Working, with a note after 10 quiet minutes. Subagents that write nothing for 30 minutes no longer count as running. A command a Claude thread leaves in the background does not count either, because many are servers that never end.
+
+The exception is a wait for queue tasks, which a Claude or Antigravity thread declares by running [`wait.js`](../skills/start-issue/wait.js) `<issue> ...` in the background. It ends when one of the issues closes or is parked, or after two hours, and that wakes the thread. The card returns to *Waiting for you* about a minute after the wait ends, is stopped or dies, unless the thread has resumed. It is there at once when the thread's last message asks a question.
 
 The Gemini desktop app keeps its chats online, so the board cannot follow them.
 

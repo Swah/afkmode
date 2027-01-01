@@ -4,7 +4,8 @@
 //
 //   backlog   open, not queued: nobody works on it, or the owner put a waiting card aside
 //   queued    agent:ready: the watcher takes it when a slot and an account are free
-//   working   a queue run is alive, or an app thread is in the middle of a turn or has agents in the background
+//   working   a queue run is alive, or an app thread is in the middle of a turn, has agents in the background
+//             or declared a wait for queue issues
 //   waiting   the owner has to do something: a thread ended its turn, or the queue parked the issue
 //   done      closed in the last DONE_DAYS days
 
