@@ -112,7 +112,7 @@ The watcher reports ready issues only while idle. Account readings and cooldowns
 Costs show recorded tokens and available quota changes, which can include other account activity. A dash indicates unavailable data.
 
 Click a run, or open a card's Logs, to read its slot trace. Use the file selector for provider events, agent errors, checks, reviews and publication output.
-The viewer loads chunks, renders visible lines and searches loaded text. **Follow** is on by default: a log opens at its newest line and tracks new output until you scroll back.
+The viewer loads chunks, wraps long lines, renders visible rows and searches loaded text. **Follow** is on by default: a log opens at its newest line and tracks new output until you scroll back.
 The time beside each entry is when it was written. Point at it for the seconds, and hold there for the date. A line without one belongs to the entry above it, or comes from a run older than this feature; pointing there gives the last known time before it. Steps in a card's Chat show their time the same way.
 **Raw** and **Download** serve the original bytes. Bookmark a run in All runs to reopen the same run and file.
 

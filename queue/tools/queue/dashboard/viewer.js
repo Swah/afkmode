@@ -88,40 +88,118 @@ const Dash = (() => {
     }
     function lineAt(i) { return i < view.lines.length ? view.lines[i] : view.carry; }
 
+    // What is on screen: the time shown beside a line is left out of its text.
+    function shown(i) {
+      if (i >= view.lines.length) return `${view.carry}  (no newline)`;
+      return view.file === 'trace' && view.times[i] > 0 ? view.lines[i].replace(CLOCK, '') : view.lines[i];
+    }
+
+    // Long lines wrap. Only the rows in view are drawn, so the wrapping is worked out here, in characters of the
+    // fixed-width font: `breaks[i]` has the offsets where line i's second and later rows start (null for a single
+    // row), `tops[i]` the rows above line i, and the last of `tops` the rows of the whole log.
+    const TAB = 8, UNEVEN = /[\t\u2e80-\uffff]/;
+    let width = 0, cols = Infinity;
+    function rowEnd(text, start, uneven) {
+      if (!uneven) return start + cols;
+      let used = 0, i = start;
+      for (; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        used += c === 9 ? TAB - used % TAB : c < 0x2e80 ? 1 : c >= 0xd800 && c <= 0xdfff ? 1.25 : 2;   // an emoji is two halves, 2.5 wide
+        if (used > cols) break;
+      }
+      return i < text.length && /[\udc00-\udfff]/.test(text[i]) ? i - 1 : i;
+    }
+    function wrap(text) {
+      const uneven = UNEVEN.test(text);
+      const breaks = [];
+      for (let start = 0; ;) {
+        const end = rowEnd(text, start, uneven);
+        if (end >= text.length) break;
+        // After a space, unless that leaves most of the row empty: a long path or JSON breaks anywhere.
+        const space = text.slice(start, end + 1).lastIndexOf(' ');
+        start = space >= cols / 2 ? start + space + 1 : end;
+        if (start >= text.length) break;
+        breaks.push(start);
+      }
+      return breaks.length ? breaks : null;
+    }
+    function layout(from) {
+      view.breaks.length = from; view.tops.length = from + 1;
+      for (let i = from; i < lineCount(); i++) {
+        const breaks = wrap(shown(i));
+        view.breaks.push(breaks);
+        view.tops.push(view.tops[i] + (breaks ? breaks.length + 1 : 1));
+      }
+    }
+    function lineOfRow(row) {
+      let lo = 0, hi = Math.max(0, lineCount() - 1);
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (view.tops[mid] <= row) lo = mid; else hi = mid - 1;
+      }
+      return lo;
+    }
+    // The log's width changed: wrap again, with the same line at the top.
+    function rewrap() {
+      const line = lineOfRow(Math.floor(logBox.scrollTop * geometry().ratio / LH));
+      const text = el('span', { text: '0'.repeat(100) }), tx = el('span', { class: 'tx' }, text);
+      win.replaceChildren(el('div', { class: 'ln' }, el('span', { class: 'no' }), el('span', { class: 'at' }), tx));
+      width = logBox.clientWidth;
+      cols = Math.max(20, Math.floor(tx.getBoundingClientRect().width / (text.getBoundingClientRect().width / 100)));
+      layout(0);
+      const g = geometry();
+      spacer.style.height = `${g.height}px`;
+      setScroll(view.tops[line] * LH / g.ratio);
+    }
+
     function geometry() {
-      const total = lineCount() * LH;
+      const total = view ? view.tops.at(-1) * LH : 0;
       const height = Math.min(total, MAX_PX);
       const ratio = height > logBox.clientHeight && total > height ? (total - logBox.clientHeight) / (height - logBox.clientHeight) : 1;
       return { total, height, ratio };
     }
 
+    // Line i, or of a very long one only its rows `from` up to `to`.
+    function lineNode(i, from, to) {
+      const text = shown(i), query = view.query, at = view.times[i] || 0;
+      const startOf = (row) => (row ? view.breaks[i]?.[row - 1] ?? text.length : 0);
+      const base = Math.max(0, startOf(from) - query.length);
+      const lower = query ? text.slice(base, startOf(to) + query.length).toLowerCase() : '';
+      let hit = query ? lower.indexOf(query) : -1;
+      const tx = el('span', { class: 'tx' });
+      for (let row = from; row < to; row++) {
+        let pos = startOf(row);
+        const end = startOf(row + 1);
+        if (row > from) tx.append(el('wbr'));   // not a <br>: copied text keeps the log's own lines
+        while (hit !== -1 && base + hit < end) {
+          const hitEnd = base + hit + query.length;
+          if (hitEnd > pos) {
+            const a = Math.max(pos, base + hit), b = Math.min(hitEnd, end);
+            tx.append(text.slice(pos, a), el('mark', { text: text.slice(a, b) }));
+            pos = b;
+          }
+          if (hitEnd > end) break;   // goes on in the next row
+          hit = lower.indexOf(query, hit + query.length);
+        }
+        tx.append(text.slice(pos, end));
+      }
+      const node = el('div', { class: `ln${i >= view.lines.length ? ' partial' : ''}${i === view.current ? ' current' : ''}` }, el('span', { class: 'no', text: String(i + 1) }), stamp(Math.abs(at), at < 0), tx);
+      node.style.height = `${(to - from) * LH}px`;
+      return node;
+    }
+
     function renderLog() {
       if (!view) return;
+      if (logBox.clientWidth && logBox.clientWidth !== width) rewrap();   // 0 while its tab is hidden
       const g = geometry();
       spacer.style.height = `${g.height}px`;
       const virtualTop = logBox.scrollTop * g.ratio;
       const first = Math.max(0, Math.floor(virtualTop / LH) - 5);
-      const count = Math.ceil(logBox.clientHeight / LH) + 10;
-      const n = lineCount();
+      const last = first + Math.ceil(logBox.clientHeight / LH) + 10;
       const rows = [];
-      const query = view.query;
-      for (let i = first; i < Math.min(n, first + count); i++) {
-        const partial = i >= view.lines.length;
-        const at = partial ? 0 : view.times[i];
-        const text = view.file === 'trace' && at > 0 ? lineAt(i).replace(CLOCK, '') : lineAt(i);   // shown beside it instead
-        const tx = el('span', { class: 'tx' });
-        if (query) {
-          const lower = text.toLowerCase();
-          let from = 0, hit;
-          // A multi-megabyte JSON line can contain millions of matches. Keep the text intact.
-          let highlights = 0;
-          while (highlights++ < 500 && (hit = lower.indexOf(query, from)) !== -1) {
-            tx.append(text.slice(from, hit), el('mark', { text: text.slice(hit, hit + query.length) }));
-            from = hit + query.length;
-          }
-          tx.append(text.slice(from));
-        } else tx.textContent = text;
-        rows.push(el('div', { class: `ln${partial ? ' partial' : ''}${i === view.current ? ' current' : ''}` }, el('span', { class: 'no', text: String(i + 1) }), stamp(Math.abs(at), at < 0), tx));
+      for (let i = lineOfRow(first); i < lineCount() && view.tops[i] < last; i++) {
+        const top = view.tops[i];
+        rows.push(lineNode(i, Math.max(first, top) - top, Math.min(last, view.tops[i + 1]) - top));
       }
       win.style.transform = `translateY(${logBox.scrollTop - (virtualTop - first * LH)}px)`;
       win.replaceChildren(...rows);
@@ -132,10 +210,17 @@ const Dash = (() => {
       const want = Math.max(0, Math.min(max, top));
       if (Math.abs(logBox.scrollTop - want) >= 1) logBox.scrollTop = want;
     }
-    function scrollToLine(i, center) {
+    function scrollToLine(i) {
       renderLog();
-      const g = geometry();
-      setScroll(Math.max(0, i * LH - (center ? logBox.clientHeight / 2 : 0)) / g.ratio);
+      setScroll((view?.tops[i] || 0) * LH / geometry().ratio);
+      renderLog();
+    }
+    // The row of the line's first match, in the middle of the view.
+    function scrollToMatch(i) {
+      renderLog();
+      const at = shown(i).toLowerCase().indexOf(view.query);
+      const row = view.tops[i] + (view.breaks[i] || []).findLastIndex((start) => start <= at) + 1;
+      setScroll(Math.max(0, row * LH - logBox.clientHeight / 2) / geometry().ratio);
       renderLog();
     }
     function scrollToEnd() {
@@ -179,6 +264,7 @@ const Dash = (() => {
       view.carry = parts.pop();
       const before = view.lines.length;
       for (const p of parts) { view.times.push(timeOf(p)); view.lines.push(p.endsWith('\r') ? p.slice(0, -1) : p); }
+      layout(before);
       if (view.query) {
         if (view.matches.at(-1) === before) view.matches.pop();
         for (let i = before; i < lineCount(); i++) if (lineAt(i).toLowerCase().includes(view.query)) view.matches.push(i);
@@ -195,7 +281,7 @@ const Dash = (() => {
           const r = await getJson(`/api/log?${base}&f=${encodeURIComponent(view.file)}&from=${view.next}&max=${CHUNK}&version=${view.version || ''}`);
           if (t !== token) return;
           if (r.reset) {
-            Object.assign(view, { lines: [], times: [], carry: '', next: 0, matches: [], current: -1, notice: 'File changed or truncated. Reloaded from its start.' });
+            Object.assign(view, { lines: [], times: [], breaks: [], tops: [0], carry: '', next: 0, matches: [], current: -1, notice: 'File changed or truncated. Reloaded from its start.' });
             renderLog();
             continue;
           }
@@ -239,7 +325,7 @@ const Dash = (() => {
         const next = i === -1 ? (step > 0 ? 0 : view.matches.length - 1) : (i + step + view.matches.length) % view.matches.length;
         view.current = view.matches[next];
         $('v-follow').checked = false;
-        scrollToLine(view.current, true);
+        scrollToMatch(view.current);
       }
       renderLog(); updateCount();
     }
@@ -247,8 +333,7 @@ const Dash = (() => {
     async function openFile(fileId) {
       const t = ++token;
       $('v-follow').checked = true;   // the newest line first; scrolling up stops it
-      logBox.scrollLeft = 0;
-      view.file = fileId; view.lines = []; view.times = []; view.carry = ''; view.next = 0; view.size = 0; view.matches = []; view.current = -1;
+      view.file = fileId; view.lines = []; view.times = []; view.breaks = []; view.tops = [0]; view.carry = ''; view.next = 0; view.size = 0; view.matches = []; view.current = -1;
       view.unseen = 0; view.notice = ''; view.initialDone = false; view.busy = false; view.query = '';
       $('v-search').value = ''; updateCount();
       const href = `/api/raw?${view.base}&f=${encodeURIComponent(fileId)}`;
@@ -299,7 +384,7 @@ const Dash = (() => {
     function openRun(project, run, fileId) {
       const t = ++token;
       const day = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(run.run);   // the run's id is its local start
-      view = { project, day: day && new Date(day[1], day[2] - 1, day[3], day[4], day[5], day[6]).getTime(), times: [], requested: fileId, key: run.key, base: `p=${encodeURIComponent(project.id)}&i=${run.issue}&r=${encodeURIComponent(run.run)}`, lines: [], carry: '', next: 0, size: 0, matches: [], current: -1, query: '' };
+      view = { project, day: day && new Date(day[1], day[2] - 1, day[3], day[4], day[5], day[6]).getTime(), times: [], requested: fileId, key: run.key, base: `p=${encodeURIComponent(project.id)}&i=${run.issue}&r=${encodeURIComponent(run.run)}`, lines: [], breaks: [], tops: [0], carry: '', next: 0, size: 0, matches: [], current: -1, query: '' };
       onOpen(run.key);
       updateRun(run);
       $('v-follow').checked = true;
@@ -320,7 +405,7 @@ const Dash = (() => {
 
     $('v-close').addEventListener('click', closeViewer);
     $('v-file').addEventListener('change', (e) => view && openFile(e.target.value));
-    $('v-start').addEventListener('click', () => { $('v-follow').checked = false; scrollToLine(0, false); });
+    $('v-start').addEventListener('click', () => { $('v-follow').checked = false; scrollToLine(0); });
     $('v-end').addEventListener('click', scrollToEnd);
     $('v-follow').addEventListener('change', () => { if ($('v-follow').checked) scrollToEnd(); updateNew(); });
     $('v-new').addEventListener('click', () => { $('v-follow').checked = true; scrollToEnd(); updateNew(); });
@@ -334,7 +419,7 @@ const Dash = (() => {
       catch (e) { $('v-copy').textContent = 'Copy failed: use Raw'; }
       setTimeout(() => { $('v-copy').textContent = 'Copy all'; }, 2000);
     });
-    window.addEventListener('resize', () => { if (view && $('v-follow').checked) scrollToEnd(); else renderLog(); });
+    new ResizeObserver(() => { if (view && $('v-follow').checked) scrollToEnd(); else renderLog(); }).observe(logBox);
 
     setInterval(() => { if (view) pull(token); }, LOG_POLL_MS);
 

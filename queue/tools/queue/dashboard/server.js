@@ -18,7 +18,7 @@ const { createBoard, Refused, ACTIONS } = require('./board.js');
 const night = require('./nightshift.js');
 
 const APP = 'afkmode-queue-dashboard';
-const VERSION = 16;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
+const VERSION = 17;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
 const DEFAULT_PORT = 8765;
 
 function parseArgs(argv) {
