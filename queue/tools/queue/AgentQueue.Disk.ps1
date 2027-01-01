@@ -53,9 +53,12 @@ function Test-QueueOldLogTree {
 function Remove-QueueStaleRunLogs {
     # Called under the watcher lock, between launches. Only queue-owned names are disposable.
     # A pending recovery can need the task packet and review results even after a slot ends.
+    # Browser runs (screenshots, mostly) are the bulk of it, about 1 GB a day on a busy queue: 3 days, and
+    # only when the issue is closed, because a retry gets the earlier runs' pictures (AgentQueue.EarlierRuns.ps1).
     [CmdletBinding(SupportsShouldProcess)]
-    param([string]$RepoRoot, [int[]]$Busy = @())
+    param([string]$RepoRoot, [int[]]$Busy = @(), [string]$Repository = '')
     $cutoff = [datetime]::UtcNow.AddDays(-7)
+    $browserCutoff = [datetime]::UtcNow.AddDays(-3)
     $state = Join-Path $RepoRoot '.agent-run'
     $scratch = Join-Path $RepoRoot '.agent-scratch'
     try {
@@ -63,6 +66,16 @@ function Remove-QueueStaleRunLogs {
         foreach ($n in $Busy) { $protected[[string]$n] = $true }
         $candidates = @{}
         $logsOnly = @{}
+        $browserRuns = @{}
+        $browser = Join-Path $state 'browser'
+        if ($Repository -and [IO.Directory]::Exists($browser) -and -not ([IO.File]::GetAttributes($browser) -band [IO.FileAttributes]::ReparsePoint)) {
+            foreach ($dir in ([IO.DirectoryInfo]::new($browser)).EnumerateDirectories()) {
+                if ($dir.LastWriteTimeUtc -lt $browserCutoff -and $dir.Name -match '^(\d+)-\d{8}-\d{6}-[a-f0-9]{6}$') {
+                    $candidates[$dir.FullName] = $Matches[1]
+                    $browserRuns[$dir.FullName] = $true
+                }
+            }
+        }
         foreach ($root in @($state, $scratch)) {
             if (-not [IO.Directory]::Exists($root) -or ([IO.File]::GetAttributes($root) -band [IO.FileAttributes]::ReparsePoint)) { continue }
             foreach ($dir in ([IO.DirectoryInfo]::new($root)).EnumerateDirectories()) {
@@ -122,11 +135,15 @@ function Remove-QueueStaleRunLogs {
                 if ($ref -match '(^|/)agent-recovery/(\d+)/') { $protected[$Matches[2]] = $true }
             }
         }
+        $open = @{}
+        if ($browserRuns.Count) { foreach ($n in @(Get-QueueOpenIssueNumbers -Repository $Repository)) { $open[[string]$n] = $true } }
         foreach ($path in $candidates.Keys) {
             $issue = $candidates[$path]
             if ($issue -and $protected.ContainsKey($issue)) { continue }
+            $isBrowser = $browserRuns.ContainsKey($path)
+            if ($isBrowser -and $open.ContainsKey($issue)) { continue }
             try {
-                if (-not (Test-QueueOldLogTree ([IO.DirectoryInfo]::new($path)) $cutoff -LogsOnly:$logsOnly.ContainsKey($path))) { continue }
+                if (-not (Test-QueueOldLogTree ([IO.DirectoryInfo]::new($path)) $(if ($isBrowser) { $browserCutoff } else { $cutoff }) -LogsOnly:$logsOnly.ContainsKey($path))) { continue }
                 if (-not $PSCmdlet.ShouldProcess($path, 'Remove stale queue logs')) { continue }
                 [IO.Directory]::Delete($path, $true)
                 Write-Host "Removed stale queue logs at $path"

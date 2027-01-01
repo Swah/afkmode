@@ -269,11 +269,34 @@ function Get-QueueWorktreesRoot {
     return $path
 }
 
-function Get-QueueWorktreesRoots {
-    <# Every folder that may hold this checkout's task worktrees: the configured one, and the default one, where
-       tasks started before WorktreesRoot was set still are. #>
+function Get-QueueWorktreeList {
+    <# The checkout's linked worktrees that still have a folder, as git lists them: Path (backslashes) and
+       Branch (full ref, '' when detached). The main checkout, which git lists first, is left out. #>
     param([Parameter(Mandatory)][string]$RepoRoot)
-    return @(@((Get-QueueWorktreesRoot -RepoRoot $RepoRoot), (Get-QueueDefaultWorktreesRoot -RepoRoot $RepoRoot)) | Select-Object -Unique)
+    $list = Invoke-QueueGit -RepoRoot $RepoRoot -Arguments @('worktree', 'list', '--porcelain')
+    if ($list.ExitCode -ne 0) { return @() }
+    $trees = @()
+    foreach ($line in (([string]$list.Output) -split '[\r\n]+')) {
+        if ($line -like 'worktree *') { $trees += [pscustomobject]@{ Path = $line.Substring(9).TrimEnd('/').Replace('/', '\'); Branch = '' } }
+        elseif ($line -like 'branch *' -and $trees.Count) { $trees[-1].Branch = $line.Substring(7) }
+    }
+    return @($trees | Select-Object -Skip 1 | Where-Object { Test-Path -LiteralPath $_.Path })
+}
+
+function Get-QueueRegisteredTaskWorktrees {
+    <# Issue and Path of every task worktree git knows, wherever it is: a folder named <n> on queue/issue-<n>. #>
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    return @(Get-QueueWorktreeList -RepoRoot $RepoRoot | Where-Object { $_.Branch -match '^refs/heads/queue/issue-(\d+)$' -and (Split-Path -Leaf $_.Path) -eq $Matches[1] } |
+            ForEach-Object { [pscustomobject]@{ Issue = [int](Split-Path -Leaf $_.Path); Path = $_.Path } })
+}
+
+function Get-QueueWorktreesRoots {
+    <# Every folder that may hold this checkout's task worktrees: the configured one, the default one, where
+       tasks started before WorktreesRoot was set still are, and any earlier one git still has a task worktree in
+       (WorktreesRoot was changed or emptied since). #>
+    param([Parameter(Mandatory)][string]$RepoRoot)
+    $earlier = @(Get-QueueRegisteredTaskWorktrees -RepoRoot $RepoRoot | ForEach-Object { Split-Path -Parent $_.Path })
+    return @(@((Get-QueueWorktreesRoot -RepoRoot $RepoRoot), (Get-QueueDefaultWorktreesRoot -RepoRoot $RepoRoot)) + $earlier | Sort-Object -Unique)
 }
 
 $script:QueuePatternCache = $null

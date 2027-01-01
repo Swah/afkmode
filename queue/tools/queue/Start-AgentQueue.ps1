@@ -267,7 +267,7 @@ if ($DryRun) {
             # Also catches tasks closed elsewhere, including while this watcher is idle.
             if ([DateTime]::UtcNow -ge $nextBranchCleanup) {
                 if (-not $NoPublish) { Remove-QueueObsoleteRecoveryBranches -RepoRoot $repoRoot -Repository $Repository }
-                Remove-QueueStaleRunLogs -RepoRoot $repoRoot
+                Remove-QueueStaleRunLogs -RepoRoot $repoRoot -Repository $Repository
                 $nextBranchCleanup = [DateTime]::UtcNow.AddHours(1)
             }
             try { Assert-QueueDiskSpace -RepoRoot $repoRoot -Config $config }

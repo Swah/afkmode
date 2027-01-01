@@ -593,6 +593,7 @@ function Invoke-QueueParallelHost {
     $lastLaunch = Get-Date
     $nextIdleHint = [datetime]::MinValue
     $diskPause = $false
+    $nextIdleReport = [datetime]::MinValue
     $nextCleanup = [datetime]::MinValue
     Set-QueueWorktreeRetention -Config $Config
     foreach ($r in @(Resume-QueueEvents -StateRoot $stateRoot -Repository $Repository)) { Write-Host ("Recovered decision {0}: {1}" -f $r.id, $r.outcome) }
@@ -815,7 +816,11 @@ function Invoke-QueueParallelHost {
                         try { $null = Remove-QueueCheckBaselines -StateRoot $stateRoot -OlderThan (Get-Date).AddDays(-3) } catch { Write-Warning "Check baseline sweep failed: $($_.Exception.Message)" }
                     }
                     catch { Write-Warning "Worktree cleanup deferred. $($_.Exception.Message)" }
-                    Remove-QueueStaleRunLogs -RepoRoot $RepoRoot -Busy $running
+                    Remove-QueueStaleRunLogs -RepoRoot $RepoRoot -Busy $running -Repository $Repository
+                    if ((Get-Date) -ge $nextIdleReport) {
+                        foreach ($line in @(Get-QueueIdleWorktreeNotes -RepoRoot $RepoRoot -Target $StartBranch)) { Write-Warning $line }
+                        $nextIdleReport = (Get-Date).AddDays(1)
+                    }
                     $nextCleanup = (Get-Date).AddHours(1)
                 }
                 try {

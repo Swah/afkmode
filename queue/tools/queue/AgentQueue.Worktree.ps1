@@ -4,12 +4,17 @@ Set-StrictMode -Version Latest
 
 function Get-QueueTaskWorktreePath {
     <# <worktrees root>\<issue> (Get-QueueWorktreesRoot): a bare number, so it never collides with hand-made
-       issue-<n> worktrees of an interactive session. A worktree already in the default folder stays the issue's
-       until it is removed, so setting WorktreesRoot never strands running or kept work. #>
+       issue-<n> worktrees of an interactive session. A worktree already in the default folder, or in the folder an
+       earlier WorktreesRoot named, stays the issue's until it is removed, so changing WorktreesRoot never strands
+       running or kept work. #>
     param([Parameter(Mandatory)][string]$RepoRoot, [Parameter(Mandatory)][int]$IssueNumber)
     $default = Join-Path (Get-QueueDefaultWorktreesRoot -RepoRoot $RepoRoot) ([string]$IssueNumber)
     if (Test-Path -LiteralPath $default) { return $default }
-    return (Join-Path (Get-QueueWorktreesRoot -RepoRoot $RepoRoot) ([string]$IssueNumber))
+    $configured = Join-Path (Get-QueueWorktreesRoot -RepoRoot $RepoRoot) ([string]$IssueNumber)
+    if (Test-Path -LiteralPath $configured) { return $configured }
+    $earlier = @(Get-QueueRegisteredTaskWorktrees -RepoRoot $RepoRoot | Where-Object { $_.Issue -eq $IssueNumber })
+    if ($earlier.Count) { return $earlier[0].Path }
+    return $configured
 }
 
 function Get-QueueTaskBranchName { param([Parameter(Mandatory)][int]$IssueNumber) return "queue/issue-$IssueNumber" }
@@ -620,6 +625,29 @@ function Get-QueueUnrecordedWorktreeExpiry {
     $days = if ($script:QueueWorktreeRetentionDays -gt 0) { $script:QueueWorktreeRetentionDays } else { $script:QueueKeptWorktreeHours / 24 }
     if ($IdleHours -gt $days * 24) { return ('untouched for more than {0} days' -f $days) }
     return ''
+}
+
+function Get-QueueIdleWorktreeNotes {
+    <# One line for each worktree the queue does not own (a thread, a subagent, a person made it) that nothing
+       touched for WorktreeRetentionDays. They are only reported: the queue cannot know whether someone still
+       wants one. 'clean' means no uncommitted change and no commit the target lacks. #>
+    param([Parameter(Mandatory)][string]$RepoRoot, [string]$Target = 'main', [datetime]$Now = (Get-Date))
+    $days = if ($script:QueueWorktreeRetentionDays -gt 0) { $script:QueueWorktreeRetentionDays } else { 7 }
+    $own = @(Get-QueueRegisteredTaskWorktrees -RepoRoot $RepoRoot | ForEach-Object { $_.Path })
+    foreach ($tree in @(Get-QueueWorktreeList -RepoRoot $RepoRoot | Where-Object { $own -notcontains $_.Path })) {
+        try {
+            $idle = (Get-QueueWorktreeIdleHours -Worktree $tree.Path -Now $Now) / 24
+            if ($idle -le $days) { continue }
+            $status = Invoke-QueueGit -RepoRoot $tree.Path -Arguments @('--no-optional-locks', 'status', '--porcelain')
+            $merged = Invoke-QueueGit -RepoRoot $tree.Path -Arguments @('merge-base', '--is-ancestor', 'HEAD', "origin/$Target")
+            $state = if ($status.ExitCode -ne 0) { 'state unknown' }
+            elseif (-not [string]::IsNullOrWhiteSpace([string]$status.Output)) { 'uncommitted changes' }
+            elseif ($merged.ExitCode -ne 0) { "commits $Target lacks" }
+            else { 'clean' }
+            'Idle worktree, {0:N0} days, {1}: {2}' -f $idle, $state, $tree.Path
+        }
+        catch { Write-Warning "Could not check the worktree $($tree.Path): $($_.Exception.Message)" }
+    }
 }
 
 function Remove-QueueStaleKeptWorktrees {
