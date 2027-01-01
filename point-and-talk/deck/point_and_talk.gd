@@ -393,9 +393,9 @@ func _tick() -> void:
 	_ask()
 	if _state == State.IDLE:
 		return
-	for log: FileAccess in [_events, _input_log, _pointer]:
-		if log != null:
-			log.flush()
+	for log_file: FileAccess in [_events, _input_log, _pointer]:
+		if log_file != null:
+			log_file.flush()
 	var helper := _helper()
 	var its := str(helper.get("state", "")) if str(helper.get("id", "")) == _id else ""
 	match _state:
@@ -418,6 +418,7 @@ func _tick() -> void:
 				_fail(str(helper.get("message", "")))
 	if _state == State.STARTING or _state == State.RECORDING:
 		var seconds := int(_now() - _started)
+		@warning_ignore("integer_division")
 		_badge.text = (_text("Recording") if _state == State.RECORDING else "…") + "  %d:%02d" % [seconds / 60, seconds % 60]
 		_badge.visible = true
 
