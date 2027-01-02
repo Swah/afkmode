@@ -14,3 +14,13 @@ function ConvertTo-NativeArgument {
     [void]$builder.Append('\' * ($slashes * 2)).Append('"')
     return $builder.ToString()
 }
+
+function Start-QueueNativeWithoutInput {
+    <# Starts StartInfo with an empty, closed stdin. A Start-Job helper's own stdin is the pipe its host keeps
+       reading, and a child that inherits it (git, Python) blocks forever while it starts up. #>
+    param([Parameter(Mandatory)][Diagnostics.ProcessStartInfo]$StartInfo)
+    $StartInfo.RedirectStandardInput = $true
+    $process = [Diagnostics.Process]::Start($StartInfo)
+    try { $process.StandardInput.Close() } catch [IO.IOException] { }   # it ended first
+    return $process
+}

@@ -152,7 +152,7 @@ function Invoke-QueueBoundedNative {
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $info.EnvironmentVariables['GH_PROMPT_DISABLED'] = '1'
-    $process = [Diagnostics.Process]::Start($info)
+    $process = Start-QueueNativeWithoutInput -StartInfo $info
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
@@ -180,7 +180,7 @@ function Invoke-QueueQuotedNative {
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $info.WorkingDirectory = if ($WorkingDirectory) { $WorkingDirectory } else { (Get-Location -PSProvider FileSystem).ProviderPath }
-    $process = [Diagnostics.Process]::Start($info)
+    $process = Start-QueueNativeWithoutInput -StartInfo $info
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()

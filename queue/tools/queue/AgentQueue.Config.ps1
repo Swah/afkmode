@@ -161,7 +161,7 @@ function Invoke-QueueAfkmodeConfig {
     $info.EnvironmentVariables['PYTHONUTF8'] = '1'
     $info.EnvironmentVariables['PYTHONIOENCODING'] = 'utf-8'
     foreach ($name in @($Environment.Keys)) { $info.EnvironmentVariables[[string]$name] = [string]$Environment[$name] }
-    $process = [Diagnostics.Process]::Start($info)
+    $process = Start-QueueNativeWithoutInput -StartInfo $info
     try {
         $out = $process.StandardOutput.ReadToEndAsync()
         $err = $process.StandardError.ReadToEndAsync()
