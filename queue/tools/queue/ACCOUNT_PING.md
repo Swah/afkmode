@@ -40,6 +40,9 @@ copies credentials to the repository.
 The board's **Usage** window has a **Ping all** button. It runs this tool without sign-in prompts, for the accounts of
 the project shown, and then shows each account's fresh usage and any failed ping.
 
+**Refresh usage**, beside it, only reads each account's current usage (`Update-AccountUsage.ps1`, about ten seconds). It
+sends no message, starts no window, and ends a quota cooldown that the new reading contradicts.
+
 To ping every day, set a local time in one project's `.afkmode/local.yml` (the accounts are shared by all projects):
 
 ```yaml

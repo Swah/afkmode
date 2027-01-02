@@ -45,6 +45,7 @@
 #usage td + td { white-space: nowrap; }
 #usage p { margin: 8px; }
 #usage .ping { display: flex; gap: 10px; align-items: center; margin: 10px 8px 0; }
+#usage .ping button { flex: none; }
 #usage .low { color: var(--bad); }
 #usage .bar { display: flex; overflow: hidden; width: 90px; height: 4px; margin: 4px 0; border-radius: 2px; background: color-mix(in srgb, var(--text) 14%, transparent); }
 #usage .bar i { height: 100%; background: var(--queue); }

@@ -95,7 +95,7 @@ The Gemini desktop app keeps its chats online, so the board cannot follow them.
 
 GitHub is read with the GitHub CLI login of the project's queue account, about every 20 seconds while a board is open. When it cannot be read, the board says so and shows what it knows.
 
-**Usage**, in the top bar, lists every account's 5-hour and weekly usage as the queue last read it. Hover over a row (or tap it) for the time left until each reset, with the date. The button turns amber when an account has used 90% of a limit, is paused or needs signing in. A limit that has reset since the reading shows *reset since*, because its usage is unknown until the queue reads it again.
+**Usage**, in the top bar, lists every account's 5-hour and weekly usage as the queue last read it. Hover over a row (or tap it) for the time left until each reset, with the date. The button turns amber when an account has used 90% of a limit, is paused or needs signing in. A limit that has reset since the reading shows *reset since*, because its usage is unknown until the queue reads it again. **Refresh usage** reads every account now, without sending a message.
 
 A colored row means that the account's pace is off. The pace is the average since the week began and appears after its first day:
 

@@ -2,11 +2,11 @@
 // The queue dashboard: a local web page with one board per project, and every project's runs at /runs.
 //   node server.js [--port 8765] [--shared-state <dir>] [--root <project or .agent-run>]... [--log <file>]
 // Binds 127.0.0.1 only. Reading is open to any local program, as the files it reads are. An action (POST
-// /api/act/...: comment as the owner, label or close an issue, open an app thread, ping the accounts) needs the board's key, because
+// /api/act/...: comment as the owner, label or close an issue, open an app thread, ping the accounts or read their usage) needs the board's key, because
 // an owner comment steers a running agent and a worker on this machine must not be able to write one.
 // The key is the action-key file in the shared state's dashboard folder: Start-QueueDashboard.ps1 -Open hands it to the page in the
 // link's fragment, and workers are refused that path (Invoke-AgentRunner.ps1). The server itself never
-// contacts a provider: Ping all runs Ping-AllAccounts.ps1. A second copy exits at once when this one already holds the port. README.md, "Dashboard".
+// contacts a provider: Ping all runs Ping-AllAccounts.ps1 and Refresh usage runs Update-AccountUsage.ps1. A second copy exits at once when this one already holds the port. README.md, "Dashboard".
 
 const http = require('http');
 const fs = require('fs');
@@ -18,7 +18,7 @@ const { createBoard, Refused, ACTIONS } = require('./board.js');
 const night = require('./nightshift.js');
 
 const APP = 'afkmode-queue-dashboard';
-const VERSION = 18;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
+const VERSION = 19;   // Start-QueueDashboard.ps1 replaces a running server with a lower one
 const DEFAULT_PORT = 8765;
 
 function parseArgs(argv) {
@@ -136,23 +136,35 @@ function createServer(opts) {
     return value;
   }
 
-  // Ping all: one run at a time. Its results reach the page through last-ping.json and usage-cache.json.
-  let pinging = false;
-  function pingAll(res, url) {
+  // Ping all and Refresh usage: one of them at a time. Their results reach the page through last-ping.json and
+  // usage-cache.json; Refresh usage also prints the accounts it could not read.
+  const ACCOUNT_JOBS = { ping: ['Ping-AllAccounts.ps1', '-NonInteractive'], refresh: ['Update-AccountUsage.ps1'] };
+  let accountJob = '', unread = [];
+  function runAccountJob(job, res, url) {
     const project = projects().find((p) => p.id === url.searchParams.get('p'));
     if (!project || !project.available) return fail(res, 400, 'unknown project');
-    if (pinging) return send(res, 200, {});
-    const script = path.join(__dirname, '..', 'Ping-AllAccounts.ps1');
+    if (accountJob) return accountJob === job ? send(res, 200, {}) : fail(res, 409, 'The accounts are being read already. Try again in a moment.');
+    const [name, ...args] = ACCOUNT_JOBS[job];
+    const script = path.join(__dirname, '..', name);
     if (!fs.existsSync(script)) return fail(res, 409, 'This board runs from an engine that was removed. Restart it with START_AGENT_QUEUE.cmd /dashboard:stop, then /dashboard.');
     const env = { ...process.env, AGENT_QUEUE_PROJECT_ROOT: project.projectRoot, AGENT_QUEUE_SHARED_STATE: opts.sharedState };
-    for (const name of Object.keys(env)) if (/^AGENT_QUEUE_CONFIG/i.test(name)) delete env[name];
-    const child = spawn('pwsh.exe', ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-NonInteractive'], { cwd: project.projectRoot, env, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
-    let problem = '';
-    pinging = true;
+    for (const k of Object.keys(env)) if (/^AGENT_QUEUE_CONFIG/i.test(k)) delete env[k];
+    const child = spawn('pwsh.exe', ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...args], { cwd: project.projectRoot, env, windowsHide: true, stdio: ['ignore', job === 'refresh' ? 'pipe' : 'ignore', 'pipe'] });
+    let problem = '', output = '';
+    accountJob = job;
+    if (child.stdout) child.stdout.on('data', (d) => { output = (output + d).slice(-20000); });
     child.stderr.on('data', (d) => { problem = (problem + d).slice(-2000); });
-    child.on('error', (e) => { pinging = false; log(`ping failed: ${e.message}`); if (!res.headersSent) fail(res, 502, e.code === 'ENOENT' ? 'PowerShell 7 (pwsh.exe) is required.' : e.message); });
+    child.on('error', (e) => { accountJob = ''; log(`${job} failed: ${e.message}`); if (!res.headersSent) fail(res, 502, e.code === 'ENOENT' ? 'PowerShell 7 (pwsh.exe) is required.' : e.message); });
     child.on('spawn', () => send(res, 200, {}));
-    child.on('close', (code) => { pinging = false; log(`ping ended with code ${code}${problem ? `: ${problem.trim()}` : ''}`); });
+    child.on('close', (code) => {
+      accountJob = '';
+      if (job === 'refresh') {
+        // No list means that the script itself failed: nothing was read.
+        try { unread = JSON.parse(output.trim().split('\n').pop()).map((p) => ({ account: String(p.account), problem: String(p.problem) })); } catch (e) { unread = [{ account: '', problem: 'The usage could not be read.' }]; }
+      }
+      const failed = job === 'refresh' ? unread.map((p) => `; ${p.account} ${p.problem}`).join('') : '';
+      log(`${job} ended with code ${code}${failed}${problem ? `: ${problem.trim()}` : ''}`);
+    });
     return undefined;
   }
 
@@ -220,7 +232,8 @@ function createServer(opts) {
     if (refusal) return fail(res, refusal[0], refusal[1]);
     const page = Object.prototype.hasOwnProperty.call(pages, url.pathname) ? pages[url.pathname] : null;
     if (page) return send(res, 200, page[0], page[1]);
-    if (url.pathname === '/api/act/ping') return pingAll(res, url);
+    if (url.pathname === '/api/act/ping') return runAccountJob('ping', res, url);
+    if (url.pathname === '/api/act/refresh-usage') return runAccountJob('refresh', res, url);
     if (['/api/board', '/api/issue', '/api/image'].includes(url.pathname) || url.pathname.startsWith('/api/act/')) {
       return handleBoard(req, res, url).catch((e) => {
         if (!(e instanceof Refused)) log(`${url.pathname} failed: ${e.message}`);
@@ -229,7 +242,7 @@ function createServer(opts) {
     }
     switch (url.pathname) {
       case '/api/projects':
-        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}), nightWaiting: night.waitingIn(p.root) })), accounts: model.readAccounts(opts.sharedState), audit: model.readAudit(opts.sharedState), ping: { running: pinging, daily: model.readPingTimes(opts.sharedState) } });
+        return send(res, 200, { projects: projects().filter((p) => p.available).map((p) => ({ id: p.id, label: p.label, repository: p.repository, ...(board ? board.activity(p) : {}), nightWaiting: night.waitingIn(p.root) })), accounts: model.readAccounts(opts.sharedState), audit: model.readAudit(opts.sharedState), ping: { running: accountJob, unread, daily: model.readPingTimes(opts.sharedState) } });
       case '/api/health':
         return send(res, 200, { app: APP, version: VERSION, pid: process.pid, port, started, instance });
       case '/api/state': {

@@ -37,11 +37,16 @@
     const { projects: list, accounts, ping, audit } = await getJson('/api/projects');
     renderAudit(audit);
     renderUsage(accounts, ping);
-    if (pinging && !ping.running) {
+    if (accountJob === 'refresh' && !ping.running) {
+      toast(ping.unread.length ? `Could not read ${ping.unread.map((p) => p.account || 'the accounts').join(', ')}: ${ping.unread[0].problem}` : 'Usage refreshed.', ping.unread.length > 0);
+    }
+    if (accountJob === 'ping' && !ping.running) {
       const failed = accounts.filter((a) => a.ping?.failed).length;
       toast(failed ? `Ping done. ${failed} ${failed === 1 ? 'account' : 'accounts'} failed: see Usage.` : 'Ping done.', failed > 0);
     }
-    pinging = ping.running;
+    accountJob = ping.running;
+    // Show the result soon after it is there, instead of at the next regular look.
+    if (accountJob) { clearTimeout(jobTimer); jobTimer = setTimeout(() => loadProjects().catch(() => { }), 1500); }
     projects = list.sort((a, b) => Number(b.active) - Number(a.active) || (a.active ? 0 : b.last - a.last) || a.label.localeCompare(b.label));
   }
 
@@ -143,11 +148,12 @@
   }
   $('usage').addEventListener('toggle', (e) => { if (e.target === $('usage') && e.newState === 'closed') hideCard(); });
   $('usage').addEventListener('scroll', hideCard);
-  let usageSeen = '', pinging = false;
+  let usageSeen = '', accountJob = '', jobTimer = 0;
   // Ping all: one very short message per account, which starts its 5-hour and weekly windows.
-  async function pingAll(button) {
-    button.disabled = true; button.textContent = 'Pinging…';
-    try { await send('ping', {}); pinging = true; } catch (e) { toast(e.message, true); }
+  // Refresh usage: only reads each account's usage; no message is sent.
+  async function runAccountJob(job, button, busyText) {
+    button.disabled = true; button.textContent = busyText;
+    try { await send(job === 'ping' ? 'ping' : 'refresh-usage', {}); accountJob = job; } catch (e) { toast(e.message, true); }
     usageSeen = '';
     loadProjects().then(render, () => { });
   }
@@ -187,7 +193,8 @@
     hideCard();
     $('usage').replaceChildren(rows.length ? el('table', null, el('thead', null, el('tr', null, ['Account', '5 hours', 'Week'].map((h) => el('th', { text: h })))), el('tbody', null, rows)) : 'No account reading yet.',
       el('div', { class: 'ping' },
-        el('button', { type: 'button', disabled: !key || ping.running, title: key ? 'Send every account a very short message, so that its 5-hour and weekly windows start now' : 'Open the board with START_AGENT_QUEUE.cmd /dashboard to use its actions.', text: ping.running ? 'Pinging…' : 'Ping all', onclick: (e) => pingAll(e.target) }),
+        el('button', { type: 'button', disabled: !key || !!ping.running, title: key ? 'Read the current usage of every account now. Sends no message and starts no window.' : 'Open the board with START_AGENT_QUEUE.cmd /dashboard to use its actions.', text: ping.running === 'refresh' ? 'Refreshing…' : 'Refresh usage', onclick: (e) => runAccountJob('refresh', e.target, 'Refreshing…') }),
+        el('button', { type: 'button', disabled: !key || !!ping.running, title: key ? 'Send every account a very short message, so that its 5-hour and weekly windows start now' : 'Open the board with START_AGENT_QUEUE.cmd /dashboard to use its actions.', text: ping.running === 'ping' ? 'Pinging…' : 'Ping all', onclick: (e) => runAccountJob('ping', e.target, 'Pinging…') }),
         el('span', { class: 'muted', text: [last ? `Last ping ${ago(new Date(last).toISOString())}.` : '', ping.daily.length ? `Every day at ${ping.daily.join(' and ')}.` : ''].filter(Boolean).join(' ') })),
       el('p', { class: 'muted' }, 'Used at the last reading → reached at this pace. ', el('span', { class: 'under-key', text: 'Amber' }), ': part of the week will go unused. ', el('span', { class: 'low', text: 'Red' }), ': runs out early. ↻ Banked reset.'), card);
     const row = (account) => account && rows.find((r) => r.dataset.account === account);

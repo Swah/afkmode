@@ -16,6 +16,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'AgentQueue.Common.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Accounts.ps1')
+. (Join-Path $PSScriptRoot 'AgentQueue.Process.ps1')
 . (Join-Path $PSScriptRoot 'AgentQueue.Slots.ps1')
 
 $repoRoot = Get-QueueRepoRoot

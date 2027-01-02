@@ -57,7 +57,11 @@ function Get-QueueAccountState {
     if ($null -ne $raw) {
         foreach ($property in $raw.PSObject.Properties) {
             $value = $property.Value
-            $field = { param($name) if ($null -ne $value -and $value.PSObject.Properties.Name -contains $name) { [string]$value.$name } else { '' } }
+            # PowerShell 7 reads the saved times as dates: written back as text they must keep their zone and order.
+            $field = { param($name)
+                if ($null -eq $value -or $value.PSObject.Properties.Name -notcontains $name) { return '' }
+                if ($value.$name -is [datetime]) { return $value.$name.ToString('o') }
+                return [string]$value.$name }
             # since: when the cooldown was set (older engines did not record it).
             $state[$property.Name] = @{ lastUsed = (& $field 'lastUsed'); until = (& $field 'until'); reason = (& $field 'reason'); since = (& $field 'since') }
         }
@@ -176,6 +180,24 @@ function Clear-QueueStaleQuotaCooldown {
         })
 }
 
+function Clear-QueueContradictedCooldown {
+    <# Ends an account's quota cooldown when a fresh reading contradicts it, under the rules of
+       Test-QueueQuotaCooldownStale. The caller leaves an account with a run in flight alone. Returns the line
+       to log, '' when nothing changed. #>
+    param([Parameter(Mandatory)]$Config, [Parameter(Mandatory)][string]$RunRoot, [Parameter(Mandatory)]$Account,
+        [AllowNull()]$Windows, [datetime]$Now = (Get-Date))
+    $state = Get-QueueAccountState -RunRoot $RunRoot
+    if (-not (Test-QueueAccountCoolingDown -State $state -Key $Account.Key -Now $Now)) { return '' }
+    $entry = $state[$Account.Key]
+    $since = $null
+    if ($entry.since) { try { $since = [datetime]$entry.since } catch { } }
+    $reserve = if ([bool](Get-QueueConfigValue -Config $Config -Name 'Drain' -Default $false)) { [double](Get-QueueConfigValue -Config $Config -Name 'DrainReservePercent' -Default 1.0) }
+    else { [double](Get-QueueConfigValue -Config $Config -Name 'MandatoryReservePercent' -Default 10.0) }
+    $verdict = Test-QueueQuotaCooldownStale -Windows $Windows -Reason ([string]$entry.reason) -Since $since -Now $Now -Reserve $reserve
+    if (-not $verdict.Stale -or -not (Clear-QueueStaleQuotaCooldown -RunRoot $RunRoot -Account $Account -Until ([string]$entry.until) -Reason ([string]$entry.reason))) { return '' }
+    return ('QUEUE_QUOTA_COOLDOWN_CLEARED account={0}: {1} contradicted by a fresh {2}' -f $Account.Key, (Format-QueueCooldownSkip -Entry $entry), (Format-QueueUsageReading -Windows $Windows))
+}
+
 function Update-QueueHourlyUsage {
     <# The watcher's own usage check, whether or not a task is waiting: a provider can reset an account early
        and a reading can be wrong, and otherwise usage is only read when a task needs an account. Reads at
@@ -213,14 +235,9 @@ function Update-QueueHourlyUsage {
         if ($check.Error) {
             return [pscustomobject]@{ Account = $account.Key; Freed = $false; Line = ('Usage check: {0} could not be read, next try {1:HH:mm}: {2}' -f $account.Key, $check.NextAt, $check.Error) }
         }
-        $reading = Format-QueueUsageReading -Windows $check.Windows
         if ($null -ne $entry -and -not $busy) {
-            $reserve = if ([bool](Get-QueueConfigValue -Config $Config -Name 'Drain' -Default $false)) { [double](Get-QueueConfigValue -Config $Config -Name 'DrainReservePercent' -Default 1.0) }
-            else { [double](Get-QueueConfigValue -Config $Config -Name 'MandatoryReservePercent' -Default 10.0) }
-            $verdict = Test-QueueQuotaCooldownStale -Windows $check.Windows -Reason ([string]$entry.reason) -Since $since -Now $Now -Reserve $reserve
-            if ($verdict.Stale -and (Clear-QueueStaleQuotaCooldown -RunRoot $RunRoot -Account $account -Until ([string]$entry.until) -Reason ([string]$entry.reason))) {
-                return [pscustomobject]@{ Account = $account.Key; Freed = $true; Line = ('QUEUE_QUOTA_COOLDOWN_CLEARED account={0}: {1} contradicted by a fresh {2}' -f $account.Key, (Format-QueueCooldownSkip -Entry $entry), $reading) }
-            }
+            $line = Clear-QueueContradictedCooldown -Config $Config -RunRoot $RunRoot -Account $account -Windows $check.Windows -Now $Now
+            if ($line) { return [pscustomobject]@{ Account = $account.Key; Freed = $true; Line = $line } }
         }
         # Usage only falls when a window was reset (or an earlier reading was wrong).
         $fell = $false
@@ -230,7 +247,7 @@ function Update-QueueHourlyUsage {
             if ($null -ne $before -and $null -ne $after -and $null -ne $before.UsedPercent -and $null -ne $after.UsedPercent -and
                 [double]$after.UsedPercent -le [double]$before.UsedPercent - 1) { $fell = $true }
         }
-        return [pscustomobject]@{ Account = $account.Key; Freed = $fell; Line = $(if ($fell) { 'Usage check: {0} has more quota than last recorded; {1}' -f $account.Key, $reading } else { '' }) }
+        return [pscustomobject]@{ Account = $account.Key; Freed = $fell; Line = $(if ($fell) { 'Usage check: {0} has more quota than last recorded; {1}' -f $account.Key, (Format-QueueUsageReading -Windows $check.Windows) } else { '' }) }
     }
     return $null
 }
