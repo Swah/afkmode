@@ -41,7 +41,7 @@ So the browser runs on the host side. Nothing about the worker's sandbox changes
 - **No owner data.** Each browser launch gets a fresh profile inside the host state folder, which is deleted when the browser closes. The owner's browser profile and credentials are never used.
 - **DevTools over a pipe.** The broker drives the browser with `--remote-debugging-pipe`, so no debugging port is open to anything else on the machine.
 
-The only code the broker runs in the page is its own fixed WebGL2 probe. It runs in an isolated world, never runs worker input, and reports whether WebGL2 is available and on which renderer.
+The only code the broker runs in the page is its own fixed WebGL2 probe. It runs in an isolated world, never runs worker input, and reports whether WebGL2 is available and on which renderer. It runs once per page load and releases its context, because Chrome keeps only 16 per page and then drops the oldest, the page's own.
 
 ## Owner-side behaviour
 
@@ -135,7 +135,7 @@ It prints one JSON response. Exit code: `0` the operation succeeded, `1` the bro
 | Operation | Arguments | Result |
 |---|---|---|
 | `start` | `page` (default `index.html`, may carry `?query`), `width` 1280, `height` 720, `touch` false | `helper: "ready"`, `browser_pid`, `url`, `load_event`, `webgl: { webgl2, vendor, renderer }`. Opens the browser if needed and (re)loads the page. |
-| `status` | none | broker and browser state, `url`, `title`, last 30 console lines and exceptions, refused requests, `webgl`, limits, `last_browser_exit` |
+| `status` | none | broker and browser state, `url`, `title`, last 30 console lines and exceptions, `dialogs` (the last 10 message boxes the page opened since `start`; the broker closes each at once, because an open one stops the page), refused requests, `webgl` (asked once per page load), limits, `last_browser_exit` |
 | `screenshot` | `name` | `path` (the PNG the worker can read: in the host state folder, or in worktree delivery `.agent-run/browser/screenshots/<name>.png`, numbered `<name>-2.png` and so on when the name repeats, with the host copy in `host_path`), `bytes`, `width`, `height`, `sha256` |
 | `pointer` | `action` `click`/`double_click`/`down`/`up`/`move`/`drag`/`wheel`, `x`, `y`, `to_x`, `to_y`, `steps` 1..60, `button` `left`/`right`/`middle`, `delta_x`/`delta_y` ±5000, `modifiers` | the action |
 | `key` | `key` (letter, digit, `- = , . / ; ' [ ]`, `Enter`, `Escape`, `Tab`, `Backspace`, `Delete`, `Space`, arrows, `Home`, `End`, `PageUp`, `PageDown`, `Shift`, `Control`, `Alt`, `F1`..`F12`), `action` `press`/`down`/`up`, `hold_ms` ≤5000, `modifiers` | the key |

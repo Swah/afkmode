@@ -326,7 +326,7 @@ async function launchBrowser(width, height, touch) {
     cwd: profile, env: browserEnvironment(), windowsHide: true,
     stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'],
   });
-  const session = { child, profile, width, height, touch, console: [], stderr: [], exit: null, sessionId: '', targetId: '', url: '', title: '', popupsClosed: 0, blocked: 0 };
+  const session = { child, profile, width, height, touch, console: [], dialogs: [], webgl: null, stderr: [], exit: null, sessionId: '', targetId: '', url: '', title: '', popupsClosed: 0, blocked: 0 };
   child.stderr.on('data', (d) => {
     for (const line of d.toString('utf8').split(/\r?\n/)) if (line.trim()) { session.stderr.push(clip(line, 400)); if (session.stderr.length > 200) session.stderr.shift(); }
   });
@@ -390,6 +390,15 @@ function onBrowserEvent(session, msg) {
     const d = p.exceptionDetails || {};
     session.console.push({ level: 'exception', text: clip((d.exception && d.exception.description) || d.text || 'exception') });
     if (session.console.length > 200) session.console.shift();
+  } else if (msg.method === 'Page.javascriptDialogOpening' && msg.sessionId === session.sessionId) {
+    // An open message box stops the whole page and nobody can see it here: note it for status, then close it.
+    // Only "leave this page?" is accepted, so that start can always load the page again.
+    session.dialogs.push({ type: clip(p.type, 20), message: clip(p.message), at: new Date().toISOString() });
+    if (session.dialogs.length > 20) session.dialogs.shift();
+    log(`closing a page message box (${clip(p.type, 20)}): ${clip(p.message, 200)}`);
+    session.pipe.send('Page.handleJavaScriptDialog', { accept: p.type === 'beforeunload' }, session.sessionId).catch((e) => log(`message box not closed: ${clip(e.message, 200)}`));
+  } else if (msg.method === 'Page.frameNavigated' && msg.sessionId === session.sessionId && p.frame && !p.frame.parentId) {
+    session.webgl = null; // another page load: the next probe asks again
   } else if (msg.method === 'Target.targetCreated' && p.targetInfo && p.targetInfo.type === 'page' && p.targetInfo.targetId !== session.targetId) {
     // Pop-ups and new windows are not part of the protocol.
     session.popupsClosed += 1;
@@ -445,22 +454,29 @@ async function waitForLoad(session, ms) {
 
 // A fixed, broker-owned probe in an isolated world: whether this page's browser offers WebGL2, and on
 // which renderer. It never runs worker-supplied code and reads nothing of the page's own script state.
+// Chrome keeps 16 WebGL contexts per page and then drops the oldest, which is the page's own: the probe runs
+// once per page load (session.webgl keeps the answer) and gives its context back.
 const WEBGL_PROBE = `(() => { try {
   const c = document.createElement('canvas'); const g = c.getContext('webgl2');
   if (!g) return { webgl2: false };
   const d = g.getExtension('WEBGL_debug_renderer_info');
-  return { webgl2: true, vendor: String(d ? g.getParameter(d.UNMASKED_VENDOR_WEBGL) : g.getParameter(g.VENDOR)),
+  const found = { webgl2: true, vendor: String(d ? g.getParameter(d.UNMASKED_VENDOR_WEBGL) : g.getParameter(g.VENDOR)),
     renderer: String(d ? g.getParameter(d.UNMASKED_RENDERER_WEBGL) : g.getParameter(g.RENDERER)) };
+  const release = g.getExtension('WEBGL_lose_context'); if (release) release.loseContext();
+  return found;
 } catch (e) { return { webgl2: false, error: String(e && e.message || e) }; } })()`;
 
 async function probeWebgl(session) {
+  if (session.webgl) return session.webgl;
   try {
     const tree = await session.pipe.send('Page.getFrameTree', {}, session.sessionId);
     const world = await session.pipe.send('Page.createIsolatedWorld', { frameId: tree.frameTree.frame.id, worldName: 'afkmode-broker-probe', grantUniveralAccess: false }, session.sessionId);
     const r = await session.pipe.send('Runtime.evaluate', { expression: WEBGL_PROBE, contextId: world.executionContextId, returnByValue: true }, session.sessionId);
     const v = r.result && r.result.value;
     if (!v || typeof v !== 'object') return { webgl2: false, error: 'probe returned nothing' };
-    return { webgl2: !!v.webgl2, vendor: clip(v.vendor || '', 200), renderer: clip(v.renderer || '', 200), error: v.error ? clip(v.error, 200) : undefined };
+    const webgl = { webgl2: !!v.webgl2, vendor: clip(v.vendor || '', 200), renderer: clip(v.renderer || '', 200), error: v.error ? clip(v.error, 200) : undefined };
+    if (webgl.webgl2) session.webgl = webgl; // a failed probe is asked again
+    return webgl;
   } catch (e) { return { webgl2: false, error: clip(e.message, 200) }; }
 }
 
@@ -556,6 +572,7 @@ const OPS = {
     const session = browser || await launchBrowser(width, height, touch);
     if (session.width !== width || session.height !== height) await setViewport(session, width, height);
     session.console.length = 0;
+    session.dialogs.length = 0;
     const loaded = waitForLoad(session, LIMITS.startSeconds * 1000);
     const nav = await session.pipe.send('Page.navigate', { url }, session.sessionId);
     if (nav.errorText) throw new RequestError('navigation_failed', `navigation failed: ${nav.errorText}`);
@@ -579,6 +596,7 @@ const OPS = {
       Object.assign(out, {
         browser_pid: b.child.pid, url: info.url || b.url, title: clip(info.title || '', 200), width: b.width, height: b.height,
         touch: b.touch, blocked_requests: b.blocked, popups_closed: b.popupsClosed, console: tail(b.console, 30),
+        dialogs: tail(b.dialogs, 10),
         webgl: await probeWebgl(b),
       });
     }

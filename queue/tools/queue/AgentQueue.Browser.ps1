@@ -287,7 +287,7 @@ function Get-QueueBrowserPacketSection {
 
 This project lets you validate its web export in a headless browser that the queue host runs for you. Do not start a browser yourself: drive this one with ``node "$c" <operation>`` (also in ``AGENT_QUEUE_BROWSER_CLIENT``). It serves only ``$($Broker.ExportRoot)/`` of your worktree, from a private loopback origin that cannot reach the network or other local services. $build.
 
-- ``start [--page index.html?query] [--width 1280] [--height 720] [--touch]``: opens (or reloads) a page of the export and reports whether WebGL2 is available. ``status``: browser state, page title, recent console lines, refused requests, WebGL2 renderer.
+- ``start [--page index.html?query] [--width 1280] [--height 720] [--touch]``: opens (or reloads) a page of the export and reports whether WebGL2 is available. ``status``: browser state, page title, recent console lines, message boxes the page opened (the host closes them), refused requests, WebGL2 renderer.
 - $shots
 - ``pointer --action click|double_click|down|up|move|drag|wheel --x X --y Y [--to-x --to-y]``, ``key --key <key> [--action press|down|up] [--hold-ms N]``, ``text --text <text>``, ``touch --action tap|start|move|end|swipe --x X --y Y`` (needs ``start --touch``), ``resize --width W --height H``, ``wait --ms N``, ``close``$(if ($Broker.ExportMinutes) { ', ``export``' }).
 
